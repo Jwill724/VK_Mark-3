@@ -33,8 +33,6 @@ void RegisterGBufferDebugPass(RenderGraph& graph)
 					RD::ImageAccess::Read)
 				.ReadResource(RD::Renderer_RenderTarget::ViewNormals,
 					RD::ImageAccess::Read)
-				.ReadResource(RD::Renderer_RenderTarget::BentNormalAO,
-					RD::ImageAccess::Read)
 				.ReadResource(RD::Renderer_RenderTarget::Visibility,
 					RD::ImageAccess::Read)
 				.ReadResource(RD::Renderer_RenderTarget::SSContactShadows,
@@ -56,7 +54,6 @@ void RegisterGBufferDebugPass(RenderGraph& graph)
 						const auto& depthResolved = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::DepthResolved);
 						const auto& vsNormals = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::ViewNormals);
 						const auto& tonemap = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::Tonemap);
-						const auto& bentAo = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::BentNormalAO);
 						const auto& visibility = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::Visibility);
 						const auto& contactShadows = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::SSContactShadows);
 						const auto nearestClampSampler = ctx.imageTable->GetSampler(RD::Renderer_Sampler::NearestClamp);
@@ -65,8 +62,7 @@ void RegisterGBufferDebugPass(RenderGraph& graph)
 						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_2, albedoRough, nearestClampSampler);
 						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_3, normalMat, nearestClampSampler);
 						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_4, depthResolved, nearestClampSampler, UINT32_MAX, RD::ImageAccess::DepthRead);
-						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_5, bentAo, nearestClampSampler);
-						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_6, contactShadows, nearestClampSampler);
+						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_5, contactShadows, nearestClampSampler);
 
 						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_1, tonemap);
 

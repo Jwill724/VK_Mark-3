@@ -130,6 +130,11 @@ void FrameContext::Init(
 		allocator);
 
 	m_gpuAddressTable.AddGPUBufferToAddressTable(
+		RD::Renderer_Buffer::ShadowReceiverMask,
+		RD::SHADOW_RECEIVER_MASK_BYTES,
+		allocator);
+
+	m_gpuAddressTable.AddGPUBufferToAddressTable(
 		RD::Renderer_Buffer::DispatchIndirectArgs,
 		GPU_BYTES_DISPATCH_INDIRECT_ARGS,
 		allocator);

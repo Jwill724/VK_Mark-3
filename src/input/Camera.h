@@ -15,6 +15,9 @@ public:
 
 	void SetSpawnPoint(glm::vec3 spawn) { m_defaultSpawn = spawn; }
 
+	float GetAspect() const { return m_aspect; }
+	void SetAspect(float aspectValue) { m_aspect = aspectValue; }
+
 	const glm::vec3& GetPosition() const { return m_position; }
 	const glm::vec3& GetVelocity() const { return m_velocity; }
 	const glm::vec3& GetView() const { return m_currentView; }
@@ -118,6 +121,8 @@ private:
 	float m_aperture{16.0f};
 	float m_shutterSpeed{1.0f / 60.0f};
 	float m_iso{100.0f};
+
+	float m_aspect{ 0.0f };
 
 	glm::vec3 m_defaultSpawn;
 };

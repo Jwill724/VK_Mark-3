@@ -63,34 +63,41 @@ vec4 SampleTextureGrad(uint id, vec2 uv, vec2 dx, vec2 dy) {
 	return textureGrad(TEX2D(id), uv, dx, dy);
 }
 
-vec4 SampleTextureGradTAA(uint id, vec2 uv, vec2 dx, vec2 dy, float artBias) {
+const float TAA_BIAS_MAX_ANISO = 16.0;
+
+vec4 SampleTextureGradTAA(uint id, vec2 uv, vec2 dx, vec2 dy) {
 	if (id == INVALID_TEXTURE_ID) {
 		return vec4(1.0);
 	}
 
 	vec4  taa   = getSceneData().taaMipParams;
-	float scale = exp2(artBias);
+	float totalBias = 0.0;
 
 	if (taa.x != 0.0) {
-		vec2  texSize = vec2(SampleTextureSize(id, 0));
-		float rho     = max(length(dx * texSize), length(dy * texSize));
-		float lod     = log2(max(rho, 1e-6)) + artBias;
-		float fade    = 1.0 - saturate((lod - taa.y) * taa.z);
-		scale = exp2(artBias + taa.x * fade);
+		vec2  texSize    = vec2(SampleTextureSize(id, 0));
+		float lenX       = length(dx * texSize);
+		float lenY       = length(dy * texSize);
+		float rhoMajor   = max(lenX, lenY);
+		float rhoMinor   = min(lenX, lenY);
+		float anisoRatio = clamp(rhoMajor / max(rhoMinor, 1e-6), 1.0, TAA_BIAS_MAX_ANISO);
+		float lod        = log2(max(rhoMajor / anisoRatio, 1e-6));
+		float fade       = 1.0 - saturate((lod - taa.y) * taa.z);
+		totalBias        = taa.x * fade;
 	}
 
+	float scale = exp2(totalBias);
 	return textureGrad(TEX2D(id), uv, dx * scale, dy * scale);
 }
 
-vec4 SampleTextureBiasTAA(uint id, vec2 uv, float artBias) {
+vec4 SampleTextureBiasTAA(uint id, vec2 uv) {
 	if (id == INVALID_TEXTURE_ID) {
 		return vec4(1.0);
 	}
 #if defined(GL_FRAGMENT_SHADER) || defined(FRAGMENT_SHADER)
 	vec4  taa  = getSceneData().taaMipParams;
-	float lod  = textureQueryLod(TEX2D(id), uv).y + artBias;
+	float lod  = textureQueryLod(TEX2D(id), uv).y;
 	float fade = 1.0 - saturate((lod - taa.y) * taa.z);
-	return texture(TEX2D(id), uv, artBias + taa.x * fade);
+	return texture(TEX2D(id), uv, taa.x * fade);
 #else
 	return textureLod(TEX2D(id), uv, 0.0);
 #endif

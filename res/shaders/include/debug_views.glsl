@@ -7,20 +7,19 @@ const uint DBG_ALBEDO         = 1u;
 const uint DBG_NORMALS        = 2u;
 const uint DBG_ROUGHNESS      = 3u;
 const uint DBG_METALLIC       = 4u;
-const uint DBG_SSAO           = 5u;
-const uint DBG_SS_SHADOWS     = 6u;
-const uint DBG_CASCADES       = 7u;
-const uint DBG_VIS_INSTANCE   = 8u;
-const uint DBG_VIS_TRIANGLE   = 9u;
-const uint DBG_VIS_LOD        = 10u;
-const uint DBG_MESHLETS       = 11u;
+//const uint DBG_SSAO           = 5u;
+const uint DBG_SS_SHADOWS     = 5u;
+const uint DBG_CASCADES       = 6u;
+const uint DBG_VIS_INSTANCE   = 7u;
+const uint DBG_VIS_TRIANGLE   = 8u;
+const uint DBG_VIS_LOD        = 9u;
+const uint DBG_MESHLETS       = 10u;
 //const uint DBG_MESHLET_FACING = 12u;
-const uint DBG_COUNT          = 12u;
+const uint DBG_COUNT          = 11u;
 
 #define DBG_BIT(v) (1u << (v))
 
-const uint DBG_CAPS_TEMPORAL =
-	DBG_BIT(DBG_OFF) | DBG_BIT(DBG_SSAO);
+const uint DBG_CAPS_TEMPORAL = DBG_BIT(DBG_OFF);
 
 bool debugViewTemporal(uint view)
 {

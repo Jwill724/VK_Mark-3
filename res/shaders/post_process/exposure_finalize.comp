@@ -3,7 +3,7 @@
 #extension GL_ARB_separate_shader_objects : require
 #extension GL_GOOGLE_include_directive : require
 
-#include "../include/common.glsl"
+#include "../include/exposure_histogram.glsl"
 
 layout(local_size_x = 256) in;
 
@@ -22,122 +22,170 @@ layout(push_constant) uniform ExposurePush
 	float minEV100;
 	float maxEV100;
 	float deltaTime;
+	float nightCompensation;
+
+	float nightEV100;
+	float dayEV100;
 	float pad0;
+	float pad1;
 } pc;
 
-const float EV_CALIBRATION_S = 8.0;
-const float EV_EXPOSURE_SCALE = 1.2;
+shared float histogramParts[256];
+shared vec4 metadataParts[2];
 
-// Maximum extra exposure permitted by geometric-mean metering,
-// relative to arithmetic-mean metering.
-//
-// 0 = arithmetic mean dominates.
-// 1 = allow up to one stop of additional shadow lifting.
-// Larger values allow stronger exposure increases in dark compositions.
-const float MAX_SHADOW_LIFT_STOPS = 1.0;
+float exposureAdapt(float current, float target, float dt, float speed)
+{
+	float error = target - current;
+	float distance = max(abs(error) - EXP_DEADBAND_EV, 0.0);
 
-shared vec4 sharedSum[256];
+	// Bounded speed for large changes; exponential approach near the target.
+	float linearStep = speed * dt;
+	float exponentialStep = distance
+		* (1.0 - exp(-speed * dt / EXP_TRANSITION_EV));
+	float stepSize = min(distance, min(linearStep, exponentialStep));
+
+	return current + sign(error) * stepSize;
+}
+
+// Positive bias darkens. Full bias at or below nightEV100, none at or above dayEV100.
+float exposureNightBias(float meteredEV)
+{
+	float dayEV = max(pc.dayEV100, pc.nightEV100 + 0.01);
+	float nightWeight = 1.0 - smoothstep(pc.nightEV100, dayEV, meteredEV);
+	return max(pc.nightCompensation, 0.0) * nightWeight;
+}
 
 void main()
 {
 	LuminanceBuffer lBuf = getLuminanceBuffer();
 	uint lane = gl_LocalInvocationIndex;
+	uint bin = lane % EXP_HIST_BINS;
+	uint part = lane / EXP_HIST_BINS;
 
-	vec4 value = vec4(0.0);
+	float sum = 0.0;
+	vec4 metadata = vec4(0.0);
 
-	for (uint i = lane; i < pc.totalTiles; i += 256u)
-		value += lBuf.luminanceSums[i + 1u];
+	for (uint tile = part; tile < pc.totalTiles; tile += 2u)
+	{
+		uint base = exposureTileBase(tile);
+		vec4 packed = lBuf.luminanceSums[base + bin / 4u];
+		sum += packed[bin % 4u];
 
-	sharedSum[lane] = value;
+		if (bin == 0u)
+			metadata += lBuf.luminanceSums[base + EXP_HIST_PACKED];
+	}
+
+	histogramParts[lane] = sum;
+	if (bin == 0u)
+		metadataParts[part] = metadata;
 	barrier();
 
-	for (uint stride = 128u; stride > 0u; stride >>= 1u)
-	{
-		if (lane < stride)
-			sharedSum[lane] += sharedSum[lane + stride];
+	if (lane < EXP_HIST_BINS)
+		histogramParts[lane] += histogramParts[lane + EXP_HIST_BINS];
+	barrier();
 
-		barrier();
-	}
-
-	if (lane != 0u)
-		return;
+	if (lane != 0u) return;
 
 	vec4 header = lBuf.luminanceSums[0];
+	vec4 counts = metadataParts[0] + metadataParts[1];
 
-	float previousExposure = max(header.x, EXPOSURE_MIN);
-	float previousEV100 = header.z;
+	// Broad absolute safety range. These are not per-scene tuning knobs.
+	float minEV = clamp(pc.minEV100, -24.0, 32.0);
+	float maxEV = clamp(pc.maxEV100, minEV, 32.0);
+	float seedEV = clamp(pc.manualEV100 + pc.exposureCompensation, minEV, maxEV);
 
-	bool hasHistory =
-		pc.resetAdaptation == 0u &&
-		header.w > 0.0;
+	bool validHeader = exposureFinite(header.x) && header.x > 0.0
+		&& exposureFinite(header.z) && header.w > 0.0;
+	bool hasHistory = pc.resetAdaptation == 0u && validHeader;
 
-	float sampleCount = sharedSum[0].y;
+	// X is the frozen pre-exposure used by the frame that just rendered.
+	float frameExposure = exposureFinite(header.x) && header.x > 0.0
+		? max(header.x, EXPOSURE_MIN)
+		: 1.0 / (EXP_SCALE * exp2(seedEV));
+	float currentEV = hasHistory ? clamp(header.z, minEV, maxEV) : seedEV;
 
-	if (pc.manualExposure == 0u && sampleCount <= 0.0)
+	float total = 0.0;
+	for (uint i = 0u; i < EXP_HIST_BINS; ++i)
+		total += histogramParts[i];
+
+	float support = clamp(total / max(counts.x, 1.0), 0.0, 1.0);
+	float confidence = smoothstep(EXP_SUPPORT_HOLD, EXP_SUPPORT_FULL, support);
+
+	float targetEV = currentEV;
+	float coreEV = currentEV;
+	float highlightEV = currentEV;
+	float highlightLog = EXP_LOG_MIN;
+
+	if (pc.manualExposure != 0u)
 	{
-		lBuf.luminanceSums[0] = vec4(
-			previousExposure,
-			previousExposure,
-			previousEV100,
-			header.w);
+		targetEV = seedEV;
+		coreEV = seedEV;
+		highlightEV = seedEV;
+	}
+	else if (total > 0.0 && confidence > 0.0)
+	{
+		float lowRank = total * EXP_LOW_PERCENT;
+		float highRank = total * EXP_HIGH_PERCENT;
+		float highlightRank = total * EXP_HIGHLIGHT_PERCENT;
+		float prefix = 0.0;
+		float weightedLog = 0.0;
+		float retained = 0.0;
+		bool foundHighlight = false;
 
-		return;
+		for (uint i = 0u; i < EXP_HIST_BINS; ++i)
+		{
+			float count = histogramParts[i];
+			float end = prefix + count;
+
+			// Fractional rank overlap avoids throwing away whole edge bins.
+			float weight = max(min(end, highRank) - max(prefix, lowRank), 0.0);
+			weightedLog += exposureBinLog(i) * weight;
+			retained += weight;
+
+			if (!foundHighlight && count > 0.0 && end >= highlightRank)
+			{
+				highlightLog = exposureBinLog(i);
+				foundHighlight = true;
+			}
+			prefix = end;
+		}
+
+		float meterLog = weightedLog / max(retained, 1e-6);
+		float meteredEV = meterLog + log2(EXP_CALIBRATION);
+
+		coreEV = meteredEV + exposureNightBias(meteredEV) + pc.exposureCompensation;
+
+		highlightEV = highlightLog - log2(EXP_SCALE * EXP_HIGHLIGHT_BUDGET)
+			+ pc.exposureCompensation;
+
+		// Highlight protection may darken by at most two stops relative to
+		// the robust core meter. No unbounded arithmetic-mean override.
+		targetEV = max(coreEV, min(highlightEV, coreEV + EXP_MAX_HIGHLIGHT_DARKEN_EV));
+		targetEV = clamp(targetEV, minEV, maxEV);
+
+		// Low support slows adaptation. <=2% support holds the prior exposure.
+		targetEV = mix(currentEV, targetEV, confidence);
 	}
 
-	float targetEV100 = pc.manualEV100;
-
-	if (pc.manualExposure == 0u)
-	{
-		float inverseCount = 1.0 / max(sampleCount, 1.0);
-
-		float geometricMean = exp(
-			sharedSum[0].x * inverseCount);
-
-		float arithmeticMean = max(
-			sharedSum[0].z * inverseCount,
-			0.0);
-
-		// Prevent near-black pixels from driving exposure far above
-		// what the frame's average linear luminance would permit.
-		float minimumMeterLuminance =
-			arithmeticMean * exp2(-MAX_SHADOW_LIFT_STOPS);
-
-		float meterLuminance = clamp(
-			max(geometricMean, minimumMeterLuminance),
-			1e-4,
-			1e6);
-
-		targetEV100 = log2(
-			meterLuminance * EV_CALIBRATION_S);
-	}
-
-	// Preserve your existing convention: positive compensation darkens.
-	targetEV100 += pc.exposureCompensation;
-	targetEV100 = clamp(
-		targetEV100,
-		pc.minEV100,
-		pc.maxEV100);
-
-	float ev100 = targetEV100;
-
+	float nextEV = targetEV;
 	if (hasHistory && pc.manualExposure == 0u)
 	{
-		float speed = targetEV100 > previousEV100
-			? pc.adaptSpeedUp
-			: pc.adaptSpeedDown;
-
-		float historyWeight = exp(
-			-max(pc.deltaTime, 0.0) * max(speed, 0.0));
-
-		ev100 = mix(targetEV100, previousEV100, historyWeight);
+		float speed = targetEV > currentEV ? pc.adaptSpeedUp : pc.adaptSpeedDown;
+		float dt = clamp(pc.deltaTime, 0.0, 0.1);
+		nextEV = exposureAdapt(currentEV, targetEV, dt, max(speed, 0.0));
 	}
+	nextEV = clamp(nextEV, minEV, maxEV);
 
-	float exposure = 1.0 / (
-		EV_EXPOSURE_SCALE * exp2(ev100));
+	float nextExposure = max(1.0 / (EXP_SCALE * exp2(nextEV)), EXPOSURE_MIN);
 
-	lBuf.luminanceSums[0] = vec4(
-		exposure,
-		previousExposure,
-		ev100,
-		1.0);
+	// Commit LAST in the frame. Next frame consumes X, and history rescaling
+	// continues to use X/Y. Do not tone-map this frame's HDR with this new X.
+	lBuf.luminanceSums[0] = vec4(nextExposure, frameExposure, nextEV, 1.0);
+
+	// Diagnostics: read back asynchronously, without stalling the frame.
+	lBuf.luminanceSums[1] = vec4(targetEV, coreEV, highlightEV, nextEV);
+	lBuf.luminanceSums[2] = vec4(support, confidence, total, counts.x);
+	lBuf.luminanceSums[3] = vec4(
+		highlightLog, counts.z / max(total, 1.0),
+		counts.w / max(counts.x, 1.0), frameExposure);
 }

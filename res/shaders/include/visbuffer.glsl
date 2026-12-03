@@ -147,9 +147,9 @@ VisSurface interpolateVisSurface(VisTriangle tri, BarycentricDeriv bary)
 	return s;
 }
 
-vec4 SampleVisSurface(uint texID, VisSurface s, float bias)
+vec4 SampleVisSurface(uint texID, VisSurface s)
 {
-	return SampleTextureGradTAA(texID, s.uv, s.uvDdx, s.uvDdy, bias);
+	return SampleTextureGradTAA(texID, s.uv, s.uvDdx, s.uvDdy);
 }
 
 vec3 EvalShadingNormal(

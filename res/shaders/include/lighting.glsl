@@ -225,22 +225,6 @@ float specularAAAnalytic(float roughness, vec3 dndx, vec3 dndy)
 	return clamp(sqrt(filteredRoughness2), 0.04, 1.0);
 }
 
-float MicroShadowVisibility(float NdotL, float occlusion)
-{
-	float ao = clamp(occlusion, 0.0, 1.0);
-	float ao2 = ao * ao;
-	return saturate(NdotL + 2 * ao2 - 1);
-}
-
-float bentConeVisibility(vec3 bentNormalWS, vec3 dirWS, float ao)
-{
-	float coneCos = sqrt(saturate(1.0 - ao));
-	float d       = dot(bentNormalWS, dirWS);
-
-	float t = smoothstep(coneCos - 0.5, coneCos, d);
-	return mix(ao * ao, 1.0, t);
-}
-
 float RefractionLod(float rough, float ior, float mipCount)
 {
 	float r = rough * clamp(ior * 2.0 - 2.0, 0.0, 1.0);
@@ -291,36 +275,9 @@ vec3 sampleAtmosphereSpecular(vec3 V, vec3 N, float roughness, vec3 F0, vec2 brd
 	return atmospherePrefilteredRadiance(R, roughness) * (F0 * brdf.x + brdf.y);
 }
 
-vec3 MultiBounceAO(float ao, vec3 albedo)
-{
-	vec3 a =  2.0404 * albedo - 0.3324;
-	vec3 b = -4.7951 * albedo + 0.6417;
-	vec3 c =  2.7552 * albedo + 0.6903;
-	return max(vec3(ao), ((ao * a + b) * ao + c) * ao);
-}
-
 float probeCoverage(WPLighting wp)
 {
 	return wp.valid ? clamp(wp.coverage, 0.0, 1.0) : 0.0;
-}
-
-vec3 probeSkyIrradiance(WPLighting wp, vec3 N)
-{
-	float coverage = probeCoverage(wp);
-
-	if (coverage <= 0.0)
-		return atmosphereDiffuseIrradiance(N);
-
-	vec3 cached = max(wp.sky, vec3(0.0)) * PI;
-
-	// Avoid the atmosphere lookup when probes fully cover the sample.
-	if (coverage >= 1.0)
-		return cached;
-
-	return mix(
-		atmosphereDiffuseIrradiance(N),
-		cached,
-		coverage);
 }
 
 // Returns E/pi, ready for multiplication by diffuse reflectance.
@@ -329,41 +286,19 @@ vec3 probeBounceLighting(WPLighting wp)
 	return max(wp.bounce, vec3(0.0)) * probeCoverage(wp);
 }
 
-float probeDiffuseSkyVisibility(WPLighting wp)
-{
-	return mix(
-		1.0,
-		clamp(wp.skyVisibility, 0.0, 1.0),
-		probeCoverage(wp));
-}
-
-float probeSpecularSkyVisibility(
-	WPLighting wp,
-	vec3 R,
-	vec3 geometricN)
-{
-	float horizon = clamp(1.0 + dot(R, geometricN), 0.0, 1.0);
-
-	return probeDiffuseSkyVisibility(wp) * horizon * horizon;
-}
-
+// irradiance: sky E (zero when the caller's GI already carries sky).
+// giRadiance: E / pi. skyVisibility only scales the prefiltered-atmosphere fallback where RT does not cover.
 void evaluateAmbient(
 	out vec3 ambientDiffuse,
 	out vec3 ambientSpecular,
 	Surface s,
 	vec3 irradiance,
 	vec3 giRadiance,
-	vec3 diffuseOcclusion,
-	float specOcclusion,
-	float giSpecBlend,
 	float skyVisibility,
 	vec4 rtSpec)
 {
-	vec3 skyDiffuse =
-		irradiance * (1.0 / PI) * diffuseOcclusion;
-
 	ambientDiffuse =
-		s.kD * s.diffuseAlbedo * (skyDiffuse + giRadiance);
+		s.kD * s.diffuseAlbedo * (irradiance * (1.0 / PI) + giRadiance);
 
 	vec3 materialFactor =
 		(s.F0 * s.brdf.x + s.brdf.y) * s.multiScatter;
@@ -380,9 +315,7 @@ void evaluateAmbient(
 		return;
 	}
 
-	float visibility =
-		clamp(skyVisibility, 0.0, 1.0) *
-		clamp(specOcclusion, 0.0, 1.0);
+	float visibility = clamp(skyVisibility, 0.0, 1.0);
 
 	vec3 fallbackSpec = vec3(0.0);
 
@@ -396,8 +329,6 @@ void evaluateAmbient(
 			visibility;
 	}
 
-	// giSpecBlend is retained for source compatibility.
-	// Diffuse GI is no longer substituted for specular incident radiance.
 	ambientSpecular = mix(fallbackSpec, tracedSpec, rtWeight);
 }
 
@@ -412,6 +343,14 @@ float radiusAttenuation(float distanceToLight, float radius)
 	return t * t;
 }
 
+float windowedInverseSquare(float distanceToLight, float clampedDistance, float radius)
+{
+	float invDistance2 = 1.0 / max(clampedDistance * clampedDistance, 1e-4);
+	float invRadius2   = 1.0 / max(radius * radius, 1e-4);
+	float biased       = max(invDistance2 - invRadius2, 0.0);
+	return biased * radiusAttenuation(distanceToLight, radius);
+}
+
 float inverseSquareAttenuation(float distanceToLight)
 {
 	float d2 = max(distanceToLight * distanceToLight, 1e-4);
@@ -420,14 +359,10 @@ float inverseSquareAttenuation(float distanceToLight)
 
 float spotConeFactor(vec3 lightDirWS, vec3 L_ws, float innerCos, float outerCos)
 {
-	// lightDirWS points "forward" from the light
-	// L_ws points from surface -> light, so -L_ws points from light -> surface.
 	float cosAngle = dot(normalize(lightDirWS), normalize(-L_ws));
-
-	// Smoothstep from outer -> inner
-	float denom = max(innerCos - outerCos, 1e-6);
-	float t = clamp((cosAngle - outerCos) / denom, 0.0, 1.0);
-	return t;
+	float denom    = max(innerCos - outerCos, 1e-6);
+	float t        = saturate((cosAngle - outerCos) / denom);
+	return t * t;
 }
 
 vec3 ClosestPointOnSegment(vec3 p, vec3 a, vec3 b)
@@ -535,17 +470,19 @@ LightSample evaluateLocalLight(LocalLight light, Surface s, vec3 cameraPosWS)
 	vec3  L         = toLight / max(dist, 1e-6);
 	float attenDist = max(dist, light.sourceRadius);
 
-	float atten = radiusAttenuation(dist, light.radius)
-				* inverseSquareAttenuation(attenDist);
+	float atten = windowedInverseSquare(dist, attenDist, light.radius);
 
 	if ((light.flags & LIGHT_FLAG_SPOT) != 0u)
 		atten *= spotConeFactor(light.direction, L, light.innerCos, light.outerCos);
 
 	if (atten <= 0.0) return r;
 
-	vec3 radiance = light.color * light.intensity * atten;
+	vec3  radiance    = light.color * light.intensity * atten;
+	float radianceLum = luminance(radiance);
 
-	if (luminance(radiance) < LIGHT_CULL_NITS) return r;
+	if (radianceLum <= LIGHT_CULL_NITS) return r;
+
+	radiance *= smoothstep(LIGHT_CULL_NITS, LIGHT_CULL_NITS * 4.0, radianceLum);
 
 	if (light.sourceRadius > 0.0 || light.sourceLength > 0.0)
 		return evaluateAreaLight(s, light.position, light.direction,

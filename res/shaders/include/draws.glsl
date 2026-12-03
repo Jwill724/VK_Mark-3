@@ -20,7 +20,11 @@ const uint DRAW_MAX_FLASHLIGHT    = 1024u;
 const uint DRAW_MAX_CSM0          = 8192u;
 const uint DRAW_MAX_CSM1          = 2048u;
 const uint DRAW_MAX_CSM2          = 2048u;
+const uint DRAW_MAX_CSM3          = 2048u;
 const uint DRAW_MAX_VOLUMETRIC    = 8192u;
+const uint DRAW_MAX_VOL_MASKED    = 4096u;
+const uint DRAW_MAX_CSM0_MASKED   = 4096u;
+const uint DRAW_MAX_CSM1_MASKED   = 2048u;
 
 const uint DRAW_OFFSET_OPAQUE        = 0u;
 const uint DRAW_OFFSET_OPAQUE_MASKED = DRAW_OFFSET_OPAQUE         + DRAW_MAX_OPAQUE;
@@ -29,7 +33,11 @@ const uint DRAW_OFFSET_FLASHLIGHT    = DRAW_OFFSET_TRANSPARENT    + DRAW_MAX_TRA
 const uint DRAW_OFFSET_CSM0          = DRAW_OFFSET_FLASHLIGHT     + DRAW_MAX_FLASHLIGHT;
 const uint DRAW_OFFSET_CSM1          = DRAW_OFFSET_CSM0           + DRAW_MAX_CSM0;
 const uint DRAW_OFFSET_CSM2          = DRAW_OFFSET_CSM1           + DRAW_MAX_CSM1;
-const uint DRAW_OFFSET_VOLUMETRIC    = DRAW_OFFSET_CSM2           + DRAW_MAX_CSM2;
+const uint DRAW_OFFSET_CSM3          = DRAW_OFFSET_CSM2           + DRAW_MAX_CSM2;
+const uint DRAW_OFFSET_VOLUMETRIC    = DRAW_OFFSET_CSM3           + DRAW_MAX_CSM3;
+const uint DRAW_OFFSET_VOL_MASKED    = DRAW_OFFSET_VOLUMETRIC     + DRAW_MAX_VOLUMETRIC;
+const uint DRAW_OFFSET_CSM0_MASKED   = DRAW_OFFSET_VOL_MASKED     + DRAW_MAX_VOL_MASKED;
+const uint DRAW_OFFSET_CSM1_MASKED   = DRAW_OFFSET_CSM0_MASKED    + DRAW_MAX_CSM0_MASKED;
 
 const uint DEBUG_MASK_OBB          = 1u << 0;
 const uint DEBUG_MASK_SPHERE       = 1u << 1;
@@ -47,7 +55,11 @@ const uint TASK_MAX_FLASHLIGHT    = DRAW_MAX_FLASHLIGHT;
 const uint TASK_MAX_CSM0          = DRAW_MAX_CSM0;
 const uint TASK_MAX_CSM1          = DRAW_MAX_CSM1;
 const uint TASK_MAX_CSM2          = DRAW_MAX_CSM2;
+const uint TASK_MAX_CSM3          = DRAW_MAX_CSM3;
 const uint TASK_MAX_VOLUMETRIC    = DRAW_MAX_VOLUMETRIC;
+const uint TASK_MAX_VOL_MASKED    = DRAW_MAX_VOL_MASKED;
+const uint TASK_MAX_CSM0_MASKED   = DRAW_MAX_CSM0_MASKED;
+const uint TASK_MAX_CSM1_MASKED   = DRAW_MAX_CSM1_MASKED;
 
 const uint TASK_OFFSET_OPAQUE        = 0u;
 const uint TASK_OFFSET_OPAQUE_MASKED = TASK_OFFSET_OPAQUE        + TASK_MAX_OPAQUE;
@@ -56,22 +68,51 @@ const uint TASK_OFFSET_FLASHLIGHT    = TASK_OFFSET_TRANSPARENT   + TASK_MAX_TRAN
 const uint TASK_OFFSET_CSM0          = TASK_OFFSET_FLASHLIGHT    + TASK_MAX_FLASHLIGHT;
 const uint TASK_OFFSET_CSM1          = TASK_OFFSET_CSM0          + TASK_MAX_CSM0;
 const uint TASK_OFFSET_CSM2          = TASK_OFFSET_CSM1          + TASK_MAX_CSM1;
-const uint TASK_OFFSET_VOLUMETRIC    = TASK_OFFSET_CSM2          + TASK_MAX_CSM2;
+const uint TASK_OFFSET_CSM3          = TASK_OFFSET_CSM2          + TASK_MAX_CSM2;
+const uint TASK_OFFSET_VOLUMETRIC    = TASK_OFFSET_CSM3          + TASK_MAX_CSM3;
+const uint TASK_OFFSET_VOL_MASKED    = TASK_OFFSET_VOLUMETRIC    + TASK_MAX_VOLUMETRIC;
+const uint TASK_OFFSET_CSM0_MASKED   = TASK_OFFSET_VOL_MASKED    + TASK_MAX_VOL_MASKED;
+const uint TASK_OFFSET_CSM1_MASKED   = TASK_OFFSET_CSM0_MASKED   + TASK_MAX_CSM0_MASKED;
+
+bool isVolumetricSlot(uint slot)
+{
+	return slot == VIS_SLOT_VOLUMETRIC || slot == VIS_SLOT_VOLUMETRIC_MASKED;
+}
+
+bool isMaskedCascadeSlot(uint slot)
+{
+	return slot >= VIS_SLOT_CSM0_MASKED && slot < VIS_SLOT_CSM0_MASKED + MASKED_CSM_CASCADE_COUNT;
+}
+
+// sun cascade stream, opaque or alpha-tested
+bool isCascadeSlot(uint slot)
+{
+	return (slot >= VIS_SLOT_CSM0 && slot <= VIS_SLOT_CSM3) || isMaskedCascadeSlot(slot);
+}
+
+uint cascadeFromSlot(uint slot)
+{
+	return isMaskedCascadeSlot(slot) ? (slot - VIS_SLOT_CSM0_MASKED) : (slot - VIS_SLOT_CSM0);
+}
 
 // task dispatch region base per stream — same shape as streamDrawBase
 uint streamTaskBase(uint slot)
 {
 	switch (slot)
 	{
-		case VIS_SLOT_OPAQUE:        return TASK_OFFSET_OPAQUE;
-		case VIS_SLOT_OPAQUE_MASKED: return TASK_OFFSET_OPAQUE_MASKED;
-		case VIS_SLOT_TRANSPARENT:   return TASK_OFFSET_TRANSPARENT;
-		case VIS_SLOT_FLASHLIGHT:    return TASK_OFFSET_FLASHLIGHT;
-		case VIS_SLOT_CSM0:          return TASK_OFFSET_CSM0;
-		case VIS_SLOT_CSM1:          return TASK_OFFSET_CSM1;
-		case VIS_SLOT_CSM2:          return TASK_OFFSET_CSM2;
-		case VIS_SLOT_VOLUMETRIC:    return TASK_OFFSET_VOLUMETRIC;
-		default:                     return TASK_OFFSET_OPAQUE;
+		case VIS_SLOT_OPAQUE:            return TASK_OFFSET_OPAQUE;
+		case VIS_SLOT_OPAQUE_MASKED:     return TASK_OFFSET_OPAQUE_MASKED;
+		case VIS_SLOT_TRANSPARENT:       return TASK_OFFSET_TRANSPARENT;
+		case VIS_SLOT_FLASHLIGHT:        return TASK_OFFSET_FLASHLIGHT;
+		case VIS_SLOT_CSM0:              return TASK_OFFSET_CSM0;
+		case VIS_SLOT_CSM1:              return TASK_OFFSET_CSM1;
+		case VIS_SLOT_CSM2:              return TASK_OFFSET_CSM2;
+		case VIS_SLOT_CSM3:              return TASK_OFFSET_CSM3;
+		case VIS_SLOT_VOLUMETRIC:        return TASK_OFFSET_VOLUMETRIC;
+		case VIS_SLOT_VOLUMETRIC_MASKED: return TASK_OFFSET_VOL_MASKED;
+		case VIS_SLOT_CSM0_MASKED:       return TASK_OFFSET_CSM0_MASKED;
+		case VIS_SLOT_CSM1_MASKED:       return TASK_OFFSET_CSM1_MASKED;
+		default:                         return TASK_OFFSET_OPAQUE;
 	}
 }
 
@@ -79,15 +120,19 @@ uint maxTaskDispatches(uint slot)
 {
 	switch (slot)
 	{
-		case VIS_SLOT_OPAQUE:        return TASK_MAX_OPAQUE;
-		case VIS_SLOT_OPAQUE_MASKED: return TASK_MAX_OPAQUE_MASKED;
-		case VIS_SLOT_TRANSPARENT:   return TASK_MAX_TRANSPARENT;
-		case VIS_SLOT_FLASHLIGHT:    return TASK_MAX_FLASHLIGHT;
-		case VIS_SLOT_CSM0:          return TASK_MAX_CSM0;
-		case VIS_SLOT_CSM1:          return TASK_MAX_CSM1;
-		case VIS_SLOT_CSM2:          return TASK_MAX_CSM2;
-		case VIS_SLOT_VOLUMETRIC:    return TASK_MAX_VOLUMETRIC;
-		default:                     return 0u;
+		case VIS_SLOT_OPAQUE:            return TASK_MAX_OPAQUE;
+		case VIS_SLOT_OPAQUE_MASKED:     return TASK_MAX_OPAQUE_MASKED;
+		case VIS_SLOT_TRANSPARENT:       return TASK_MAX_TRANSPARENT;
+		case VIS_SLOT_FLASHLIGHT:        return TASK_MAX_FLASHLIGHT;
+		case VIS_SLOT_CSM0:              return TASK_MAX_CSM0;
+		case VIS_SLOT_CSM1:              return TASK_MAX_CSM1;
+		case VIS_SLOT_CSM2:              return TASK_MAX_CSM2;
+		case VIS_SLOT_CSM3:              return TASK_MAX_CSM3;
+		case VIS_SLOT_VOLUMETRIC:        return TASK_MAX_VOLUMETRIC;
+		case VIS_SLOT_VOLUMETRIC_MASKED: return TASK_MAX_VOL_MASKED;
+		case VIS_SLOT_CSM0_MASKED:       return TASK_MAX_CSM0_MASKED;
+		case VIS_SLOT_CSM1_MASKED:       return TASK_MAX_CSM1_MASKED;
+		default:                         return 0u;
 	}
 }
 
@@ -113,15 +158,19 @@ uint streamDrawBase(uint slot)
 {
 	switch (slot)
 	{
-		case VIS_SLOT_OPAQUE:        return DRAW_OFFSET_OPAQUE;
-		case VIS_SLOT_OPAQUE_MASKED: return DRAW_OFFSET_OPAQUE_MASKED;
-		case VIS_SLOT_TRANSPARENT:   return DRAW_OFFSET_TRANSPARENT;
-		case VIS_SLOT_FLASHLIGHT:    return DRAW_OFFSET_FLASHLIGHT;
-		case VIS_SLOT_CSM0:          return DRAW_OFFSET_CSM0;
-		case VIS_SLOT_CSM1:          return DRAW_OFFSET_CSM1;
-		case VIS_SLOT_CSM2:          return DRAW_OFFSET_CSM2;
-		case VIS_SLOT_VOLUMETRIC:    return DRAW_OFFSET_VOLUMETRIC;
-		default:                     return DRAW_OFFSET_OPAQUE;
+		case VIS_SLOT_OPAQUE:            return DRAW_OFFSET_OPAQUE;
+		case VIS_SLOT_OPAQUE_MASKED:     return DRAW_OFFSET_OPAQUE_MASKED;
+		case VIS_SLOT_TRANSPARENT:       return DRAW_OFFSET_TRANSPARENT;
+		case VIS_SLOT_FLASHLIGHT:        return DRAW_OFFSET_FLASHLIGHT;
+		case VIS_SLOT_CSM0:              return DRAW_OFFSET_CSM0;
+		case VIS_SLOT_CSM1:              return DRAW_OFFSET_CSM1;
+		case VIS_SLOT_CSM2:              return DRAW_OFFSET_CSM2;
+		case VIS_SLOT_CSM3:              return DRAW_OFFSET_CSM3;
+		case VIS_SLOT_VOLUMETRIC:        return DRAW_OFFSET_VOLUMETRIC;
+		case VIS_SLOT_VOLUMETRIC_MASKED: return DRAW_OFFSET_VOL_MASKED;
+		case VIS_SLOT_CSM0_MASKED:       return DRAW_OFFSET_CSM0_MASKED;
+		case VIS_SLOT_CSM1_MASKED:       return DRAW_OFFSET_CSM1_MASKED;
+		default:                         return DRAW_OFFSET_OPAQUE;
 	}
 }
 
@@ -129,15 +178,19 @@ uint maxDrawsForSlot(uint slot)
 {
 	switch (slot)
 	{
-		case VIS_SLOT_OPAQUE:        return DRAW_MAX_OPAQUE;
-		case VIS_SLOT_OPAQUE_MASKED: return DRAW_MAX_OPAQUE_MASKED;
-		case VIS_SLOT_TRANSPARENT:   return DRAW_MAX_TRANSPARENT;
-		case VIS_SLOT_FLASHLIGHT:    return DRAW_MAX_FLASHLIGHT;
-		case VIS_SLOT_CSM0:          return DRAW_MAX_CSM0;
-		case VIS_SLOT_CSM1:          return DRAW_MAX_CSM1;
-		case VIS_SLOT_CSM2:          return DRAW_MAX_CSM2;
-		case VIS_SLOT_VOLUMETRIC:    return DRAW_MAX_VOLUMETRIC;
-		default:                     return 0u;
+		case VIS_SLOT_OPAQUE:            return DRAW_MAX_OPAQUE;
+		case VIS_SLOT_OPAQUE_MASKED:     return DRAW_MAX_OPAQUE_MASKED;
+		case VIS_SLOT_TRANSPARENT:       return DRAW_MAX_TRANSPARENT;
+		case VIS_SLOT_FLASHLIGHT:        return DRAW_MAX_FLASHLIGHT;
+		case VIS_SLOT_CSM0:              return DRAW_MAX_CSM0;
+		case VIS_SLOT_CSM1:              return DRAW_MAX_CSM1;
+		case VIS_SLOT_CSM2:              return DRAW_MAX_CSM2;
+		case VIS_SLOT_CSM3:              return DRAW_MAX_CSM3;
+		case VIS_SLOT_VOLUMETRIC:        return DRAW_MAX_VOLUMETRIC;
+		case VIS_SLOT_VOLUMETRIC_MASKED: return DRAW_MAX_VOL_MASKED;
+		case VIS_SLOT_CSM0_MASKED:       return DRAW_MAX_CSM0_MASKED;
+		case VIS_SLOT_CSM1_MASKED:       return DRAW_MAX_CSM1_MASKED;
+		default:                         return 0u;
 	}
 }
 

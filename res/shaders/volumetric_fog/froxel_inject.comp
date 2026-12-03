@@ -12,48 +12,197 @@
 #include "../include/lighting.glsl"
 #include "../include/shadow.glsl"
 #include "../include/froxel.glsl"
+#include "../include/nrd_common.glsl"
+#include "../include/rt_shadow.glsl"
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1) writeonly uniform image3D outScatterRaw;
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_2, r16f) writeonly uniform image3D outReactive;
 
 layout(push_constant) uniform FroxelPush
 {
 	vec2  froxelClips;
 
-	float density;
-	float scatteringStrength;
 	float extinction;
+	float albedo;
+	float ambientScale;
 	float heightFalloff;
 
 	float asymmetryFactor;
 	float jitterStrength;
 	float historyWeight;
 	float localLightIntensity;
+
+	uint  localLightShadows;
+	uint  flashlightCookieTexID;
 } pc;
 
-vec3 evaluateFogLight(LocalLight light, vec3 worldPos, vec3 viewDir, vec3 cameraPos, float g)
+struct FogLightSample
 {
+	vec3  inScatter;
+	vec3  directionToLight;
+	float distanceToLight;
+};
+
+uvec3 pcg3d(uvec3 value)
+{
+	value = value * 1664525u + 1013904223u;
+	value.x += value.y * value.z;
+	value.y += value.z * value.x;
+	value.z += value.x * value.y;
+	value ^= value >> 16u;
+	value.x += value.y * value.z;
+	value.y += value.z * value.x;
+	value.z += value.x * value.y;
+	return value;
+}
+
+vec3 froxelRandom(uvec3 seed)
+{
+	return vec3(pcg3d(seed) >> 8u) * (1.0 / 16777216.0);
+}
+
+const float FOG_NOISE_SCALE      = 0.08;
+const float FOG_NOISE_STRENGTH   = 0.85;
+const float FOG_NOISE_COVERAGE   = 0.35;
+const float FOG_DETAIL_EROSION   = 0.35;
+const float FOG_HEIGHT_WOBBLE    = 2.0;
+const vec3  FOG_WIND_VELOCITY    = vec3(0.6, 0.05, 0.25);
+const float FOG_SHADOW_SOFTNESS  = 2.0;
+const float FOG_BACK_LOBE_G      = -0.25;
+const float FOG_BACK_LOBE_WEIGHT = 0.2;
+const float FOG_SECONDS_PER_FRAME = 1.0 / 60.0;
+
+float fogHash3(vec3 position)
+{
+	position  = fract(position * 0.1031);
+	position += dot(position, position.zyx + 31.32);
+	return fract((position.x + position.y) * position.z);
+}
+
+float fogValueNoise(vec3 position)
+{
+	vec3 cellId   = floor(position);
+	vec3 cellFrac = fract(position);
+	vec3 weight   = cellFrac * cellFrac * (3.0 - 2.0 * cellFrac);
+
+	float n000 = fogHash3(cellId + vec3(0.0, 0.0, 0.0));
+	float n100 = fogHash3(cellId + vec3(1.0, 0.0, 0.0));
+	float n010 = fogHash3(cellId + vec3(0.0, 1.0, 0.0));
+	float n110 = fogHash3(cellId + vec3(1.0, 1.0, 0.0));
+	float n001 = fogHash3(cellId + vec3(0.0, 0.0, 1.0));
+	float n101 = fogHash3(cellId + vec3(1.0, 0.0, 1.0));
+	float n011 = fogHash3(cellId + vec3(0.0, 1.0, 1.0));
+	float n111 = fogHash3(cellId + vec3(1.0, 1.0, 1.0));
+
+	float x00 = mix(n000, n100, weight.x);
+	float x10 = mix(n010, n110, weight.x);
+	float x01 = mix(n001, n101, weight.x);
+	float x11 = mix(n011, n111, weight.x);
+
+	float y0 = mix(x00, x10, weight.y);
+	float y1 = mix(x01, x11, weight.y);
+
+	return mix(y0, y1, weight.z);
+}
+
+float fogFbm(vec3 position)
+{
+	float sum       = 0.0;
+	float amplitude = 0.5;
+
+	for (int octave = 0; octave < 4; ++octave)
+	{
+		sum       += fogValueNoise(position) * amplitude;
+		position   = position * 2.03 + vec3(17.1, 3.7, 9.2);
+		amplitude *= 0.5;
+	}
+
+	return sum / 0.9375;
+}
+
+float fogDensityAt(vec3 worldPos, float timeSeconds)
+{
+	vec3 noisePos = (worldPos - FOG_WIND_VELOCITY * timeSeconds) * FOG_NOISE_SCALE;
+
+	float shapeNoise  = fogFbm(noisePos);
+	float detailNoise = fogFbm(noisePos * 3.7 + vec3(0.0, timeSeconds * 0.05, 0.0));
+	float eroded      = shapeNoise - (1.0 - shapeNoise) * detailNoise * FOG_DETAIL_EROSION;
+
+	float wisps       = saturate((eroded - FOG_NOISE_COVERAGE) / max(1.0 - FOG_NOISE_COVERAGE, 1e-3));
+	float noiseFactor = mix(1.0, wisps * 2.0, FOG_NOISE_STRENGTH);
+
+	float wobbledHeight = worldPos.y + (shapeNoise - 0.5) * FOG_HEIGHT_WOBBLE;
+	float heightTerm    = exp(-pc.heightFalloff * max(wobbledHeight, 0.0));
+
+	return heightTerm * noiseFactor;
+}
+
+float stylizedPhase(float cosTheta, float forwardG)
+{
+	return mix(
+		phaseHenyeyGreenstein(cosTheta, forwardG),
+		phaseHenyeyGreenstein(cosTheta, FOG_BACK_LOBE_G),
+		FOG_BACK_LOBE_WEIGHT);
+}
+
+FogLightSample evaluateFogLight(LocalLight light, vec3 worldPos, vec3 viewDir, float g)
+{
+	FogLightSample result;
+	result.inScatter        = vec3(0.0);
+	result.directionToLight = vec3(0.0);
+	result.distanceToLight  = 0.0;
+
 	vec3  toLight = light.position - worldPos;
 	float dist    = length(toLight);
-	if (dist >= light.radius) return vec3(0.0);
+	if (dist >= light.radius) return result;
 
 	vec3  L         = toLight / max(dist, 1e-6);
 	float attenDist = max(dist, light.sourceRadius);
 
-	float atten = radiusAttenuation(dist, light.radius)
-				* inverseSquareAttenuation(attenDist);
+	float atten = windowedInverseSquare(dist, attenDist, light.radius);
 
 	if ((light.flags & LIGHT_FLAG_SPOT) != 0u)
 		atten *= spotConeFactor(light.direction, L, light.innerCos, light.outerCos);
 
-	if (atten <= 0.0) return vec3(0.0);
+	if (atten <= 0.0) return result;
 
 	vec3 radiance = light.color * light.intensity * atten;
+	float radianceLum = luminance(radiance);
+	if (radianceLum <= LIGHT_CULL_NITS) return result;
+	radiance *= smoothstep(LIGHT_CULL_NITS, LIGHT_CULL_NITS * 4.0, radianceLum);
 
-	if (luminance(radiance) < LIGHT_CULL_NITS) return vec3(0.0);
+	result.inScatter        = radiance * stylizedPhase(dot(viewDir, L), g);
+	result.directionToLight = L;
+	result.distanceToLight  = dist;
+	return result;
+}
 
-	return radiance * phaseHenyeyGreenstein(dot(viewDir, L), g);
+float flashlightFogVisibility(SceneData scene, vec3 worldPos, mat2 poissonRotation)
+{
+	vec2  flashUV;
+	float flashDepth;
+	projectToLightSpace(worldPos, scene.flashlightVP, flashUV, flashDepth);
+
+	bool inUV =
+		all(greaterThanEqual(flashUV, vec2(0.0))) &&
+		all(lessThanEqual(flashUV, vec2(1.0)));
+
+	if (!inUV || flashDepth < 0.0 || flashDepth > 1.0) return 0.0;
+
+	float visibility = PCFPoissonLow(
+		poissonRotation,
+		scene.renderTargetIDs.flashlightShadowMapID,
+		flashUV,
+		flashDepth,
+		MIN_SHADOW_BIAS,
+		FLASHLIGHT_TEXEL_SIZE);
+
+	if (pc.flashlightCookieTexID != 0xFFFFFFFFu)
+		visibility *= pow(SampleTexture(pc.flashlightCookieTexID, flashUV).r, 2.0);
+
+	return visibility;
 }
 
 void main()
@@ -65,9 +214,17 @@ void main()
 	ClusteredData        clusteredData = getClusteredData();
 	VolumetricShadowInfo volShadow     = getVolumetricShadowInfo();
 
-	uint visibleLightCount = getVisibleLightCountBuffer().count;
+	uint  visibleLightCount = getVisibleLightCountBuffer().count;
+	uint  frameIndex        = scene.temporal.x;
+	float jitterAmount      = clamp(pc.jitterStrength, 0.0, 1.0);
+	float timeSeconds       = float(frameIndex) * FOG_SECONDS_PER_FRAME;
 
-	vec2 uv = (vec2(cell) + 0.5) / vec2(FROXEL_X, FROXEL_Y);
+	vec2 cellJitter = (froxelRandom(uvec3(uvec2(cell), frameIndex)).xy - 0.5) * jitterAmount;
+
+	float sliceJitter = (temporalInterleavedGradientNoise(
+		vec2(cell), int(frameIndex), float(scene.temporal.y)) - 0.5) * jitterAmount;
+
+	vec2 uv = (vec2(cell) + 0.5 + cellJitter) / vec2(FROXEL_X, FROXEL_Y);
 
 	vec3 viewRayVS = cheapReconstructViewPos(uv, 1.0, scene.ndcToViewMult, scene.ndcToViewAdd);
 	vec3 rayWS     = mat3(scene.invView) * viewRayVS;
@@ -76,22 +233,9 @@ void main()
 	vec3 camPos = scene.cameraPos.xyz;
 	vec3 sunDir = normalize(scene.sunlightDirection.xyz);
 
-	float cosSun   = dot(viewDir, sunDir);
-	float sunPhase = phaseHenyeyGreenstein(cosSun, pc.asymmetryFactor);
+	float sunPhase = stylizedPhase(dot(viewDir, sunDir), pc.asymmetryFactor);
 
-	vec3 skyRadiance = (
-		atmosphereDiffuseIrradiance(vec3( 1.0,  0.0,  0.0)) +
-		atmosphereDiffuseIrradiance(vec3(-1.0,  0.0,  0.0)) +
-		atmosphereDiffuseIrradiance(vec3( 0.0,  1.0,  0.0)) +
-		atmosphereDiffuseIrradiance(vec3( 0.0, -1.0,  0.0)) +
-		atmosphereDiffuseIrradiance(vec3( 0.0,  0.0,  1.0)) +
-		atmosphereDiffuseIrradiance(vec3( 0.0,  0.0, -1.0))
-	) * (1.0 / (6.0 * PI));
-
-	mat2  poissonRotation = createHashTemporal(vec2(cell), scene.temporal.x);
-	float jitter = (temporalInterleavedGradientNoise(
-		vec2(cell), int(scene.temporal.x), float(scene.temporal.y)) - 0.5)
-		* clamp(pc.jitterStrength, 0.0, 1.0);
+	mat2 poissonRotation = createHashTemporal(vec2(cell), frameIndex);
 
 	float nearZ = pc.froxelClips.x;
 	float farZ  = pc.froxelClips.y;
@@ -99,30 +243,26 @@ void main()
 	vec2  pixelCoord   = uv * scene.renderExtentSize.xy;
 	uvec2 viewportSize = uvec2(scene.renderExtentSize.xy);
 
-	bool localLightsOn = (visibleLightCount > 0u) && (pc.localLightIntensity > 0.0);
-
-	float preExposure = getPreExposure();
+	bool  localLightsOn     = (visibleLightCount > 0u) && (pc.localLightIntensity > 0.0);
+	bool  traceLocalShadows = pc.localLightShadows != 0u;
+	float albedo            = clamp(pc.albedo, 0.0, 1.0);
+	float preExposure       = getPreExposure();
 
 	for (uint s = 0u; s < FROXEL_Z; ++s)
 	{
-		float viewDepth = froxelSliceToDepth(float(s) + 0.5 + jitter, nearZ, farZ);
+		float viewDepth = froxelSliceToDepth(float(s) + 0.5 + sliceJitter, nearZ, farZ);
 		vec3  worldPos  = camPos + rayWS * viewDepth;
 
-		float density = pc.density * exp(-pc.heightFalloff * max(worldPos.y, 0.0));
-		float sigmaE = max(density * pc.extinction, 0.0);
+		float fogDensity = fogDensityAt(worldPos, timeSeconds);
+		float sigmaE     = max(pc.extinction * fogDensity, 0.0);
+		float sigmaS     = sigmaE * albedo;
 
-		float shadowTerm = sampleVolumetricShadowMap(volShadow, worldPos, poissonRotation);
+		float sunVisibility = sampleVolumetricShadowMap(volShadow, worldPos, poissonRotation, FOG_SHADOW_SOFTNESS);
 
-		vec3 ambientRadiance = sampleWorldProbeFogAmbient(worldPos);
+		vec3 inScatter = sampleWorldProbeFogAmbient(worldPos) * pc.ambientScale;
+		inScatter += atmosphereSunAtWorld(worldPos) * sunPhase * sunVisibility;
 
-		vec3 scatter = ambientRadiance * pc.scatteringStrength;
-
-		vec3 sunColor = atmosphereSunAtWorld(worldPos);
-
-		scatter += sunColor
-			* sunPhase
-			* pc.scatteringStrength
-			* shadowTerm;
+		vec3 reactiveScatter = vec3(0.0);
 
 		if (localLightsOn)
 		{
@@ -133,29 +273,91 @@ void main()
 				clusteredData.zSlices,
 				scene.cameraClips.x, scene.cameraClips.y);
 
-			uint count = min(getVolClusterCountsBuffer().counts[grid.clusterIndex],
-							 clusteredData.maxLightsPerCluster);
+			uint count  = min(getVolClusterCountsBuffer().counts[grid.clusterIndex],
+							  clusteredData.maxLightsPerCluster);
 			uint offset = getVolClusterOffsetsBuffer().offsets[grid.clusterIndex];
 
-			VolClusterLightIDs idsBuf = getVolClusterLightIDsBuffer();
+			VolClusterLightIDs idsBuf   = getVolClusterLightIDsBuffer();
 			LightBuffer        lightBuf = getLightBuffer();
 
-			vec3 local = vec3(0.0);
+			vec3  shadowedScatter   = vec3(0.0);
+			vec3  stochasticScatter = vec3(0.0);
+			float reservoirWeight   = 0.0;
+			float reservoirRandom   = froxelRandom(uvec3(uvec2(cell), frameIndex * FROXEL_Z + s)).x;
+			vec3  pickedDirection   = vec3(0.0);
+			float pickedDistance    = 0.0;
 
 			for (uint i = 0u; i < count; ++i)
 			{
 				LocalLight light = lightBuf.lights[idsBuf.lightIDs[offset + i]];
 
-				if ((light.flags & LIGHT_FLAG_MASK_ONLY) != 0u) continue;
-				if ((light.flags & LIGHT_FLAG_FLASHLIGHT_OFF) != 0u) continue;
+				const bool isFlashLight    = (light.flags & LIGHT_FLAG_FLASHLIGHT) != 0u;
+				const bool isFlashLightOff = (light.flags & LIGHT_FLAG_FLASHLIGHT_OFF) != 0u;
 
-				local += evaluateFogLight(light, worldPos, viewDir, camPos, pc.asymmetryFactor);
+				// lights that were just switched off are evaluated for the reactive mask only
+				bool maskOnly = ((light.flags & LIGHT_FLAG_MASK_ONLY) != 0u)
+							 || (isFlashLight && isFlashLightOff);
+
+				if (maskOnly && light.changeRate <= 0.0) continue;
+
+				FogLightSample fogLight = evaluateFogLight(light, worldPos, viewDir, pc.asymmetryFactor);
+				if (fogLight.distanceToLight <= 0.0) continue;
+
+				bool shadowMappedFlashlight =
+					isFlashLight &&
+					((light.flags & LIGHT_FLAG_CASTS_SPOT_SHADOW) != 0u);
+
+				if (shadowMappedFlashlight)
+				{
+					vec3 shadowedLight = fogLight.inScatter
+						* flashlightFogVisibility(scene, worldPos, poissonRotation);
+
+					reactiveScatter += shadowedLight * light.changeRate;
+
+					if (!maskOnly) shadowedScatter += shadowedLight;
+					continue;
+				}
+
+				reactiveScatter += fogLight.inScatter * light.changeRate;
+
+				if (maskOnly) continue;
+
+				stochasticScatter += fogLight.inScatter;
+
+				if (!traceLocalShadows) continue;
+
+				float weight = luminance(fogLight.inScatter);
+				reservoirWeight += weight;
+
+				float pickChance = weight / max(reservoirWeight, 1e-12);
+
+				if (reservoirRandom < pickChance)
+				{
+					reservoirRandom /= max(pickChance, 1e-6);
+					pickedDirection  = fogLight.directionToLight;
+					pickedDistance   = fogLight.distanceToLight - light.sourceRadius;
+				}
+				else
+				{
+					reservoirRandom = (reservoirRandom - pickChance) / max(1.0 - pickChance, 1e-6);
+				}
 			}
 
-			scatter += local * pc.localLightIntensity;
+			if (traceLocalShadows && reservoirWeight > 0.0 && pickedDistance > 0.02)
+			{
+				stochasticScatter *= rtSunVisibleOpaque(worldPos, pickedDirection, 0.01, pickedDistance);
+			}
+
+			inScatter       += (shadowedScatter + stochasticScatter) * pc.localLightIntensity;
+			reactiveScatter *= pc.localLightIntensity;
 		}
 
+		float reactiveLuma = luminance(reactiveScatter);
+		float reactive     = saturate(reactiveLuma / max(luminance(inScatter) + reactiveLuma, 1e-8));
+
 		imageStore(outScatterRaw, ivec3(cell, int(s)),
-			vec4(scatter * density * preExposure, sigmaE));
+			vec4(inScatter * sigmaS * preExposure, sigmaE));
+
+		imageStore(outReactive, ivec3(cell, int(s)), vec4(reactive));
 	}
 }

@@ -31,7 +31,11 @@ void addVisibleStats(uint mask)
 		case VIS_SLOT_CSM0:
 		case VIS_SLOT_CSM1:
 		case VIS_SLOT_CSM2:
+		case VIS_SLOT_CSM3:
 		case VIS_SLOT_VOLUMETRIC:
+		case VIS_SLOT_VOLUMETRIC_MASKED:
+		case VIS_SLOT_CSM0_MASKED:
+		case VIS_SLOT_CSM1_MASKED:
 			atomicAdd(getGPUStatsBuffer().gpuStats.visibleShadowCasters, 1u);
 			return;
 	}
@@ -168,7 +172,13 @@ void main()
 				shadowCull.data.receiverLSMax[c].xyz,
 				lsEpsilon)) continue;
 
-			uint slot = VIS_SLOT_CSM0 + c;
+			// alpha-tested casters alpha test in the near cascades; foliage past them stays solid
+			bool alphaTestedCascade = isAlphaMasked && c < MASKED_CSM_CASCADE_COUNT;
+
+			uint slot = alphaTestedCascade
+				? (VIS_SLOT_CSM0_MASKED + c)
+				: (VIS_SLOT_CSM0 + c);
+
 			visMask |= (1u << slot);
 			markVisible(visCounters, slot, statsTracking);
 		}
@@ -199,8 +209,12 @@ void main()
 				volShadow.receiverLSMax.w,
 				volShadow.params.w))
 		{
-			visMask |= (1u << VIS_SLOT_VOLUMETRIC);
-			markVisible(visCounters, VIS_SLOT_VOLUMETRIC, statsTracking);
+			uint volumetricSlot = (isAlphaMasked || isFoliage)
+				? VIS_SLOT_VOLUMETRIC_MASKED
+				: VIS_SLOT_VOLUMETRIC;
+
+			visMask |= (1u << volumetricSlot);
+			markVisible(visCounters, volumetricSlot, statsTracking);
 		}
 	}
 

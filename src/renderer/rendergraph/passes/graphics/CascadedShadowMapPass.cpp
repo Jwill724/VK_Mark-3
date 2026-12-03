@@ -13,7 +13,7 @@ void RegisterDirectionalCSMPass(RenderGraph& graph)
 {
 	graph.AddPass(
 		"Sun_CSM",
-		{ RP::ShadowMesh },
+		{ RP::ShadowMesh, RP::ShadowMeshMaskedD32 },
 		[&](RenderPassBuilder& builder)
 		{
 			builder
@@ -48,11 +48,11 @@ void RegisterDirectionalCSMPass(RenderGraph& graph)
 						auto& pso = std::get<GraphicsScope>(pass.scope);
 
 						const auto& frameCtx = ctx.frameCtx;
-						VkCommandBuffer cmd  = ctx.commandBuffer;
+						VkCommandBuffer cmd = ctx.commandBuffer;
 
 						const auto& atlas = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::DirectionalCSMAtlas);
 						AttachmentDesc depth{};
-						depth.imageView   = atlas.m_imageView;
+						depth.imageView = atlas.m_imageView;
 						depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
 						depth.SetDepth(1);
 
@@ -69,7 +69,7 @@ void RegisterDirectionalCSMPass(RenderGraph& graph)
 						const VkExtent2D atlasExtent = pso.GetAtlasExtent();
 						const VkExtent2D tileExtent =
 						{
-							atlasExtent.width  / 2u,
+							atlasExtent.width / 2u,
 							atlasExtent.height / 2u
 						};
 
@@ -110,6 +110,25 @@ void RegisterDirectionalCSMPass(RenderGraph& graph)
 								indirectCountBuffer,
 								ctx.Pipe(RP::ShadowMesh),
 								pass.pushWriter);
+
+							// Alpha-tested casters after the opaque stream, so its depth
+							// rejects hidden masked fragments before the discard shader runs.
+							if (cascadeIdx < RD::MASKED_CSM_CASCADE_COUNT)
+							{
+								const uint32_t maskedSlot = RD::VIS_SLOT_CSM0_MASKED + cascadeIdx;
+								ASSERT(maskedSlot < RD::VIS_SLOT_COUNT);
+
+								push.slot = maskedSlot;
+								pso.SetPush(push);
+
+								pso.DrawMeshTasksIndirectCount(
+									cmd,
+									maskedSlot,
+									taskDispatchBuffer,
+									indirectCountBuffer,
+									ctx.Pipe(RP::ShadowMeshMaskedD32),
+									pass.pushWriter);
+							}
 						}
 
 						pso.EndRendering(cmd);

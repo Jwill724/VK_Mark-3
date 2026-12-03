@@ -36,6 +36,7 @@ enum InstanceFlags : uint32_t
 	INSTANCE_ACTIVE = 1 << 15,
 	RT_VISIBLE = 1 << 16,
 	TRANSMISSIVE = 1 << 17,
+	THIN_SHELL = 1 << 18
 };
 
 struct InstanceInput
@@ -318,6 +319,15 @@ struct alignas(16) TAAPush
 	float sigmaFloor = 0.0f;
 	float shadingResponse = 0.0f;
 	float shadingRejectScale = 0.0f;
+	float motionClampTighten = 0.0f;
+
+	float staticVelocityPx = 0.0f;
+	float staticBypassMax = 0.0f;
+	float cameraStatic = 0.0f;
+	float lockStrength = 0.0f;
+	float cameraTranslating = 0.0f;
+	float cameraForwardDelta = 0.0f;
+	float lightingChange = 0.0f;
 	float pad0 = 0.0f;
 };
 
@@ -333,9 +343,9 @@ struct alignas(16) FroxelPush
 {
 	glm::vec2 froxelClips{ 0.0f };
 
-	float density = 0.0f;
-	float scatteringStrength = 0.0f;
 	float extinction = 0.0f;
+	float albedo = 0.0f;
+	float ambientScale = 0.0f;
 	float heightFalloff = 0.0f;
 
 	float asymmetryFactor = 0.0f;     // phase function asymmetry factor (g)
@@ -343,7 +353,8 @@ struct alignas(16) FroxelPush
 	float historyWeight = 0.0f;
 	float localLightIntensity = 0.0f;
 
-	float pad0[2]{};
+	uint32_t localLightShadows = 0u;
+	uint32_t flashlightCookieTexID = UINT32_MAX;
 };
 
 struct alignas(16) CompositePush
@@ -356,10 +367,6 @@ struct alignas(16) CompositePush
 
 struct alignas(16) LensFlarePush
 {
-	glm::vec2 froxelClips{ 0.0f };
-	uint32_t fogEnabled = 0u;
-	float pad0 = 0.0f;
-
 	// Quarter res
 	glm::vec2 outputRes{ 0.0f };
 	glm::vec2 invOutputRes{ 0.0f };
@@ -371,7 +378,8 @@ struct alignas(16) LensFlarePush
 	// Bright pass
 	float brightIntensity = 0.0f;
 	float starburstIntensity = 0.0f;
-	float pad1[2]{};
+	float sourceMinLuminance = 0.0f;   // absolute nits a source must exceed to flare
+	float sourceLuminanceKnee = 0.0f;  // full strength at min * (1 + knee)
 
 	// Halo
 	float ringInnerRadius = 0.0f;    // fraction of the SHORT screen axis
@@ -401,6 +409,24 @@ struct alignas(16) LensFlarePush
 	float haloAngleGain = 0.0f;
 	float ghostStrength = 0.0f;
 	float ghostSpacing = 0.0f;
+
+	// Source glow, distances in short-axis fractions from the disc rim
+	float glowStrength = 0.0f;
+	float glowInnerRadius = 0.0f;
+	float glowInnerWeight = 0.0f;
+	float glowOuterRadius = 0.0f;
+
+	// Disc blend
+	float glowOuterWeight = 0.0f;
+	float starRimStart = 0.0f;       // fraction of disc radius
+	float starRimEnd = 0.0f;
+	float discCoverageMax = 0.0f;    // caps disc radius estimate, guards against bright sky
+
+	// Streak shape
+	float streakDiscWidth = 0.0f;    // core sigma as fraction of disc radius
+	float streakDiscTaper = 0.0f;    // disc radii over which the core thins to the line
+	float streakTailWeight = 0.0f;
+	float streakTailDecay = 0.0f;
 };
 
 struct alignas(16) ChromaticAberrationPush
@@ -467,7 +493,12 @@ struct alignas(16) LumaExposurePush
 	float minEV100 = 0.0f;
 	float maxEV100 = 0.0f;
 	float deltaTime = 0.0f;
+	float nightCompensation = 0.0f;
+
+	float nightEV100 = 0.0f;
+	float dayEV100 = 0.0f;
 	float pad0 = 0.0f;
+	float pad1 = 0.0f;
 };
 
 struct alignas(16) PrepassTaskPush

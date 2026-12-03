@@ -25,8 +25,6 @@ void RegisterRTShadowsPass(RenderGraph& graph);
 void RegisterNRDDenoisePass(RenderGraph& graph);
 
 void RegisterWorldProbesUpdatePass(RenderGraph& graph);
-void RegisterWorldProbesResolvePass(RenderGraph& graph);
-void RegisterWorldProbesReconstructPass(RenderGraph& graph);
 void RegisterWorldProbesCachePass(RenderGraph& graph);
 void RegisterWorldProbesDebugPass(RenderGraph& graph);
 
@@ -56,6 +54,8 @@ void RegisterThePrepassLate(RenderGraph& graph);
 
 void RegisterHiZGenerationLatePass(RenderGraph& graph);
 
+void RegisterShadowReceiverMaskPass(RenderGraph& graph);
+
 void RegisterClusteredLightsPass(RenderGraph& graph);
 
 void RegisterVolumetricFogPass(RenderGraph& graph);
@@ -80,7 +80,15 @@ void RegisterGBufferDebugPass(RenderGraph& graph);
 
 void RegisterLuminanceExposurePass(RenderGraph& graph);
 
-void RegisterSSGIPass(RenderGraph& graph);
+void RegisterNRDPreparePass(RenderGraph& graph);
+
+void RegisterGIShadowTracePass(RenderGraph& graph);
+
+void RegisterRTGITracePass(RenderGraph& graph);
+
+void RegisterRTGISpatialPass(RenderGraph& graph);
+
+//void RegisterSSGIPass(RenderGraph& graph);
 
 void RegisterContactShadowsPass(RenderGraph& graph);
 
@@ -98,7 +106,7 @@ void RegisterImguiDrawPass(RenderGraph& graph);
 
 void RegisterTransparentForwardPass(RenderGraph& graph);
 
-void RegisterSkyboxPass(RenderGraph& graph);
+//void RegisterSkyboxPass(RenderGraph& graph);
 
 void RegisterSwapchainPresentPass(RenderGraph& graph);
 

@@ -26,10 +26,6 @@ layout(set = PUSH_SET, binding = PUSH_BINDING_READ_2) uniform sampler3D froxelIn
 layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1) writeonly uniform image2D outFlareBright;
 
 layout(push_constant) uniform LensFlarePush {
-	vec2 froxelClips;
-	uint fogEnabled;
-	float pad0;
-
 	vec2 outputRes;
 	vec2 invOutputRes;
 
@@ -39,7 +35,8 @@ layout(push_constant) uniform LensFlarePush {
 
 	float brightIntensity;
 	float starburstIntensity;
-	float pad1[2];
+	float sourceMinLuminance;
+	float sourceLuminanceKnee;
 
 	float ringInnerRadius;
 	float ringOuterRadius;
@@ -65,7 +62,33 @@ layout(push_constant) uniform LensFlarePush {
 	float haloAngleGain;
 	float ghostStrength;
 	float ghostSpacing;
+
+	float glowStrength;
+	float glowInnerRadius;
+	float glowInnerWeight;
+	float glowOuterRadius;
+
+	float glowOuterWeight;
+	float starRimStart;
+	float starRimEnd;
+	float discCoverageMax;
+
+	float streakDiscWidth;
+	float streakDiscTaper;
+	float streakTailWeight;
+	float streakTailDecay;
 } pc;
+// Exposure-independent: a source must be physically bright to flare.
+// 0 disables the gate.
+float flareSourceGate(float absoluteLuminance)
+{
+	float sourceStart = max(pc.sourceMinLuminance, 0.0);
+	if (sourceStart <= 0.0)
+		return 1.0;
+
+	float sourceEnd = sourceStart * (1.0 + max(pc.sourceLuminanceKnee, 1e-3));
+	return smoothstep(sourceStart, sourceEnd, absoluteLuminance);
+}
 
 void main()
 {
@@ -91,16 +114,11 @@ void main()
 	}
 	hdrScene *= 0.25;
 
-	if (pc.fogEnabled != 0u)
-	{
-		vec4 fog = textureLod(froxelIntegrated,
-			vec3(uv, (float(FROXEL_Z) - 0.5) / float(FROXEL_Z)), 0.0);
-
-		hdrScene = hdrScene * fog.a + fog.rgb;
-	}
-
 	float sceneLum = luminance(hdrScene);
-	float amount = softThreshold(sceneLum, kBrightThreshold, kBrightKnee);
+
+	float absoluteLum = sceneLum / max(getPreExposure(), 1e-8);
+
+	float amount = softThreshold(sceneLum, kBrightThreshold, kBrightKnee) * flareSourceGate(absoluteLum);
 	amount = min(amount, kBrightClamp);
 
 	vec3 brightColor = vec3(0.0);

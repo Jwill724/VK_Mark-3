@@ -99,7 +99,6 @@ void main()
 
 			if (prevDepth > DEPTH_EPSILON_REVERSED_Z)
 			{
-				// Retain the supplied engine's existing view-depth rejection convention.
 				float viewZ = screenToViewDepth(depth, sd.depthLinearizeMult, sd.depthLinearizeAdd);
 				float prevViewZ = screenToViewDepth(prevDepth, sd.depthLinearizeMult, sd.depthLinearizeAdd);
 				float tolerance = max(abs(viewZ), 1e-4) * max(sp.disocclusionScale, 0.0);

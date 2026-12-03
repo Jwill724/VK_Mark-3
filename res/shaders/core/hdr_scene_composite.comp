@@ -4,6 +4,10 @@
 #extension GL_ARB_separate_shader_objects : require
 
 #include "../include/common.glsl"
+#include "../include/depth.glsl"
+#include "../include/froxel.glsl"
+
+const int FOG_REACTIVE_TAPS = 4;
 
 layout(local_size_x = 16, local_size_y = 16) in;
 
@@ -11,8 +15,31 @@ layout(set = PUSH_SET, binding = PUSH_BINDING_READ_1) uniform sampler2D transpar
 layout(set = PUSH_SET, binding = PUSH_BINDING_READ_2) uniform sampler2D transparentRevealage;
 layout(set = PUSH_SET, binding = PUSH_BINDING_READ_3) uniform sampler2D atmosphereHDR;
 layout(set = PUSH_SET, binding = PUSH_BINDING_READ_4) uniform sampler2D sceneDepth;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_5) uniform sampler3D froxelIntegrated;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_6) uniform sampler3D froxelReactive;
 
 layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1, rgba16f) uniform image2D hdrSceneComposite;
+
+layout(push_constant) uniform CompositePush
+{
+	vec2 froxelClips;
+	uint fogEnabled;
+} pc;
+
+// strongest reactive fraction along the view ray up to the surface slice
+float fogReactiveAlongRay(vec2 uv, float surfaceSlice)
+{
+	float strongest = 0.0;
+
+	for (int tap = 0; tap < FOG_REACTIVE_TAPS; ++tap)
+	{
+		float slice = surfaceSlice * (float(tap) + 0.5) / float(FOG_REACTIVE_TAPS);
+		float value = textureLod(froxelReactive, vec3(uv, slice / float(FROXEL_Z)), 0.0).r;
+		strongest = max(strongest, value);
+	}
+
+	return strongest;
+}
 
 void main()
 {
@@ -24,7 +51,7 @@ void main()
 
 	vec4 current;
 	if (depth == 0.0)
-		current = vec4(texelFetch(atmosphereHDR, coord, 0).rgb, 1.0);
+		current = vec4(texelFetch(atmosphereHDR, coord, 0).rgb, 0.0);
 	else
 		current = imageLoad(hdrSceneComposite, coord);
 
@@ -38,6 +65,31 @@ void main()
 
 		current.rgb = transparentColor * (1.0 - reveal) + current.rgb * reveal;
 		current.a *= reveal;
+	}
+
+	if (pc.fogEnabled != 0u)
+	{
+		SceneData scene = getSceneData();
+
+		vec2 uv = (vec2(coord) + 0.5) / vec2(dim);
+
+		float viewDepth = (depth <= DEPTH_EPSILON_REVERSED_Z)
+			? pc.froxelClips.y
+			: screenToViewDepth(depth, scene.depthLinearizeMult, scene.depthLinearizeAdd);
+
+		current.rgb = applyFroxelFog(
+			froxelIntegrated, uv, viewDepth, current.rgb,
+			pc.froxelClips.x, pc.froxelClips.y);
+
+		// fog lit by changing local lights: hand its share to the TAA reactive mask
+		float clampedDepth = clamp(viewDepth, pc.froxelClips.x, pc.froxelClips.y);
+		float surfaceSlice = froxelDepthToSlice(clampedDepth, pc.froxelClips.x, pc.froxelClips.y);
+
+		vec3  fogInScatter = textureLod(froxelIntegrated, vec3(uv, surfaceSlice / float(FROXEL_Z)), 0.0).rgb;
+		float fogShare     = saturate(luminance(fogInScatter) / max(luminance(current.rgb), 1e-4));
+		float fogReactive  = fogReactiveAlongRay(uv, surfaceSlice) * fogShare;
+
+		current.a = max(current.a, fogReactive);
 	}
 
 	imageStore(hdrSceneComposite, coord, current);

@@ -28,10 +28,6 @@ void RegisterFinalCompositePass(RenderGraph& graph)
 					RD::ImageAccess::Read, RD::ImageAccess::Read, true, true)
 
 				.ReadResource(
-					RD::Renderer_RenderTarget::FroxelIntegrated,
-					RD::ImageAccess::Read)
-
-				.ReadResource(
 					RD::Renderer_RenderTarget::BloomMipchain,
 					RD::ImageAccess::Read,
 					0,
@@ -40,10 +36,6 @@ void RegisterFinalCompositePass(RenderGraph& graph)
 				.ReadResource(
 					RD::Renderer_RenderTarget::LensFlareColor,
 					RD::ImageAccess::Read)
-
-				.ReadResource(
-					RD::Renderer_RenderTarget::DepthResolved,
-					RD::ImageAccess::DepthRead)
 
 				.WriteResource(
 					RD::Renderer_RenderTarget::Tonemap,
@@ -74,8 +66,6 @@ void RegisterFinalCompositePass(RenderGraph& graph)
 							? ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::HDRScene)
 							: ctx.imageTable->GetRenderTarget(TemporalHistory::GetColorHistorySlots(ctx.frameState->GetTemporalIndex()).write);
 
-						const auto& froxelIntegrated = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::FroxelIntegrated);
-						const auto& depthResolved = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::DepthResolved);
 						const auto& tonemap = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::Tonemap);
 						const auto& lensflare = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::LensFlareColor);
 						const auto& bloom = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::BloomMipchain);
@@ -96,26 +86,12 @@ void RegisterFinalCompositePass(RenderGraph& graph)
 						pso.BindReadImage(
 							pass.pushWriter,
 							RD::PUSH_BINDING_READ_2,
-							depthResolved,
-							linearSampler,
-							UINT32_MAX,
-							RD::ImageAccess::DepthRead);
-
-						pso.BindReadImage(
-							pass.pushWriter,
-							RD::PUSH_BINDING_READ_3,
-							froxelIntegrated,
-							linearClampSampler);
-
-						pso.BindReadImage(
-							pass.pushWriter,
-							RD::PUSH_BINDING_READ_4,
 							lensflare,
 							linearClampSampler);
 
 						pso.BindReadImage(
 							pass.pushWriter,
-							RD::PUSH_BINDING_READ_5,
+							RD::PUSH_BINDING_READ_3,
 							bloom,
 							linearClampSampler,
 							0);

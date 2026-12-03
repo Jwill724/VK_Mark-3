@@ -1,6 +1,6 @@
 #pragma once
 
-#include "renderer/RendererDefinitions.h"
+#include <renderer/scene/GIShadowTypes.h>
 #include <vector>
 #include <memory>
 #include <Core.h>
@@ -150,7 +150,16 @@ struct alignas(16) SceneInfo
 	glm::vec4 atmosphereSun{ 0.0f };
 	glm::vec4 atmosphereGround{ 0.0f };
 
+	glm::mat4  worldToCelestial{ 1.0f };
+	glm::vec4  celestialSunDirection{ 0.0f, 1.0f, 0.0f, 0.0f };  // xyz toward sun
+	glm::vec4  celestialSunColor{ 0.0f };                        // rgb unit-luminance tint, a = lux
+	glm::vec4  moonDirection{ 0.0f, -1.0f, 0.0f, 0.0f };;        // xyz toward moon, w = angular radius (rad)
+	glm::vec4  moonColor{ 0.0f };                                // rgb unit-luminance tint, a = phased lux (0 = skip moon sky slice)
+	glm::vec4  nightSky{ 0.0f };                                 // x full-moon lux, y airglow nits, z star scale, w star magnitude limit
+	glm::uvec4 celestialTextures{ UINT32_MAX, 0u, 0u, 0u };      // x moon albedo bindless ID
+
 	RD::RenderTargetIDs renderTargetIDs{};
+	GIShadowInfoGPU giShadow{};
 };
 
 struct alignas(16) DirectionalCSMInfo
@@ -169,7 +178,7 @@ struct alignas(16) DirectionalCSMInfo
 	// x = tan(sunAngularRadius), y = minFilterRadiusTexels,
 	// z = searchRadiusScale, w = maxNormalOffsetTexels
 	glm::vec4 pcss{ 0.0f };
-	// x = contactOffsetTexels, y = offsetGapFraction
+	// x = contactOffsetTexels, y = offsetGapFraction, z = tan(sunAngularRadius) unscaled
 	glm::vec4 pcssBias{ 0.0f };
 };
 
@@ -185,6 +194,9 @@ struct alignas(16) VolumetricShadowInfo
 
 	glm::vec4 receiverLSMin;
 	glm::vec4 receiverLSMax;
+
+	// x = HZB bindless ID, y = HZB max mip
+	glm::uvec4 hzbParams{};
 };
 
 struct ShadowControl
@@ -193,6 +205,11 @@ struct ShadowControl
 	float bias                       = 0.0001f;
 	float shadowFar                  = 1000.0f;
 	float lsEpsilon                  = 1.0f;
+	float minCasterReachWorld        = 200.0f;
+
+	float volShadowRefreshIntervalMs = 33.3f;
+
+	float volShadowDistance = 30.0f;
 
 	float sunAngularRadiusDeg        = 1.5f;
 	float minFilterRadiusTexels      = 0.75f;
@@ -202,7 +219,7 @@ struct ShadowControl
 	float pcssContactOffsetTexels = 1.0f;
 	float pcssOffsetGapFraction = 0.25f;
 
-	glm::vec4 pcssMaxRadiusTexels = { 6.0f, 3.0f, 2.0f, 1.0f };
+	glm::vec4 pcssMaxRadiusTexels = { 9.0f, 6.0f, 3.0f, 2.0f };
 
 	// Doubles the far depth range
 	bool enableShadowDepthExtendHack = false;

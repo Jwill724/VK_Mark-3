@@ -71,13 +71,12 @@ void main()
 	VisSurface s = interpolateVisSurface(tri, bary);
 	Material mat = getMaterialBuffer().materials[s.materialID];
 
-	float bias = scene.taaMipParams.x;
-	vec4 base = SampleVisSurface(mat.albedoID, s, bias) * mat.colorFactor;
+	vec4 base = SampleVisSurface(mat.albedoID, s) * mat.colorFactor;
 
 	vec3 albedo = s.color.rgb * base.rgb;
 
-	vec3 metalRough = SampleVisSurface(mat.metalRoughnessID, s, bias).rgb;
-	vec3 emissT     = SampleVisSurface(mat.emissiveID,       s, bias).rgb;
+	vec3 metalRough = SampleVisSurface(mat.metalRoughnessID, s).rgb;
+	vec3 emissT     = SampleVisSurface(mat.emissiveID,       s).rgb;
 
 	float rough = metalRough.g * mat.metalRoughFactors.y;
 	float metal = metalRough.b * mat.metalRoughFactors.x;

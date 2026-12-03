@@ -25,6 +25,16 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL DebugCallback(
 		return VK_FALSE;
 	}
 
+	// NRD declares REBLUR_SH_TYPE as float3 but allocates SH storage as RGBA16F (NRD 4.17.x and main).
+	// Only .xyz of SH1 is ever read, so the undefined .w is harmless.
+	if (pCallbackData->pMessageIdName &&
+		strstr(pCallbackData->pMessageIdName, "VUID-vkCmdDispatch-OpImageWrite-08795") != nullptr &&
+		pCallbackData->pMessage &&
+		strstr(pCallbackData->pMessage, "gOut_DiffSh") != nullptr)
+	{
+		return VK_FALSE;
+	}
+
 	const char* severity =
 		(messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) ? "ERROR" : "WARN";
 
@@ -50,6 +60,7 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL DebugCallback(
 
 	return VK_FALSE;
 }
+
 
 void Device::Cleanup()
 {

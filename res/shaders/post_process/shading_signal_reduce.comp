@@ -4,7 +4,7 @@
 
 #include "../include/common.glsl"
 
-const int SHADING_TILE = 4;
+const int SHADING_TILE = 2;
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -22,16 +22,18 @@ void main()
 	ivec2 srcRes = (ivec2(scene.renderExtentSize.xy) + 1) / 2;
 	ivec2 base   = dst * SHADING_TILE;
 
-	vec3 sum = vec3(0.0);
+	vec4 sum = vec4(0.0);
 
-	for (int y = 0; y < SHADING_TILE; ++y) {
-		for (int x = 0; x < SHADING_TILE; ++x) {
+	for (int y = 0; y < SHADING_TILE; ++y)
+	{
+		for (int x = 0; x < SHADING_TILE; ++x)
+		{
 			ivec2 t = base + ivec2(x, y);
 			if (any(greaterThanEqual(t, srcRes))) continue;
-			vec3 s = texelFetch(inShadingHalf, t, 0).rgb;
-			sum += (any(isnan(s)) || any(isinf(s))) ? vec3(0.0) : max(s, vec3(0.0));
+			vec4 s = texelFetch(inShadingHalf, t, 0);
+			sum += (any(isnan(s)) || any(isinf(s))) ? vec4(0.0) : max(s, vec4(0.0));
 		}
 	}
 
-	imageStore(outShadingLow, dst, vec4(sum / float(SHADING_TILE * SHADING_TILE), 0.0));
+	imageStore(outShadingLow, dst, sum / float(SHADING_TILE * SHADING_TILE));
 }

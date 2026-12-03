@@ -46,10 +46,6 @@ void RegisterLensFlarePass(RenderGraph& graph)
 					0,
 					VK_REMAINING_MIP_LEVELS)
 
-				.ReadResource(
-					RD::Renderer_RenderTarget::FroxelIntegrated,
-					RD::ImageAccess::Read)
-
 				.WriteResource(
 					RD::Renderer_RenderTarget::LensFlareColor,
 					RD::ImageAccess::Write,
@@ -71,7 +67,6 @@ void RegisterLensFlarePass(RenderGraph& graph)
 
 						VkCommandBuffer cmd = ctx.commandBuffer;
 
-						const auto& volumetricFog = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::FroxelIntegrated);
 						const auto& hiZ = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::HiZ);
 						const auto& flareBright = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::FlareBright);
 						const auto& lensflareColor = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::LensFlareColor);
@@ -131,9 +126,6 @@ void RegisterLensFlarePass(RenderGraph& graph)
 							lensFlarePush.sunVisible = edgeFade;
 						}
 
-						lensFlarePush.froxelClips = ctx.profiler->compositePush.froxelClips;
-						lensFlarePush.fogEnabled = ctx.frameState->VolumetricFogActive();
-
 						pso.SetPush(lensFlarePush);
 
 						pso.BindWriteImage(
@@ -145,12 +137,6 @@ void RegisterLensFlarePass(RenderGraph& graph)
 							pass.pushWriter,
 							RD::PUSH_BINDING_READ_1,
 							hdrScene,
-							linearClampSampler);
-
-						pso.BindReadImage(
-							pass.pushWriter,
-							RD::PUSH_BINDING_READ_2,
-							volumetricFog,
 							linearClampSampler);
 
 						// =============

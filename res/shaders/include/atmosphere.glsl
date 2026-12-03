@@ -6,7 +6,9 @@
 vec3 sampleAtmosphereTransmittanceHM(AtmosphereParameters p, float h, float mu)
 {
 	if (h < 0.0) return vec3(0.0);
+
 	h = clamp(h, 0.0, p.geometry.y);
+
 	if (mu < atmosphereHorizonCosine(p, h)) return vec3(0.0);
 
 	AtmosphereResource resources = getAtmosphereResourceUBO();
@@ -34,6 +36,7 @@ void atmosphereCamera(AtmosphereParameters p, vec3 cameraWS, vec4 placement,
 void atmosphereBasis(vec3 up, vec3 sunDir, out vec3 right, out vec3 forward)
 {
 	vec3 projectedSun = sunDir - up * dot(sunDir, up);
+
 	if (dot(projectedSun, projectedSun) > 1e-8)
 		right = normalize(projectedSun);
 	else
@@ -41,6 +44,7 @@ void atmosphereBasis(vec3 up, vec3 sunDir, out vec3 right, out vec3 forward)
 		vec3 axis = abs(up.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
 		right = normalize(cross(axis, up));
 	}
+
 	forward = cross(up, right);
 }
 
@@ -180,6 +184,140 @@ vec3 atmosphereViewRay(vec2 uv, mat4 invProj, mat4 invView)
 {
 	vec4 view = invProj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 1.0, 1.0);
 	return normalize(mat3(invView) * (view.xyz / view.w));
+}
+
+// Night sky
+
+const int ATM_SKY_VIEW_SLICES = 2;
+const int ATM_SKY_SLICE_SUN   = 0;
+const int ATM_SKY_SLICE_MOON  = 1;
+
+const float MOON_EARTHSHINE = 2e-4;
+
+void atmosphereCelestialLight(SceneData scene, int slice, float sunIlluminanceScale,
+	out vec3 lightDir, out vec3 lightIlluminance)
+{
+	if (slice == ATM_SKY_SLICE_SUN)
+	{
+		lightDir = normalize(scene.celestialSunDirection.xyz);
+		lightIlluminance = max(
+			scene.celestialSunColor.rgb * scene.celestialSunColor.a * sunIlluminanceScale,
+			vec3(0.0));
+		return;
+	}
+
+	lightDir = normalize(scene.moonDirection.xyz);
+	lightIlluminance = max(scene.moonColor.rgb * scene.moonColor.a, vec3(0.0));
+}
+
+vec2 atmosphereSkyViewSliceUV(AtmosphereParameters p, float h, vec3 dir,
+	vec3 up, vec3 lightDir, vec2 fullExtent, int slice)
+{
+	vec2 sliceExtent = vec2(fullExtent.x / float(ATM_SKY_VIEW_SLICES), fullExtent.y);
+	vec2 uv = atmosphereSkyViewUV(p, h, dir, up, lightDir, sliceExtent);
+	uv.x = (uv.x + float(slice)) / float(ATM_SKY_VIEW_SLICES);
+	return uv;
+}
+
+vec3 atmosphereAirglow(SceneData scene, AtmosphereParameters p, float h, vec3 dir, vec3 up)
+{
+	float mu = dot(dir, up);
+
+	if (scene.nightSky.y <= 0.0 || mu < atmosphereHorizonCosine(p, h))
+		return vec3(0.0);
+
+	return vec3(scene.nightSky.y) * sampleAtmosphereTransmittanceHM(p, h, mu);
+}
+
+vec3 atmosphereSampleCelestialSky(SceneData scene, AtmosphereParameters p, float h,
+	vec3 dir, vec3 up, uint skyID, vec2 extent)
+{
+	vec2 sunUV = atmosphereSkyViewSliceUV(p, h, dir, up,
+		normalize(scene.celestialSunDirection.xyz), extent, ATM_SKY_SLICE_SUN);
+
+	vec3 sky = SampleTextureLod(skyID, sunUV, 0.0).rgb;
+
+	if (scene.moonColor.a > 0.0)
+	{
+		vec2 moonUV = atmosphereSkyViewSliceUV(p, h, dir, up,
+			normalize(scene.moonDirection.xyz), extent, ATM_SKY_SLICE_MOON);
+
+		sky += SampleTextureLod(skyID, moonUV, 0.0).rgb;
+	}
+
+	sky += atmosphereAirglow(scene, p, h, dir, up);
+
+	return max(sky, vec3(0.0));
+}
+
+// Visual only. Rescales the whole disc so its full-phase mean lands at a pre-exposed
+// target, keeping crater and terminator contrast inside the tonemap's linear range.
+// celestialSunDirection.w holds the target; 0 keeps the disc physical.
+float atmosphereMoonDisplayScale(SceneData scene)
+{
+	float target = scene.celestialSunDirection.w;
+	if (target <= 0.0)
+		return 1.0;
+
+	float sinRadius = sin(max(scene.moonDirection.w, 1e-5));
+	float fullDiscLuminance = scene.nightSky.x / (PI * sinRadius * sinRadius);
+	float preExposedMean = fullDiscLuminance * getPreExposure();
+
+	return min(1.0, target / max(preExposedMean, 1e-8));
+}
+
+const float MOON_ALBEDO_MEAN_SCALE = 2.0;
+
+// Unexposed, before atmospheric transmittance.
+// Albedo is selenographic equirect, linear, near-side mean stored at 0.5.
+vec3 atmosphereMoonSurfaceRadiance(SceneData scene, vec3 ray, float albedoLod)
+{
+	vec3 moonDir = normalize(scene.moonDirection.xyz);
+	float radius = max(scene.moonDirection.w, 1e-5);
+
+	if (dot(ray, moonDir) < cos(radius * 2.0))
+		return vec3(0.0);
+
+	float sinRadius = sin(radius);
+
+	vec3 basisAxis = abs(moonDir.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+	vec3 tangent = normalize(cross(basisAxis, moonDir));
+	vec3 bitangent = cross(moonDir, tangent);
+
+	vec3 offset = ray - moonDir * dot(ray, moonDir);
+	vec2 discCoord = vec2(dot(offset, tangent), dot(offset, bitangent)) / sinRadius;
+
+	float radialSq = dot(discCoord, discCoord);
+	if (radialSq >= 1.0)
+		return vec3(0.0);
+
+	float viewCos = sqrt(1.0 - radialSq);
+	vec3 surfaceNormal = tangent * discCoord.x + bitangent * discCoord.y - moonDir * viewCos;
+	float sunCos = dot(surfaceNormal, normalize(scene.celestialSunDirection.xyz));
+
+	float lunarLighting = sunCos > 0.0
+		? 2.0 * sunCos / (sunCos + viewCos)
+		: 0.0;
+
+	float albedo = 1.0;
+	uint albedoID = scene.celestialTextures.x;
+
+	if (albedoID != 0xFFFFFFFFu)
+	{
+		// Tangent points to the viewer's left; selenographic east is on the viewer's right.
+		float longitude = atan(-discCoord.x, viewCos);
+		float latitude = asin(clamp(discCoord.y, -1.0, 1.0));
+
+		vec2 albedoUV = vec2(
+			longitude / (2.0 * PI) + 0.5,
+			0.5 - latitude / PI);
+
+		albedo = SampleTextureLod(albedoID, albedoUV, albedoLod).r * MOON_ALBEDO_MEAN_SCALE;
+	}
+
+	vec3 fullDiscRadiance = scene.moonColor.rgb * scene.nightSky.x / (PI * sinRadius * sinRadius);
+
+	return fullDiscRadiance * albedo * (lunarLighting + MOON_EARTHSHINE);
 }
 
 #endif

@@ -26,11 +26,13 @@ The project is under continuous research and development, and many of its render
 * Physically based light units: lumens for local light output, lux for illuminance, and nits for emissive luminance
 * Dynamic atmospheric sky and sun lighting inspired by techniques described for id Tech 8, replacing static environment-map lighting
 * Atmospheric scattering with Rayleigh and Mie scattering, absorption, and transmittance LUTs
-* Cascaded world-probe indirect lighting with ray-traced sky visibility and screen-space GI injection
+* Time-of-day driven celestial system with sun and moon, handing the primary directional light from the sun to the moon after sunset
+* Night sky rendering with moon disc, stars, and a bluish night-time atmosphere instead of a black sky
+* Ray-traced global illumination using ReSTIR GI, with occlusion arising from the traced indirect signal rather than a separate AO term
+* Cascaded world probes acting as a radiance cache for RTGI, with ray-traced sky visibility
 * Reduced-resolution probe lighting resolve with edge-aware reconstruction for opaque surfaces
 * Shared spatial lighting cache for transparent surfaces and volumetric fog
 * Clustered lighting for point, spot, and area lights
-* Screen-space global illumination and ambient occlusion using visibility bitmasks
 * Ray-traced reflections with NRD REBLUR denoising
 * Ray-traced soft sun shadows with NRD SIGMA denoising
 * Cascaded shadow maps with PCF and PCSS filtering
@@ -67,8 +69,9 @@ The project is under continuous research and development, and many of its render
 
 ### Legacy Rendering Paths
 
-Older anti-aliasing implementations are retained for reference, testing, and comparison. They are not part of the current rendering pipeline.
+Older implementations are retained for reference, testing, and comparison. They are not part of the current rendering pipeline.
 
+- Visibility bitmask ambient occlusion (VBAO) and screen-space GI, superseded by RTGI
 - SMAA
 - CMAA2 (Intel)
 - FXAA
@@ -82,14 +85,11 @@ Older anti-aliasing implementations are retained for reference, testing, and com
 * Water rendering
 * Spot light shadow atlas
 * DLSS/FSR
-* Ray-traced global illumination (RTGI)
-* ReSTIR lighting
 * Ray-traced transmission
 * Volumetric clouds
 * Temporal Upscaling
 * Software based VRS
 * Deferred texturing
-* Virtualized geometry
 
 ## Screenshots
 
@@ -117,6 +117,7 @@ Older anti-aliasing implementations are retained for reference, testing, and com
 * Vulkan SDK 1.4 or newer
 * CMake 4.2 or newer
 * Visual Studio 2026
+* NOTE: Should compile shaders in release mode, it's significantly faster.
 
 ## Build Steps
 

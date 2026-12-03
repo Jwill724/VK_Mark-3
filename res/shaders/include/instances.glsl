@@ -32,9 +32,13 @@ const uint VIS_FLASHLIGHT            = 1u << 3;
 const uint VIS_CSM0                  = 1u << 4;
 const uint VIS_CSM1                  = 1u << 5;
 const uint VIS_CSM2                  = 1u << 6;
-const uint VIS_VOLUMETRIC            = 1u << 7;
+const uint VIS_CSM3                  = 1u << 7;
+const uint VIS_VOLUMETRIC            = 1u << 8;
+const uint VIS_VOLUMETRIC_MASKED     = 1u << 9;
+const uint VIS_CSM0_MASKED           = 1u << 10;
+const uint VIS_CSM1_MASKED           = 1u << 11;
 
-const uint VISIBILITY_TYPE_COUNT = 8u;
+const uint VISIBILITY_TYPE_COUNT = 12u;
 
 const uint LOD_IDX_LOD0    = 0u;
 const uint LOD_IDX_LOD1    = 1u;
@@ -136,6 +140,7 @@ uint selectShadowLODIndex(InstanceInput instance, uint cascadeIndex)
 	// C0 -> shadow0
 	// C1 -> shadow0
 	// C2 -> shadow1
+	// C3 -> shadow2
 	switch (cascadeIndex)
 	{
 		case 0u:
@@ -239,15 +244,21 @@ uint resolveLODIndexForStream(
 			return selectFlashlightShadowLODIndex(instance);
 
 		case VIS_SLOT_CSM0:
+		case VIS_SLOT_CSM0_MASKED:
 			return selectShadowLODIndex(instance, 0u);
 
 		case VIS_SLOT_CSM1:
+		case VIS_SLOT_CSM1_MASKED:
 			return selectShadowLODIndex(instance, 1u);
 
 		case VIS_SLOT_CSM2:
 			return selectShadowLODIndex(instance, 2u);
 
+		case VIS_SLOT_CSM3:
+			return selectShadowLODIndex(instance, 3u);
+
 		case VIS_SLOT_VOLUMETRIC:
+		case VIS_SLOT_VOLUMETRIC_MASKED:
 			return selectVolumetricShadowLODIndex(instance);
 
 		default:

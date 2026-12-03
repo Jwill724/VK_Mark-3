@@ -23,24 +23,30 @@ void RegisterNRDDenoisePass(RenderGraph& graph)
 					[](const RenderPassExecutionContext& ctx)
 					{
 						return
-							(ctx.NRDReflect != nullptr && ctx.NRDReflect->IsValid() ||
-							ctx.NRDShadow != nullptr && ctx.NRDShadow->IsValid()) &&
+							ctx.NRDReflect != nullptr && ctx.NRDReflect->IsValid() &&
+							ctx.NRDShadow != nullptr && ctx.NRDShadow->IsValid() &&
 							ctx.frameState->IsNRDActive();
 					})
 
-				.ReadResource(RD::Renderer_RenderTarget::NRDMotion,                NRD_INPUT_ACCESS)
-				.ReadResource(RD::Renderer_RenderTarget::NRDNormalRoughness,       NRD_INPUT_ACCESS)
-				.ReadResource(RD::Renderer_RenderTarget::NRDViewZ,                 NRD_INPUT_ACCESS)
-				.ReadResource(RD::Renderer_RenderTarget::ReflectRadiance,          NRD_INPUT_ACCESS)
-				.ReadResource(RD::Renderer_RenderTarget::RTShadowPenumbra,         NRD_INPUT_ACCESS)
+				.ReadResource(RD::Renderer_RenderTarget::NRDMotion, NRD_INPUT_ACCESS)
+				.ReadResource(RD::Renderer_RenderTarget::NRDNormalRoughness, NRD_INPUT_ACCESS)
+				.ReadResource(RD::Renderer_RenderTarget::NRDViewZ, NRD_INPUT_ACCESS)
+				.ReadResource(RD::Renderer_RenderTarget::ReflectRadiance, NRD_INPUT_ACCESS)
+				.ReadResource(RD::Renderer_RenderTarget::RTGIRadiance, NRD_INPUT_ACCESS)
+				.ReadResource(RD::Renderer_RenderTarget::RTShadowPenumbra, NRD_INPUT_ACCESS)
 				.ReadResource(RD::Renderer_RenderTarget::NRDShadowNormalRoughness, NRD_INPUT_ACCESS)
-				.ReadResource(RD::Renderer_RenderTarget::NRDShadowViewZ,           NRD_INPUT_ACCESS)
-				.ReadResource(RD::Renderer_RenderTarget::Velocity,                 NRD_INPUT_ACCESS)
+				.ReadResource(RD::Renderer_RenderTarget::NRDShadowViewZ, NRD_INPUT_ACCESS)
+				.ReadResource(RD::Renderer_RenderTarget::Velocity, NRD_INPUT_ACCESS)
+				.ReadResource(RD::Renderer_RenderTarget::RTGIRadianceSh1, NRD_INPUT_ACCESS)
 
+				.WriteResource(RD::Renderer_RenderTarget::RTGIDenoisedSh1,
+					NRD_OUTPUT_ACCESS, RD::ImageAccess::ComputeRead)
 				.WriteResource(RD::Renderer_RenderTarget::RTReflectDenoised,
-					NRD_OUTPUT_ACCESS, RD::ImageAccess::Read)
+					NRD_OUTPUT_ACCESS, RD::ImageAccess::ComputeRead)
+				.WriteResource(RD::Renderer_RenderTarget::RTGIDenoised,
+					NRD_OUTPUT_ACCESS, RD::ImageAccess::ComputeRead)
 				.WriteResource(RD::Renderer_RenderTarget::RTShadowDenoised,
-					NRD_OUTPUT_ACCESS, RD::ImageAccess::Read)
+					NRD_OUTPUT_ACCESS, RD::ImageAccess::ComputeRead)
 
 				.SetRecord([](RenderPassExecutionContext& ctx, RenderPassDesc& pass)
 					{
@@ -48,14 +54,11 @@ void RegisterNRDDenoisePass(RenderGraph& graph)
 							*ctx.frameCtx, ctx.commandBuffer, RD::Renderer_Pass::NRDDenoise,
 							pass.passName, ctx.threadSlot, ctx.scheduleInfo->queue);
 
-						pass.scope = ComputeScope{{1,1}, WORKGROUP_NONE};
+						pass.scope = ComputeScope{ {1,1}, WORKGROUP_NONE };
 						auto& pso = std::get<ComputeScope>(pass.scope);
 
-						if (ctx.frameState->RTShadowsEnabled())
-							ctx.NRDShadow->RecordDispatches(ctx.commandBuffer, pso, pass.pushWriter);
-
-						if (ctx.frameState->RTReflectionsEnabled())
-							ctx.NRDReflect->RecordDispatches(ctx.commandBuffer, pso, pass.pushWriter);
+						ctx.NRDShadow->RecordDispatches(ctx.commandBuffer, pso, pass.pushWriter);
+						ctx.NRDReflect->RecordDispatches(ctx.commandBuffer, pso, pass.pushWriter);
 
 						ctx.descriptors->BindDescriptorSetsCompute(
 							ctx.commandBuffer,

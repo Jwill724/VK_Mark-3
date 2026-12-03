@@ -32,9 +32,9 @@ struct TextureDesc
 // -----------------------------------------------------------------------
 struct SamplerDesc
 {
-	bool   isLinear     = true;
-	bool   isMipMapped  = true;
-	float  anisotropy   = RD::MAX_ANISOTROPY_LEVEL;
+	bool   isLinear = true;
+	bool   isMipMapped = true;
+	float  anisotropy = RD::MAX_ANISOTROPY_LEVEL;
 
 	// Filled by Renderer after creation
 	uint32_t rendererSlot = UINT32_MAX; // index into scene's sampler list
@@ -48,23 +48,23 @@ struct MaterialDesc
 {
 	// Local indices into TextureDesc array for this scene
 	// UINT32_MAX = use fallback
-	uint32_t albedoTexIdx       = UINT32_MAX;
-	uint32_t albedoSamplerIdx   = UINT32_MAX;
-	uint32_t metalRoughTexIdx   = UINT32_MAX;
-	uint32_t metalRoughSampIdx  = UINT32_MAX;
-	uint32_t normalTexIdx       = UINT32_MAX;
-	uint32_t normalSamplerIdx   = UINT32_MAX;
-	uint32_t emissiveTexIdx     = UINT32_MAX;
-	uint32_t emissiveSampIdx    = UINT32_MAX;
+	uint32_t albedoTexIdx = UINT32_MAX;
+	uint32_t albedoSamplerIdx = UINT32_MAX;
+	uint32_t metalRoughTexIdx = UINT32_MAX;
+	uint32_t metalRoughSampIdx = UINT32_MAX;
+	uint32_t normalTexIdx = UINT32_MAX;
+	uint32_t normalSamplerIdx = UINT32_MAX;
+	uint32_t emissiveTexIdx = UINT32_MAX;
+	uint32_t emissiveSampIdx = UINT32_MAX;
 
-	glm::vec4  colorFactor      = { 1, 1, 1, 1 };
-	glm::vec2  metalRoughFactors= { 0, 1 };
-	glm::vec3  emissiveColor    = { 0, 0, 0 };
+	glm::vec4  colorFactor = { 1, 1, 1, 1 };
+	glm::vec2  metalRoughFactors = { 0, 1 };
+	glm::vec3  emissiveColor = { 0, 0, 0 };
 	float      emissiveStrength = 1.0f;
-	float      alphaCutoff      = 0.5f;
-	float      normalScale      = 1.0f;
-	float      ior              = 1.5f;
-	float      specularFactor   = 1.0f;
+	float      alphaCutoff = 0.5f;
+	float      normalScale = 1.0f;
+	float      ior = 1.5f;
+	float      specularFactor = 1.0f;
 	float      clearcoatFactor = 0.0f;
 	float      clearcoatRough = 0.0f;
 	glm::vec3  sheenColor = glm::vec3(0.0f);
@@ -77,8 +77,8 @@ struct MaterialDesc
 
 	uint32_t   shadingModel = UINT32_MAX;
 
-	uint32_t   flags            = 0;
-	uint32_t   passType         = 0; // MaterialPass enum cast
+	uint32_t   flags = 0;
+	uint32_t   passType = 0; // MaterialPass enum cast
 
 	// Filled by Renderer after GPU material buffer write
 	uint32_t   globalMaterialID = UINT32_MAX;
@@ -91,18 +91,18 @@ struct MaterialDesc
 struct MeshDesc
 {
 	AABB localAABB;
-	float localBoundingRadius            = 0.0f;
-	uint32_t firstIndex                  = UINT32_MAX;
-	uint32_t indexCount                  = UINT32_MAX;
-	uint32_t vertexOffset                = UINT32_MAX;
-	uint32_t vertexCount                 = UINT32_MAX;
-	uint32_t meshletOffset               = 0;
-	uint32_t meshletCount                = 0;
-	uint32_t meshletVisibilityBase       = 0;
-	uint32_t shadowFirstIndex            = UINT32_MAX;
-	uint32_t shadowIndexCount            = UINT32_MAX;
-	uint32_t shadowMeshletOffset         = 0;
-	uint32_t shadowMeshletCount          = 0;
+	float localBoundingRadius = 0.0f;
+	uint32_t firstIndex = UINT32_MAX;
+	uint32_t indexCount = UINT32_MAX;
+	uint32_t vertexOffset = UINT32_MAX;
+	uint32_t vertexCount = UINT32_MAX;
+	uint32_t meshletOffset = 0;
+	uint32_t meshletCount = 0;
+	uint32_t meshletVisibilityBase = 0;
+	uint32_t shadowFirstIndex = UINT32_MAX;
+	uint32_t shadowIndexCount = UINT32_MAX;
+	uint32_t shadowMeshletOffset = 0;
+	uint32_t shadowMeshletCount = 0;
 
 	// LOD mesh indices into the scene's mesh desc array (UINT32_MAX = fallback to lod0)
 	uint32_t lod0 = UINT32_MAX;
@@ -140,10 +140,10 @@ struct SceneLightDesc
 // -----------------------------------------------------------------------
 struct InstanceDesc
 {
-	uint32_t localMeshIdx     = UINT32_MAX; // index into MeshDesc array
+	uint32_t localMeshIdx = UINT32_MAX; // index into MeshDesc array
 	uint32_t localMaterialIdx = UINT32_MAX; // index into MaterialDesc array
-	uint32_t nodeIdx          = UINT32_MAX; // which node owns this primitive
-	uint32_t passType         = 0;
+	uint32_t nodeIdx = UINT32_MAX; // which node owns this primitive
+	uint32_t passType = 0;
 };
 
 // Lightweight post-upload record.
@@ -152,7 +152,7 @@ struct InstanceDesc
 // World holds shared_ptr<ModelAsset> for scene lifetime.
 struct ModelAsset
 {
-	ModelID     sceneID   = ModelID::Count;
+	ModelID     sceneID = ModelID::Count;
 	std::string sceneName;
 
 	// Written by Renderer::UploadScene after GPU allocation.

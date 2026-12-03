@@ -141,6 +141,10 @@ void PipelineTable::Build()
 		.Like(RP::ShadowMeshMaskedD32)
 		.DepthWrite(Fmt::D16, Cmp::Less);
 
+	Graphics(RP::ShadowMeshOpaqueD16)
+		.Like(RP::ShadowMesh)
+		.DepthWrite(Fmt::D16, Cmp::Less);
+
 	Graphics(RP::WireframeMesh)
 		.Task("visibility/meshlet_cull.spv")
 		.Mesh("debug/wireframeM.spv")
@@ -185,22 +189,26 @@ void PipelineTable::Build()
 	Compute(RP::DrawPlace, "visibility/draw_place.spv");
 
 	Compute(RP::ShadowBounds, "shadows/shadow_bounds.spv");
+	Compute(RP::ShadowReceiverMark, "shadows/shadow_receiver_mark.spv");
+	Compute(RP::ShadowReceiverTransparent, "shadows/shadow_receiver_transparent.spv");
+	Compute(RP::ShadowReceiverReduce, "shadows/shadow_receiver_reduce.spv");
 	Compute(RP::ScreenSpaceContactShadows, "shadows/bend_sss.spv");
 	Compute(RP::RTShadowVolumeBuild, "shadows/rt_shadow_volume_build.spv");
 	Compute(RP::RTShadowInvalidMask, "shadows/rt_shadow_invalid_mask.spv");
 	Compute(RP::RTShadowClassify, "shadows/rt_shadow_classify.spv");
 	Compute(RP::RTShadowTrace, "shadows/rt_shadow_trace.spv");
+	Compute(RP::VolumetricShadowHiZBuild, "shadows/vol_shadow_hzb.spv");
 
 	Compute(RP::ReflectClassify, "reflections/reflect_classify.spv");
 	Compute(RP::RTReflectTrace, "reflections/rt_reflect_trace.spv");
 
-	Compute(RP::HiZPrefilter, "ssgi/hi_z_prefilter.spv");
-	Compute(RP::VBGI, "ssgi/vbgi_main.spv");
-	Compute(RP::GIAccumulate, "ssgi/gi_accumulate.spv");
-	Compute(RP::BilateralUpsample, "ssgi/bilateral_upsample.spv");
-	Compute(RP::AODenoise, "ssgi/ao_denoise.spv");
-	Compute(RP::GIDenoise, "ssgi/gi_denoise.spv");
-	Compute(RP::AOAccumulate, "ssgi/ao_temporal.spv");
+	//Compute(RP::HiZPrefilter, "ssgi/hi_z_prefilter.spv");
+	//Compute(RP::VBGI, "ssgi/vbgi_main.spv");
+	//Compute(RP::GIAccumulate, "ssgi/gi_accumulate.spv");
+	//Compute(RP::BilateralUpsample, "ssgi/bilateral_upsample.spv");
+	//Compute(RP::AODenoise, "ssgi/ao_denoise.spv");
+	//Compute(RP::GIDenoise, "ssgi/gi_denoise.spv");
+	//Compute(RP::AOAccumulate, "ssgi/ao_temporal.spv");
 
 	Compute(RP::LightCull, "clustered/light_culling.spv");
 	Compute(RP::TransparentClusterBounds, "clustered/transparent_cluster_bounds.spv");
@@ -215,6 +223,8 @@ void PipelineTable::Build()
 	Compute(RP::BloomDownsample, "post_process/bloom_downsample.spv");
 	Compute(RP::BloomUpsample, "post_process/bloom_upsample.spv");
 	Compute(RP::ShadingSignalReduce, "post_process/shading_signal_reduce.spv");
+	Compute(RP::TAADepthClear, "post_process/taa_depth_clear.spv");
+	Compute(RP::TAADepthReconstruct, "post_process/taa_depth_reconstruct.spv");
 	Compute(RP::TAA, "post_process/taa.spv");
 	Compute(RP::CAS, "post_process/cas.spv");
 	Compute(RP::ChromaticAberration, "post_process/chromatic_aberration.spv");
@@ -231,13 +241,13 @@ void PipelineTable::Build()
 	//Compute(RP::SHIrradiance, "environment/sh_irradiance.spv");
 	Compute(RP::BRDFLUT, "environment/brdf_lut.spv");
 
+	Compute(RP::RTGITrace, "global_illumination/rtgi_trace.spv");
+	Compute(RP::RTGISpatial, "global_illumination/rtgi_spatial.spv");
+	Compute(RP::GIShadowTrace, "global_illumination/gi_shadow_trace.spv");
 	Compute(RP::WorldProbesRelocate, "world_probes/wp_relocate.spv");
 	Compute(RP::WorldProbesRelight, "world_probes/wp_relight.spv");
 	Compute(RP::WorldProbesPrepare, "world_probes/wp_prepare.spv");
 	Compute(RP::WorldProbesSkyTrace, "world_probes/wp_sky_trace.spv");
-	Compute(RP::WorldProbesInject, "world_probes/wp_inject.spv");
-	Compute(RP::WorldProbesResolve, "world_probes/wp_resolve.spv");
-	Compute(RP::WorldProbesReconstruct, "world_probes/wp_reconstruct.spv");
 	Compute(RP::WorldProbesCacheResolve, "world_probes/wp_cache_resolve.spv");
 	Compute(RP::WorldProbesCacheFallback, "world_probes/wp_cache_fallback.spv");
 	Compute(RP::WorldProbesSkyMean, "world_probes/wp_sky_mean.spv");

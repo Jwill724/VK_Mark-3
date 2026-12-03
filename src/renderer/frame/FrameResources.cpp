@@ -98,6 +98,8 @@ void Renderer::InitRenderSettings(
 	toggles.sunShadowFilter = static_cast<uint32_t>(sunShadowFilter);
 
 	toggles.depthScale = 1.0f / World::GetScene().GetCamera().GetFarClip();
+
+	toggles.purkinjeStrength = 0.75f;
 }
 
 void Renderer::ApplyPushConstantDefaults()
@@ -162,6 +164,10 @@ void Renderer::ApplyPushConstantDefaults()
 		p.sigmaFloor = 0.02f;
 		p.shadingResponse = 2.0f;
 		p.shadingRejectScale = 1.5f;
+		p.lockStrength = 0.5f;
+		p.motionClampTighten = 1.0f;
+		p.staticVelocityPx = 0.1f;
+		p.staticBypassMax = 0.85f;
 	}
 
 	{
@@ -174,14 +180,15 @@ void Renderer::ApplyPushConstantDefaults()
 	{
 		auto& p = m_profiler.froxelSettings;
 		p.froxelClips = FroxelClips;
-		p.density = 0.0002f;
-		p.scatteringStrength = 5.0f;
-		p.extinction = 0.08f;
+		p.extinction = 0.0055f;
+		p.albedo = 0.9f;
+		p.ambientScale = 0.05f;
 		p.heightFalloff = 0.06f;
-		p.asymmetryFactor = 0.5f;
+		p.asymmetryFactor = 0.6f;
 		p.jitterStrength = 0.9f;
 		p.historyWeight = 0.92f;
 		p.localLightIntensity = 1.0f;
+		p.localLightShadows = 1u;
 	}
 
 	{
@@ -192,39 +199,53 @@ void Renderer::ApplyPushConstantDefaults()
 
 	{
 		auto& p = m_profiler.lensFlareSettings;
-		p.froxelClips = FroxelClips;
-		p.fogEnabled = 0u;
-
 		p.sunUv = glm::vec2(0.5f);
 		p.sunVisible = 1.0f;
 
 		p.brightIntensity = 1.0f;
 		p.starburstIntensity = 1.3f;
+		p.sourceMinLuminance = 20000.0f;
+		p.sourceLuminanceKnee = 1.0f;
 
 		p.ringInnerRadius = 0.18f;
 		p.ringOuterRadius = 0.21f;
 		p.chromaStrength = 0.9f;
 		p.haloAnisotropy = 0.4f;
 
-		p.streakStrength = 0.07f;
-		p.streakWidth = 0.01f;
-		p.streakLength = 0.055f;
-		p.starburstRotation = -2.2f;
+		p.streakStrength = 0.02f;
+		p.streakWidth = 0.015f;
+		p.streakLength = 0.04f;
+		p.starburstRotation = -1.5f;
 
 		p.occlusionRadiusPixels = 5.0f;
 		p.occlusionDepthBias = 0.0f;
 		p.occlusionFade = 200.0f;
 		p.sunJitterScale = 0.0f;
 
-		p.starburstBlades = 6.0f;
+		p.starburstBlades = 8.0f;
 		p.starburstLength = 0.05f;
 		p.starburstWidth = 0.1f;
-		p.haloOpacity = 0.01f;
+		p.haloOpacity = 0.0f;
 
 		p.haloSqueeze = 1.4f;
 		p.haloAngleGain = 2.8f;
 		p.ghostStrength = 0.005f;
 		p.ghostSpacing = 1.0f;
+
+		p.glowStrength = 1.0f;
+		p.glowInnerRadius = 0.015f;
+		p.glowInnerWeight = 0.6f;
+		p.glowOuterRadius = 0.12f;
+
+		p.glowOuterWeight = 0.06f;
+		p.starRimStart = 0.6f;
+		p.starRimEnd = 1.4f;
+		p.discCoverageMax = 0.12f;
+
+		p.streakDiscWidth = 0.5f;
+		p.streakDiscTaper = 4.0f;
+		p.streakTailWeight = 0.35f;
+		p.streakTailDecay = 0.2f;
 	}
 
 	{
@@ -253,18 +274,22 @@ void Renderer::ApplyPushConstantDefaults()
 		auto& p = m_profiler.lumaExposureSettings;
 		p.resetAdaptation = 1u;
 		p.manualExposure = 0u;
-		p.manualEV100 = 15.0f;
+		p.manualEV100 = 9.0f;
 		p.exposureCompensation = 0.0f;
 		p.adaptSpeedUp = 4.0f;
-		p.adaptSpeedDown = 0.2f;
-		p.minEV100 = 9.0f;
-		p.maxEV100 = 20.0f;
+		p.adaptSpeedDown = 2.0f;
+		p.minEV100 = -3.0f;
+		p.maxEV100 = 18.0f;
+
+		p.nightCompensation = 2.0f;
+		p.nightEV100 = -3.0f;
+		p.dayEV100 = 5.0f;
 	}
 
 	{
 		auto& p = m_profiler.rtShadowPush;
 		p.shadow.rayTMin = 0.001f;
-		p.shadow.rayTMax = 500.0f;
+		p.shadow.rayTMax = 100.0f;
 		p.shadow.rayBias = 1e-4f;
 		p.shadow.normalBias = 0.03f;
 

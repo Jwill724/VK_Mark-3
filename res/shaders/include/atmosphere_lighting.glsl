@@ -53,8 +53,7 @@ vec3 atmosphereSunAtWorld(vec3 worldPos)
 			p, h, dot(up, sunDir));
 }
 
-// Camera-altitude sky environment, excluding the explicit sun disc.
-// Result is unexposed radiance.
+// Camera-altitude sky environment
 vec3 atmosphereSkyRadiance(vec3 dir)
 {
 	SceneData scene = getSceneData();
@@ -62,17 +61,12 @@ vec3 atmosphereSkyRadiance(vec3 dir)
 
 	float h;
 	vec3 up;
-	atmosphereCamera(
-		p, scene.cameraPos.xyz, scene.atmospherePlacement, h, up);
+	atmosphereCamera(p, scene.cameraPos.xyz, scene.atmospherePlacement, h, up);
 
 	uint skyID = getAtmosphereResourceUBO().textureIDs.y;
 	vec2 extent = vec2(textureSize(TEX2D(skyID), 0));
 
-	vec2 uv = atmosphereSkyViewUV(
-		p, h, normalize(dir), up,
-		normalize(scene.sunlightDirection.xyz), extent);
-
-	return max(SampleTextureLod(skyID, uv, 0.0).rgb, vec3(0.0));
+	return atmosphereSampleCelestialSky(scene, p, h, normalize(dir), up, skyID, extent);
 }
 
 vec3 atmosphereLatLongDirection(vec2 uv)
@@ -149,30 +143,40 @@ vec3 atmospherePrefilteredRadiance(vec3 R, float roughness)
 		fract(level)), vec3(0.0));
 }
 
+// RT misses have no pixel footprint and are half-res or rough; a coarse fixed mip avoids aliasing.
+const float MOON_RT_ALBEDO_LOD = 3.0;
+
 // Unexposed radiance along an RT miss direction.
-// The view direction itself determines sun-disc coverage.
 vec3 atmosphereSunDiscRadiance(vec3 dir)
 {
 	SceneData scene = getSceneData();
-	vec3 sunDir = normalize(scene.sunlightDirection.xyz);
+	dir = normalize(dir);
 
-	float radius = max(scene.atmosphereSun.x, 1e-5);
+	vec3 disc = atmosphereMoonSurfaceRadiance(scene, dir, MOON_RT_ALBEDO_LOD) * atmosphereMoonDisplayScale(scene);
 
-	if (dot(normalize(dir), sunDir) < cos(radius))
+	vec3 sunDir = normalize(scene.celestialSunDirection.xyz);
+	float sunRadius = max(scene.atmosphereSun.x, 1e-5);
+
+	if (dot(dir, sunDir) >= cos(sunRadius))
+	{
+		float sinRadius = sin(sunRadius);
+		vec3 solarE = max(
+			scene.celestialSunColor.rgb * scene.celestialSunColor.a * scene.atmosphereSun.y,
+			vec3(0.0));
+
+		disc += solarE / (PI * sinRadius * sinRadius);
+	}
+
+	if (max(disc.r, max(disc.g, disc.b)) <= 0.0)
 		return vec3(0.0);
 
 	AtmosphereParameters p = getSceneAtmosphereParameters();
 
 	float h;
 	vec3 up;
-	atmosphereCamera(
-		p, scene.cameraPos.xyz, scene.atmospherePlacement, h, up);
+	atmosphereCamera(p, scene.cameraPos.xyz, scene.atmospherePlacement, h, up);
 
-	float sinRadius = sin(radius);
-
-	return atmosphereSolarIlluminance()
-		* sampleAtmosphereTransmittanceHM(p, h, dot(up, normalize(dir)))
-		/ (PI * sinRadius * sinRadius);
+	return disc * sampleAtmosphereTransmittanceHM(p, h, dot(up, dir));
 }
 
 vec3 atmosphereGroundAlbedo()

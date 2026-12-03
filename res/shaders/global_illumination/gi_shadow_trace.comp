@@ -1,0 +1,86 @@
+#version 460
+
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+
+#include "common.glsl"
+#include "rt_params.glsl"
+
+// Secondary shadow map, updated in 16x16 tiles across 1k shadow map over time slices.
+// Used in rtgi trace to reduce ray sample count and reduce light leaking.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1, r32f) uniform writeonly image2D outGIShadowMap;
+
+layout(push_constant) uniform GIShadowTracePush
+{
+	vec4  originWS;     // xyz pivot, w = trace start height along light
+	vec4  tangentWS;    // xyz, w = texel world size
+	vec4  bitangentWS;  // xyz, w = trace length
+	vec4  directionWS;  // xyz toward light
+	uvec4 tileSlots;
+	vec4  tileMinU;
+	vec4  tileMinV;
+	uvec4 info;         // x = tile count
+} push;
+
+void main()
+{
+	uvec2 dispatchTexel = gl_GlobalInvocationID.xy;
+
+	uint tileListIndex = dispatchTexel.x / GI_SHADOW_TILE_RES;
+
+	if (tileListIndex >= push.info.x || dispatchTexel.y >= GI_SHADOW_TILE_RES)
+	{
+		return;
+	}
+
+	uvec2 localTexel = uvec2(
+		dispatchTexel.x - tileListIndex * GI_SHADOW_TILE_RES,
+		dispatchTexel.y);
+
+	uint  slotIndex = push.tileSlots[tileListIndex];
+	uvec2 slotCoord = uvec2(
+		slotIndex % GI_SHADOW_TILES_PER_AXIS,
+		slotIndex / GI_SHADOW_TILES_PER_AXIS);
+
+	float texelWorldSize = push.tangentWS.w;
+
+	float coordU = push.tileMinU[tileListIndex] + (float(localTexel.x) + 0.5) * texelWorldSize;
+	float coordV = push.tileMinV[tileListIndex] + (float(localTexel.y) + 0.5) * texelWorldSize;
+
+	vec3 directionToLight = push.directionWS.xyz;
+	float startHeight     = push.originWS.w;
+
+	vec3 rayOrigin =
+		push.originWS.xyz +
+		push.tangentWS.xyz * coordU +
+		push.bitangentWS.xyz * coordV +
+		directionToLight * startHeight;
+
+	// Same flags and mask as rtVisibleGI so the cache sees exactly what GI rays see.
+	rayQueryEXT rayQuery;
+	rayQueryInitializeEXT(
+		rayQuery,
+		sceneTLAS,
+		gl_RayFlagsOpaqueEXT,
+		RT_MASK_SHADOW_CASTERS,
+		rayOrigin,
+		0.0,
+		-directionToLight,
+		push.bitangentWS.w);
+
+	while (rayQueryProceedEXT(rayQuery)) {}
+
+	float occluderHeight = GI_SHADOW_NO_OCCLUDER;
+
+	if (rayQueryGetIntersectionTypeEXT(rayQuery, true) != gl_RayQueryCommittedIntersectionNoneEXT)
+	{
+		occluderHeight = startHeight - rayQueryGetIntersectionTEXT(rayQuery, true);
+	}
+
+	ivec2 atlasTexel = ivec2(slotCoord * GI_SHADOW_TILE_RES + localTexel);
+
+	imageStore(outGIShadowMap, atlasTexel, vec4(occluderHeight));
+}

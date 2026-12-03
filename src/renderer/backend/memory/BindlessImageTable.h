@@ -27,6 +27,9 @@ namespace ImageSpecs
 #define SHADING_LOW_RESOLVED_A RD::Renderer_RenderTarget::ShadingLowA
 #define SHADING_LOW_RESOLVED_B RD::Renderer_RenderTarget::ShadingLowB
 
+#define TAA_FAST_RESOLVED_A RD::Renderer_RenderTarget::TAAFastHistoryA
+#define TAA_FAST_RESOLVED_B RD::Renderer_RenderTarget::TAAFastHistoryB
+
 #define AO_RESOLVED_A RD::Renderer_RenderTarget::AOHistoryA
 #define AO_RESOLVED_B RD::Renderer_RenderTarget::AOHistoryB
 
@@ -285,16 +288,6 @@ namespace TemporalHistory
 					 RD::Renderer_RenderTarget::DiffuseRadianceB };
 	}
 
-	inline Slots GetGIHistorySlots(uint64_t frameIndex)
-	{
-		const bool odd = (frameIndex & 1ull) != 0ull;
-		return odd
-			? Slots{ RD::Renderer_RenderTarget::GIHistoryB,
-					 RD::Renderer_RenderTarget::GIHistoryA }
-			: Slots{ RD::Renderer_RenderTarget::GIHistoryA,
-					 RD::Renderer_RenderTarget::GIHistoryB };
-	}
-
 	inline Slots GetFroxelScatterSlots(uint64_t frameIndex)
 	{
 		const bool odd = (frameIndex & 1ull) != 0ull;
@@ -315,13 +308,43 @@ namespace TemporalHistory
 					 RD::Renderer_RenderTarget::ShadingLowB };
 	}
 
-	inline Slots GetAOHistorySlots(uint64_t frameIndex)
+	inline Slots GetTAAFastHistorySlots(uint64_t frameIndex)
 	{
 		const bool odd = (frameIndex & 1ull) != 0ull;
 		return odd
-			? Slots{ RD::Renderer_RenderTarget::AOHistoryB,
-					 RD::Renderer_RenderTarget::AOHistoryA }
-			: Slots{ RD::Renderer_RenderTarget::AOHistoryA,
-					 RD::Renderer_RenderTarget::AOHistoryB };
+			? Slots{ RD::Renderer_RenderTarget::TAAFastHistoryB,
+					 RD::Renderer_RenderTarget::TAAFastHistoryA }
+			: Slots{ RD::Renderer_RenderTarget::TAAFastHistoryA,
+					 RD::Renderer_RenderTarget::TAAFastHistoryB };
+	}
+
+	inline Slots GetRestirGISampleSlots(uint64_t frameIndex)
+	{
+		const bool odd = (frameIndex & 1ull) != 0ull;
+		return odd
+			? Slots{ RD::Renderer_RenderTarget::RestirGISampleB,
+					 RD::Renderer_RenderTarget::RestirGISampleA }
+			: Slots{ RD::Renderer_RenderTarget::RestirGISampleA,
+					 RD::Renderer_RenderTarget::RestirGISampleB };
+	}
+
+	inline Slots GetRestirGIRadianceSlots(uint64_t frameIndex)
+	{
+		const bool odd = (frameIndex & 1ull) != 0ull;
+		return odd
+			? Slots{ RD::Renderer_RenderTarget::RestirGIRadianceB,
+					 RD::Renderer_RenderTarget::RestirGIRadianceA }
+			: Slots{ RD::Renderer_RenderTarget::RestirGIRadianceA,
+					 RD::Renderer_RenderTarget::RestirGIRadianceB };
+	}
+
+	inline Slots GetRestirGIAuxSlots(uint64_t frameIndex)
+	{
+		const bool odd = (frameIndex & 1ull) != 0ull;
+		return odd
+			? Slots{ RD::Renderer_RenderTarget::RestirGIAuxB,
+					 RD::Renderer_RenderTarget::RestirGIAuxA }
+			: Slots{ RD::Renderer_RenderTarget::RestirGIAuxA,
+					 RD::Renderer_RenderTarget::RestirGIAuxB };
 	}
 }

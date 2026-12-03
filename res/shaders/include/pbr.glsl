@@ -70,9 +70,7 @@ vec3 F_SchlickRoughness(vec3 F0, float NoV, float roughness)
 // Roughness-aware specular AO (cheap, view-dependent)
 float SpecAO_Conservative(float ao, float NdotV, float rough)
 {
-	// never < ao and =1 when ao=1
-	float t = saturate(pow(NdotV + ao, exp2(-16 * rough - 1)) - 1 + ao);
-	return clamp(max(t, ao), 0.0, 1.0);
+	return saturate(pow(NdotV + ao, exp2(-16.0 * rough - 1.0)) - 1.0 + ao);
 }
 
 float DielectricF0(float ior, float specularFactor)

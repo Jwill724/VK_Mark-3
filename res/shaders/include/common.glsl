@@ -23,7 +23,7 @@ const float PI      = 3.1415926535897932384626433832795;
 const float HALF_PI = 1.5707963267948966192313216916398;
 const float TWO_PI  = 6.2831853;
 
-const uint MAX_CASCADES = 3u;
+const uint MAX_CASCADES = 4u;
 
 const uint MAX_ENV_SETS = 8u;
 
@@ -38,10 +38,9 @@ const uint SUN_SHADOW_FILTER_RT_SOFT          = 2u;
 const uint OFF   = 0u;
 const uint VBAO  = 1u;
 const uint VBGI  = 2u;
+const uint RTGI  = 3u;
 
 const uint MAX_FLT_UINT = 0x7F7FFFFFu;
-
-const uint MAX_LUMINANCE_GROUPS = 65536u;
 
 const float LIGHT_CULL_NITS = 0.05;
 
@@ -82,6 +81,8 @@ const float SHADOW_FACE_SIGN = 1.0;
 
 const float MAX_REFRACT_OFFSET = 0.15;
 
+const float RT_REFLECT_DENOISE_COMPRESSION = 0.65;
+
 const float DOUBLE_SIDED_TRANS_FLOOR = 0.25;
 
 const uint SHADING_MODEL_STANDARD      = 0u;
@@ -121,6 +122,32 @@ struct GPUStats
 	uint meshletsCulledCone;
 	uint meshletsCulledHiZ;
 	uint meshletTriangles;
+};
+
+const uint  GI_SHADOW_MAP_RES                = 1024u;
+const uint  GI_SHADOW_TILE_RES               = 256u;
+const uint  GI_SHADOW_TILES_PER_AXIS         = 4u;
+const uint  GI_SHADOW_TILE_COUNT             = 16u;
+const uint  GI_SHADOW_MAX_TILES_PER_DISPATCH = 4u;
+const float GI_SHADOW_NO_OCCLUDER            = -1.0e30;
+
+struct GIShadowTile
+{
+	vec4 originWS;     // xyz pivot, w = valid
+	vec4 tangentWS;    // xyz, w = tile min u
+	vec4 bitangentWS;  // xyz, w = tile min v
+	vec4 directionWS;  // xyz toward light
+};
+
+struct GIShadowInfo
+{
+	vec4 originWS;
+	vec4 tangentWS;
+	vec4 bitangentWS;
+	vec4 directionWS;
+	vec4 params;  // x tileWorldSize, y texelWorldSize, z mapResolution, w enabled
+	vec4 bias;    // x normalOffsetTexels, y depthBiasTexels, z coverageToleranceTexels, w maxSlopeBiasTexels
+	GIShadowTile tiles[GI_SHADOW_TILE_COUNT];
 };
 
 struct SceneData
@@ -170,7 +197,16 @@ struct SceneData
 	vec4 atmosphereSun;
 	vec4 atmosphereGround;
 
+	mat4  worldToCelestial;
+	vec4  celestialSunDirection;
+	vec4  celestialSunColor;
+	vec4  moonDirection;
+	vec4  moonColor;
+	vec4  nightSky;
+	uvec4 celestialTextures;
+
 	RenderTargetIDs renderTargetIDs;
+	GIShadowInfo giShadow;
 };
 
 
@@ -555,7 +591,7 @@ struct ShadowCSM {
 	// x = tan(sunAngularRadius), y = minFilterRadiusTexels,
 	// z = searchRadiusScale, w = maxNormalOffsetTexels
 	vec4 pcss;
-	// x = contactOffsetTexels, y = offsetGapFraction
+	// x = contactOffsetTexels, y = offsetGapFraction, z = tan(sunAngularRadius) unscaled
 	vec4 pcssBias;
 };
 
@@ -579,6 +615,10 @@ struct VolumetricShadowInfo
 
 	vec4 receiverLSMin;
 	vec4 receiverLSMax;
+
+	mat4 prevCascadeVP;
+	// x = HZB bindless ID, y = HZB max mip
+	uvec4 hzbParams;
 };
 
 struct ClusteredData {
@@ -630,7 +670,11 @@ struct DebugToggles
 	uint activeRTInstances;
 	uint csmAtlasCached;
 	uint worldProbesDebugView;
-	uint pad0;
+	uint volShadowRefresh;
+
+	float purkinjeStrength;
+	uint giShadowRefresh;
+	uint pad0[2];
 };
 
 bool uintBool(uint x) { return x != 0u; }
@@ -667,6 +711,8 @@ layout(set = GLOBAL_SET, binding = GLOBAL_BINDING_DEBUG_INLINE, scalar) uniform 
 DebugToggles getDebugToggles() { return debug; }
 
 bool IsTAAEnabled() { return debug.aaMode != AA_OFF; }
+
+bool RTGIEnabled() { return debug.giMode == RTGI; }
 
 
 // ============================================
@@ -737,26 +783,6 @@ layout(buffer_reference, scalar) readonly buffer MeshBuffer {
 MeshBuffer getMeshBuffer() {
 	uint64_t addr = getABTGlobalAddress(ABT_Mesh);
 	return MeshBuffer(addr);
-}
-
-const float EXPOSURE_MIN = 1e-9;
-
-layout(buffer_reference, scalar) buffer LuminanceBuffer {
-	vec4 luminanceSums[MAX_LUMINANCE_GROUPS];
-};
-LuminanceBuffer getLuminanceBuffer() {
-	uint64_t addr = getABTGlobalAddress(ABT_Luminance);
-	return LuminanceBuffer(addr);
-}
-
-float getPreExposure()      { return max(getLuminanceBuffer().luminanceSums[0].x, EXPOSURE_MIN); }
-float getPrevPreExposure()  { return max(getLuminanceBuffer().luminanceSums[0].y, EXPOSURE_MIN); }
-float getPreExposureDelta() { return getPreExposure() / getPrevPreExposure(); }
-
-vec3 sanitizeHDR(vec3 c, float maxValue)
-{
-	c = mix(c, vec3(0.0), isnan(c));
-	return clamp(c, vec3(0.0), vec3(maxValue));
 }
 
 layout(buffer_reference, scalar) readonly buffer MeshletBuffer { Meshlet meshlets[]; };
@@ -1228,6 +1254,45 @@ vec2 GetPrevUV(vec4 prevClip)
 	vec2 prevUv = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
 	prevUv.y    = 1.0 - prevUv.y;
 	return prevUv;
+}
+
+bool isSceneTemporalValid()
+{
+	return getSceneData().temporal.y != 0u;
+}
+
+const float EXPOSURE_MIN = 1e-9;
+
+layout(buffer_reference, scalar) buffer LuminanceBuffer {
+	vec4 luminanceSums[];
+};
+LuminanceBuffer getLuminanceBuffer() {
+	uint64_t addr = getABTGlobalAddress(ABT_Luminance);
+	return LuminanceBuffer(addr);
+}
+
+float getPreExposure()
+{
+	return isSceneTemporalValid() ?
+		max(getLuminanceBuffer().luminanceSums[0].x, EXPOSURE_MIN) : 1.0;
+}
+
+float getPrevPreExposure()
+{
+	return isSceneTemporalValid() ?
+		max(getLuminanceBuffer().luminanceSums[0].y, EXPOSURE_MIN) : 1.0;
+}
+
+float getPreExposureDelta()
+{
+	return isSceneTemporalValid() ?
+		getPreExposure() / getPrevPreExposure() : 1.0;
+}
+
+vec3 sanitizeHDR(vec3 c, float maxValue)
+{
+	c = mix(c, vec3(0.0), isnan(c));
+	return clamp(c, vec3(0.0), vec3(maxValue));
 }
 
 #include "textures.glsl"

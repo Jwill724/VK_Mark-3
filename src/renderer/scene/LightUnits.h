@@ -11,6 +11,9 @@ namespace LightUnits
 	inline constexpr float SKY_OVERCAST = 20000.0f;
 	inline constexpr float MOON_FULL = 0.25f;
 
+	inline constexpr float MOON_ANGULAR_RADIUS = 0.0349066f;
+	inline constexpr float NIGHT_AIRGLOW_RADIANCE = 0.00064f;
+
 	inline constexpr float SKY_CLEAR_DAY = 8000.0f;
 	inline constexpr float SKY_OVERCAST_DAY = 2000.0f;
 	inline constexpr float SKY_TWILIGHT = 10.0f;
@@ -31,7 +34,7 @@ namespace LightUnits
 	inline constexpr float LM_BULB_100W = 1600.0f;
 	inline constexpr float LM_CEILING_FIXTURE = 3000.0f;
 	inline constexpr float LM_HEADLIGHT = 1200.0f;
-	inline constexpr float LM_FLASHLIGHT = 3000.0f;
+	inline constexpr float LM_FLASHLIGHT = 150.0f;
 	inline constexpr float LM_STREETLAMP = 12000.0f;
 
 	inline constexpr float EV_SUNNY_16 = 15.0f;
@@ -59,7 +62,7 @@ namespace LightUnits
 	// Lower until light boundaries visibly pop, then back off.
 	inline constexpr float RADIUS_SCALE = 0.25f;
 	inline constexpr float MIN_LIGHT_RADIUS = 0.1f;
-	inline constexpr float MAX_LIGHT_RADIUS = 25.0f;
+	inline constexpr float MAX_LIGHT_RADIUS = 8.0f;
 
 	inline float CutoffIlluminance(float ev100)
 	{
@@ -75,5 +78,29 @@ namespace LightUnits
 	{
 		const float reach = std::sqrt(intensity / CutoffIlluminance(ev100)) * RADIUS_SCALE;
 		return std::clamp(reach, MIN_LIGHT_RADIUS, MAX_LIGHT_RADIUS);
+	}
+
+	inline constexpr uint64_t HISTOGRAM_BINS = 128;
+	inline constexpr uint64_t HEADER_RECORDS = 4;
+	inline constexpr uint64_t TILE_RECORDS = HISTOGRAM_BINS / 4 + 1;
+
+	inline constexpr uint64_t TileCount(uint32_t width, uint32_t height)
+	{
+		return ((static_cast<uint64_t>(width) + 15) / 16)
+			* ((static_cast<uint64_t>(height) + 15) / 16);
+	}
+
+	inline uint64_t BufferBytes(uint32_t width, uint32_t height)
+	{
+		return (HEADER_RECORDS + TileCount(width, height) * TILE_RECORDS)
+			* sizeof(glm::vec4);
+	}
+
+	// Use when creating a fresh exposure history. Scene-dependent seed only;
+	// subsequent automatic metering does not use this as a brightness floor.
+	inline glm::vec4 InitialHeader(float seedEV = EV_SEED)
+	{
+		const float exposure = 1.0f / (1.2f * glm::exp2(seedEV));
+		return glm::vec4(exposure, exposure, seedEV, 1.0f);
 	}
 }

@@ -40,16 +40,29 @@ void main()
 	mat4 model         = getInstanceTransform(inst);
 
 	bool twoSided = (inst.flags & (DOUBLE_SIDED | IS_TREE)) != 0u;
+//	bool twoSided =
+//		(inst.flags & (DOUBLE_SIDED | IS_TREE)) != 0u ||
+//		isVolumetricSlot(pc.slot);
 
 	MeshletVertsBuffer mv = getMeshletVertsBuffer();
 	VertexBuffer vtx = getVertexBuffer();
 
 	for (uint i = gl_LocalInvocationIndex; i < vc; i += TASK_GROUP_SIZE)
 	{
-		uint vtxIdx = mv.verts[ml.vertexOffset + i] + payload.vertexOffset;
-		Vertex v    = vtx.vertices[vtxIdx];
-		vec3 posOS  = v.position;
-		vec4 clip   = pc.viewproj * (model * vec4(posOS, 1.0));
+		uint vtxIdx   = mv.verts[ml.vertexOffset + i] + payload.vertexOffset;
+		Vertex v      = vtx.vertices[vtxIdx];
+		vec3 posOS    = v.position;
+		vec4 clip     = pc.viewproj * (model * vec4(posOS, 1.0));
+
+		if (isVolumetricSlot(pc.slot))
+		{
+			clip.z = clamp(clip.z, 0.0, clip.w);
+		}
+//		if (isVolumetricSlot(pc.slot))
+//		{
+//			clip.z = max(clip.z, 0.0);
+//		}
+
 		gl_MeshVerticesEXT[i].gl_Position = clip;
 		sClip[i] = clip;
 

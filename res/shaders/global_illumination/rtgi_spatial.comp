@@ -1,0 +1,322 @@
+#version 460
+
+#extension GL_GOOGLE_include_directive : require
+
+#include "../include/nrd_common.glsl"
+#include "../include/depth.glsl"
+#include "../include/rt_shade.glsl"
+#include "../include/restir_gi.glsl"
+
+// ReSTIR GI pass 2: spatial reuse over this frame's temporal reservoirs, reconnection
+// visibility, then the demodulated SH signal for REBLUR_DIFFUSE_SH.
+// Output reservoirs are not fed back; temporal history stays the temporal pass output.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_1) uniform sampler2D  uDepth;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_2) uniform usampler2D uNormalMetal;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_3) uniform sampler2D  uViewNormals;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_4) uniform sampler2D  uReservoirSample;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_5) uniform sampler2D  uReservoirRadiance;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_6) uniform sampler2D  uReservoirAux;
+
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1, rgba16f) uniform writeonly image2D uDiffSh0;
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_2, rgba16f) uniform writeonly image2D uDiffSh1;
+
+layout(push_constant) uniform RTGISpatialPush
+{
+	vec2 halfResSize;
+	vec2 halfResTexel;
+
+	float rayTMin;
+	float rayBias;
+	float normalBias;
+	float spatialRadius;   // half-res pixels
+
+	uint  hilbertLutID;
+	uint  neighborCount;
+	uint  flags;           // RTGI_FLAG_*
+	uint  pad0;
+} sp;
+
+const ivec2 RT_NOISE_OFFSET_GI_SPATIAL = ivec2(149, 37);
+
+struct RTGIPrimary
+{
+	vec3  position;
+	vec3  normal;
+	vec3  geometricNormal;
+	float viewZ;
+	bool  valid;
+};
+
+RTGIPrimary rtgiLoadPrimary(ivec2 pixel, SceneData sd)
+{
+	RTGIPrimary primary;
+	primary.position        = vec3(0.0);
+	primary.normal          = vec3(0.0, 0.0, 1.0);
+	primary.geometricNormal = vec3(0.0, 0.0, 1.0);
+	primary.viewZ           = 0.0;
+	primary.valid           = false;
+
+	// Same full-res source pixel as rtgi_trace.comp (2h + 1).
+	ivec2 fullExtent = textureSize(uDepth, 0);
+	ivec2 source     = clamp(pixel * 2 + 1, ivec2(0), fullExtent - 1);
+	vec2  uv         = (vec2(source) + 0.5) / vec2(fullExtent);
+	float depth      = texelFetch(uDepth, source, 0).r;
+
+	if (depth <= 0.0)
+		return primary;
+
+	ViewReconstructResult vr = reconstructWorldPosFromDepth(uv, depth, sd.invProj, sd.invView);
+
+	vec3 viewNormal = octDecode(texelFetch(uViewNormals, source, 0).rg * 2.0 - 1.0);
+
+	primary.position        = vr.pos;
+	primary.viewZ           = vr.viewDepth;
+	primary.normal          = unpackGBufferNormal(texelFetch(uNormalMetal, source, 0).r);
+	primary.geometricNormal = normalize(mat3(sd.invView) * viewNormal);
+
+	restirOrientPrimaryNormals(
+		primary.position, sd.cameraPos.xyz, primary.geometricNormal, primary.normal);
+	primary.valid           = true;
+
+	return primary;
+}
+
+RestirGIReservoir rtgiLoadReservoir(ivec2 pixel)
+{
+	return restirUnpack(
+		texelFetch(uReservoirSample, pixel, 0),
+		texelFetch(uReservoirRadiance, pixel, 0),
+		texelFetch(uReservoirAux, pixel, 0));
+}
+
+// Must see the scene exactly as the trace does: alpha-tested at the same LOD, back faces culled
+// for the first stretch from the origin. Any difference turns into false occlusion at the center
+// that its neighbors do not share, which darkens creases and interpenetration seams.
+const float RTGI_SPATIAL_ALPHA_TEST_LOD = 0.0;
+
+bool rtgiSegmentClear(vec3 origin, vec3 direction, float tMin, float tMax, uint rayFlags)
+{
+	if (tMax <= tMin)
+		return true;
+
+	rayQueryEXT rayQuery;
+	rayQueryInitializeEXT(rayQuery, sceneTLAS,
+		rayFlags | gl_RayFlagsTerminateOnFirstHitEXT,
+		RT_MASK_SHADOW_CASTERS,
+		origin, tMin, direction, tMax);
+
+	while (rayQueryProceedEXT(rayQuery))
+	{
+		if (rtAlphaTestPasses(
+				rayQueryGetIntersectionInstanceCustomIndexEXT(rayQuery, false),
+				rayQueryGetIntersectionPrimitiveIndexEXT(rayQuery, false),
+				rayQueryGetIntersectionBarycentricsEXT(rayQuery, false),
+				RTGI_SPATIAL_ALPHA_TEST_LOD))
+			rayQueryConfirmIntersectionEXT(rayQuery);
+	}
+
+	return rayQueryGetIntersectionTypeEXT(rayQuery, true) == gl_RayQueryCommittedIntersectionNoneEXT;
+}
+
+bool rtgiSegmentVisible(vec3 origin, vec3 target)
+{
+	vec3  toTarget = target - origin;
+	float segmentLength = length(toTarget);
+
+	if (segmentLength <= sp.rayTMin)
+		return true;
+
+	vec3  direction = toTarget / segmentLength;
+	float tMax      = segmentLength * 0.99;
+	float cullEnd   = min(tMax, sp.rayTMin + RESTIR_GI_BACKFACE_IGNORE_DISTANCE);
+
+	if (!rtgiSegmentClear(origin, direction, sp.rayTMin, cullEnd, gl_RayFlagsCullBackFacingTrianglesEXT))
+		return false;
+
+	return rtgiSegmentClear(origin, direction, cullEnd, tMax, gl_RayFlagsNoneEXT);
+}
+
+// Exposed-space ceiling for the denoiser input. One non-finite or extreme pixel poisons REBLUR history.
+const float RTGI_SIGNAL_MAX_EXPOSED_LUMINANCE = 64.0;
+
+void rtgiWriteSignal(ivec2 px, RestirGIReservoir reservoir, RTGIPrimary primary, float freshHitDistance)
+{
+	vec3 signal    = restirResolveSignal(reservoir, primary.position, primary.normal);
+	vec3 direction = restirSampleDirection(reservoir, primary.position);
+
+	signal = wpSanitizeRadiance(signal * getPreExposure());
+
+	float exposedLuminance = restirLuminance(signal);
+
+	if (exposedLuminance > RTGI_SIGNAL_MAX_EXPOSED_LUMINANCE)
+		signal *= RTGI_SIGNAL_MAX_EXPOSED_LUMINANCE / exposedLuminance;
+
+	float normHitDist = REBLUR_FrontEnd_GetNormHitDist(freshHitDistance, primary.viewZ, NRD_DIFFUSE_HIT_DIST_PARAMS, 1.0);
+
+	vec4 sh1;
+	vec4 sh0 = REBLUR_FrontEnd_PackSh(signal, normHitDist, direction, sh1);
+
+	imageStore(uDiffSh0, px, sh0);
+	imageStore(uDiffSh1, px, sh1);
+}
+
+const float RTGI_SPATIAL_PLANE_TOLERANCE    = 0.01;
+const float RTGI_SPATIAL_HIT_DISTANCE_SCALE = 2.0;
+const float RTGI_SPATIAL_MIN_REUSE_DISTANCE = 0.05;
+const uint  RTGI_SPATIAL_MAX_NEIGHBORS      = 16u;
+
+vec3 rtgiVisibilityOrigin(RTGIPrimary primary, SceneData sd)
+{
+	return restirPrimaryRayOrigin(primary.position, primary.geometricNormal, sd.cameraPos.xyz);
+}
+
+// A reservoir's M only counts toward the final normalization if the selected sample could have
+// been generated there: inside that primary's hemisphere and visible from it. Counting the M of
+// pixels that cannot see the sample (around a corner, inside a recess) darkens the result.
+bool rtgiCanGenerate(RestirGISample selected, RTGIPrimary primary, SceneData sd)
+{
+	if (restirTargetPdf(selected, primary.position, primary.normal) <= 0.0)
+		return false;
+
+	vec3 visibilityOrigin = rtgiVisibilityOrigin(primary, sd);
+
+	return rtgiSegmentVisible(visibilityOrigin, restirVisibilityTarget(selected, visibilityOrigin));
+}
+
+void main()
+{
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(px, ivec2(sp.halfResSize)))) return;
+
+	SceneData sd = getSceneData();
+
+	RTGIPrimary primary = rtgiLoadPrimary(px, sd);
+
+	if (!primary.valid)
+	{
+		imageStore(uDiffSh0, px, vec4(0.0));
+		imageStore(uDiffSh1, px, vec4(0.0));
+		return;
+	}
+
+	RestirGIReservoir center = rtgiLoadReservoir(px);
+	float freshHitDistance   = texelFetch(uReservoirAux, px, 0).z;
+
+	if ((sp.flags & RTGI_FLAG_SPATIAL) == 0u || sp.neighborCount == 0u)
+	{
+		rtgiWriteSignal(px, center, primary, freshHitDistance);
+		return;
+	}
+
+	uint rngState =
+		wpHash(uint(px.x) | (uint(px.y) << 16u)) ^
+		wpHash(sd.temporal.x * 0x85EBCA6Bu);
+
+	vec3 origin = rtgiVisibilityOrigin(primary, sd);
+
+	float reuseDistance = max(
+		freshHitDistance * RTGI_SPATIAL_HIT_DISTANCE_SCALE,
+		RTGI_SPATIAL_MIN_REUSE_DISTANCE);
+
+	float planeTolerance = RTGI_SPATIAL_PLANE_TOLERANCE * abs(primary.viewZ);
+
+	RestirGIReservoir combined = restirEmptyReservoir();
+
+	float centerTarget = restirTargetPdf(
+		center.sampleData, primary.position, primary.normal);
+
+	restirUpdate(combined, center.sampleData, centerTarget * center.W * center.M, center.M, rtRandom(rngState));
+
+	// Every reservoir that entered the resampling, for the normalization pass.
+	// Pixels only: primaries are reloaded there to keep register pressure down.
+	ivec2 neighborPixels[RTGI_SPATIAL_MAX_NEIGHBORS];
+	float neighborM[RTGI_SPATIAL_MAX_NEIGHBORS];
+
+	uint neighborTotal    = 0u;
+	int  selectedNeighbor = -1;
+
+	vec2  noise = rtNoise(px, sp.hilbertLutID, sd.temporal.x, RT_NOISE_OFFSET_GI_SPATIAL);
+	float phi   = noise.x * TWO_PI;
+	int   count = int(min(sp.neighborCount, RTGI_SPATIAL_MAX_NEIGHBORS));
+
+	for (int neighbor = 0; neighbor < count; ++neighbor)
+	{
+		vec2  disk       = rtVogelDisk(neighbor, count, phi, noise.y) * sp.spatialRadius;
+		ivec2 neighborPx = px + ivec2(round(disk));
+
+		if (all(equal(neighborPx, px))) continue;
+		if (any(lessThan(neighborPx, ivec2(0))) || any(greaterThanEqual(neighborPx, ivec2(sp.halfResSize)))) continue;
+
+		RTGIPrimary neighborPrimary = rtgiLoadPrimary(neighborPx, sd);
+
+		if (!neighborPrimary.valid) continue;
+
+		vec3 neighborOffset = neighborPrimary.position - primary.position;
+
+		if (abs(dot(neighborOffset, primary.geometricNormal)) > planeTolerance) continue;
+		if (length(neighborOffset) > reuseDistance) continue;
+		if (dot(neighborPrimary.geometricNormal, primary.geometricNormal) < RESTIR_GI_NORMAL_COSINE) continue;
+
+		RestirGIReservoir candidate = rtgiLoadReservoir(neighborPx);
+
+		if (candidate.M <= 0.0 || candidate.W <= 0.0) continue;
+
+		float jacobian = restirReconnectionJacobian(
+			candidate.sampleData, neighborPrimary.position, primary.position);
+
+		if (jacobian <= 1.0 / RESTIR_GI_MAX_JACOBIAN || jacobian >= RESTIR_GI_MAX_JACOBIAN) continue;
+
+		float candidateTarget = restirTargetPdf(
+			candidate.sampleData, primary.position, primary.normal);
+
+		if (candidateTarget > 0.0 &&
+			!rtgiSegmentVisible(origin, restirVisibilityTarget(candidate.sampleData, origin)))
+		{
+			candidateTarget = 0.0;
+		}
+
+		neighborPixels[neighborTotal] = neighborPx;
+		neighborM[neighborTotal]      = candidate.M;
+
+		if (restirUpdate(
+				combined,
+				candidate.sampleData,
+				candidateTarget * candidate.W * candidate.M * jacobian,
+				candidate.M,
+				rtRandom(rngState)))
+		{
+			selectedNeighbor = int(neighborTotal);
+		}
+
+		++neighborTotal;
+	}
+
+	float selectedTarget = restirTargetPdf(
+		combined.sampleData, primary.position, primary.normal);
+
+	// The selected sample is visible from the center by construction: an occluded candidate has zero weight.
+	float generatingM = selectedTarget > 0.0 ? center.M : 0.0;
+
+	for (uint neighbor = 0u; neighbor < neighborTotal; ++neighbor)
+	{
+		// A neighbor always counts for its own sample: it generated it.
+		bool canGenerate =
+			int(neighbor) == selectedNeighbor ||
+			rtgiCanGenerate(
+				combined.sampleData,
+				rtgiLoadPrimary(neighborPixels[neighbor], sd),
+				sd);
+
+		if (canGenerate)
+			generatingM += neighborM[neighbor];
+	}
+
+	// Output reservoirs are not fed back, so M is only needed here.
+	combined.M = generatingM;
+	restirFinalize(combined, selectedTarget);
+
+	rtgiWriteSignal(px, combined, primary, freshHitDistance);
+}

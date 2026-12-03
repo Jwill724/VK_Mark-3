@@ -143,10 +143,14 @@ static void BakeInstanceData(
 
 			// sun shadow casting
 			// opaque only, stripped from BLEND MATERIALS and INSTANCING
+			// (alpha-tested instanced foliage still casts; masked streams cover cascades 0-1)
+			const bool massInstanced =
+				gi.instancingMethod == RD::InstancingMethod::DrawMultiStatic ||
+				gi.instancingMethod == RD::InstancingMethod::DrawMultiDynamic;
+
 			if ((flags & InstanceFlags::PASS_OPAQUE) &&
 				(matFlags & MATERIAL_FLAG_CASTS_SHADOWS) &&
-				!(gi.instancingMethod == RD::InstancingMethod::DrawMultiStatic) &&
-				!(gi.instancingMethod == RD::InstancingMethod::DrawMultiDynamic))
+				(!massInstanced || (flags & InstanceFlags::ALPHA_TESTED)))
 			{
 				flags |= InstanceFlags::CAST_CSM;
 			}

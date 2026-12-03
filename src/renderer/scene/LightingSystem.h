@@ -49,14 +49,15 @@ struct Flashlight final : public LocalLight
 	bool UpdateFlashLight(
 		std::vector<LocalLight>& globalLightList,
 		const glm::vec3& pos,
-		const glm::vec3& dir,
-		const float dt,
-		const glm::vec2 mouseDelta,
-		const glm::vec3 camForward);
+		const glm::mat4& cameraInvView,
+		float dt,
+		glm::vec2 mouseDelta);
 
 // Should be private members
 	glm::vec3 m_smoothedDir{0.0f, 0.0f, -1.0f};
 	glm::vec3 m_smoothedPos{0.0f};
+	glm::quat m_smoothedRotation{ 1.0f, 0.0f, 0.0f, 0.0f };
+	bool m_transformInitialized = false;
 
 	glm::vec3 m_dirVelocity{0.0f}; // for spring
 	glm::vec3 m_posVelocity{0.0f};
@@ -105,12 +106,12 @@ namespace LightingSystem
 		float shadowBias = 0.0001f;
 		float radiusTexels = 1.0f;
 
-		float radius = 5.0f;
-		float outerDeg = 38.0f;
-		float innerDeg = 22.0f;
+		float radius = 8.0f;
+		float outerDeg = 45.0f;
+		float innerDeg = 20.0f;
 		float lumens = LightUnits::LM_FLASHLIGHT;
 
-		float sourceRadius = 0.04f;
+		float sourceRadius = 0.08f;
 	} _flashlightSettings{};
 
 	inline struct LightIDTable {

@@ -17,8 +17,26 @@
 
 namespace
 {
+	constexpr nrd::ReblurHitDistanceParameters kReblurHitDistanceParameters = { 3.0f, 0.1f, 20.0f };
+	constexpr nrd::ReblurHitDistanceParameters kDiffuseHitDistanceParameters = { 1.5f, 0.1f, 20.0f };
+
+	constexpr float kSpecularHistoryClampingSigma = 2.0f;
+	constexpr float kSpecularResponsiveRoughness = 0.25f;
+
+	constexpr float kDiffusePrepassBlurRadius = 10.0f;
+	constexpr float kDiffuseMinBlurRadius = 1.0f;
+	constexpr float kDiffuseMaxBlurRadius = 20.0f;
+	constexpr float kDiffuseMinHitDistanceWeight = 0.05f;
+	constexpr float kDiffusePlaneDistance = 0.01f;
+	constexpr float kDiffuseHistoryClampingSigma = 1.5f;
+
 	inline const nrd::InstanceDesc& InstDesc(nrd::Instance& inst) { return *nrd::GetInstanceDesc(inst); }
 	inline const nrd::LibraryDesc& LibDesc() { return *nrd::GetLibraryDesc(); }
+
+	const char* ModeName(NRDContext::DenoiserMode mode)
+	{
+		return (mode == NRDContext::DenoiserMode::Shadows) ? "NRDShadow" : "NRDRadiance";
+	}
 
 	Vulkan_Format ToEngine(nrd::Format f)
 	{
@@ -92,16 +110,8 @@ void NRDContext::Init(const Device& device, Allocator& allocator, Extents2D exte
 	m_extent = extent;
 	m_mode = mode;
 	m_maxPushDescriptors = device.GetProperties().pushDescriptor.maxPushDescriptors;
-	m_bAccumulationReset = true;
 
-	const nrd::DenoiserDesc reflectDenoisers[] = { { SPEC_ID,  nrd::Denoiser::REBLUR_SPECULAR } };
-	const nrd::DenoiserDesc shadowDenoisers[] = { { SHADOW_ID, nrd::Denoiser::SIGMA_SHADOW } };
-
-	nrd::InstanceCreationDesc creation{};
-	creation.denoisers = (mode == DenoiserMode::Shadows) ? shadowDenoisers : reflectDenoisers;
-	creation.denoisersNum = 1u;
-
-	INVARIANT(nrd::CreateInstance(creation, m_instance) == nrd::Result::SUCCESS);
+	CreateInstance();
 
 	INVARIANT(LibDesc().normalEncoding == nrd::NormalEncoding::R10_G10_B10_A2_UNORM);
 	INVARIANT(LibDesc().roughnessEncoding == nrd::RoughnessEncoding::LINEAR);
@@ -110,6 +120,7 @@ void NRDContext::Init(const Device& device, Allocator& allocator, Extents2D exte
 	CreateLayoutsAndPipelines(m_device);
 	CreateConstantRing(device, allocator);
 	CreatePools(allocator, m_extent);
+	ResetFrameState();
 }
 
 void NRDContext::Resize(Allocator& allocator, Extents2D extent)
@@ -117,33 +128,12 @@ void NRDContext::Resize(Allocator& allocator, Extents2D extent)
 	INVARIANT(extent.Width() > 0u && extent.Height() > 0u);
 
 	DestroyPools(allocator);
-
-	if (m_instance)
-	{
-		nrd::DestroyInstance(*m_instance);
-		m_instance = nullptr;
-	}
-
-	const nrd::DenoiserDesc reflectDenoisers[] = { { SPEC_ID,  nrd::Denoiser::REBLUR_SPECULAR } };
-	const nrd::DenoiserDesc shadowDenoisers[] = { { SHADOW_ID, nrd::Denoiser::SIGMA_SHADOW } };
-
-	nrd::InstanceCreationDesc creation{};
-	creation.denoisers = (m_mode == DenoiserMode::Shadows) ? shadowDenoisers : reflectDenoisers;
-	creation.denoisersNum = 1u;
-
-	INVARIANT(nrd::CreateInstance(creation, m_instance) == nrd::Result::SUCCESS);
+	DestroyInstance();
+	CreateInstance();
 
 	m_extent = extent;
 	CreatePools(allocator, m_extent);
-
-	m_io = {};
-	m_ringCursor = 0u;
-	m_lastCBOffset = 0u;
-	m_frameSlot = 0u;
-	m_nrdFrameIndex = 0;
-	m_prevProjUnjittered = glm::mat4(1.0f);
-	m_smoothedDeltaSeconds = 0.0f;
-	m_bAccumulationReset = true;
+	ResetFrameState();
 }
 
 void NRDContext::Shutdown(VkDevice device, Allocator& allocator)
@@ -174,13 +164,48 @@ void NRDContext::Shutdown(VkDevice device, Allocator& allocator)
 	m_resourceSetLayouts.clear();
 	m_pipelines.clear();
 	m_samplers.clear();
-	m_nrdFrameIndex = 0;
 
+	DestroyInstance();
+	ResetFrameState();
+}
+
+void NRDContext::CreateInstance()
+{
+	const nrd::DenoiserDesc radianceDenoisers[] =
+	{
+		{ SPEC_ID, nrd::Denoiser::REBLUR_SPECULAR },
+		{ DIFF_ID, nrd::Denoiser::REBLUR_DIFFUSE_SH }
+	};
+	const nrd::DenoiserDesc shadowDenoisers[] = { { SHADOW_ID, nrd::Denoiser::SIGMA_SHADOW } };
+
+	const bool shadows = (m_mode == DenoiserMode::Shadows);
+
+	nrd::InstanceCreationDesc creation{};
+	creation.denoisers = shadows ? shadowDenoisers : radianceDenoisers;
+	creation.denoisersNum = shadows ? 1u : 2u;
+
+	INVARIANT(nrd::CreateInstance(creation, m_instance) == nrd::Result::SUCCESS);
+}
+
+void NRDContext::DestroyInstance()
+{
 	if (m_instance)
 	{
 		nrd::DestroyInstance(*m_instance);
 		m_instance = nullptr;
 	}
+}
+
+void NRDContext::ResetFrameState()
+{
+	m_io = {};
+	m_ringCursor = 0u;
+	m_lastCBOffset = 0u;
+	m_frameSlot = 0u;
+	m_prevProjUnjittered = glm::mat4(1.0f);
+	m_smoothedDeltaSeconds = 0.0f;
+	m_activeMask = 0u;
+	m_bAccumulationReset = true;
 }
 
 void NRDContext::CreateSamplers(VkDevice device)
@@ -341,7 +366,7 @@ void NRDContext::CreateConstantRing(const Device& device, Allocator& allocator)
 	bufDesc.size = static_cast<size_t>(m_constantSliceBytes) * RING_FRAMES;
 	bufDesc.usage = Vulkan_BufferUsage::UNIFORM;
 	bufDesc.heap = HeapType::Upload;
-	bufDesc.debugName = "NRDConstantRing";
+	bufDesc.debugName = fmt::format("{}_ConstantRing", ModeName(m_mode));
 
 	m_constantRing = allocator.AllocateBuffer(bufDesc);
 	INVARIANT(m_constantRing.m_mappedPtr != nullptr);
@@ -380,15 +405,15 @@ void NRDContext::CreatePools(Allocator& allocator, Extents2D extent)
 				imgDesc.usage = Vulkan_ImageUsage::ComputeOnly;
 				imgDesc.mipLevels = 1u;
 				imgDesc.bPerMipStorage = false;
-				imgDesc.debugName = fmt::format("{}_{}", tag, i);
+				imgDesc.debugName = fmt::format("{}_{}_{}", ModeName(m_mode), tag, i);
 				imgDesc.bIsConcurrent = true;
 
 				out[i] = allocator.AllocateImage(imgDesc);
 			}
 		};
 
-	build(desc.permanentPool, desc.permanentPoolSize, m_permanentPool, "NRDPermanent");
-	build(desc.transientPool, desc.transientPoolSize, m_transientPool, "NRDTransient");
+	build(desc.permanentPool, desc.permanentPoolSize, m_permanentPool, "Permanent");
+	build(desc.transientPool, desc.transientPoolSize, m_transientPool, "Transient");
 }
 
 void NRDContext::DestroyPools(Allocator& allocator)
@@ -454,6 +479,10 @@ VkImageView NRDContext::ResolveView(const nrd::ResourceDesc& res) const
 	case nrd::ResourceType::IN_VIEWZ:                  return m_io.viewZ;
 	case nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST:  return m_io.specRadianceIn;
 	case nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST: return m_io.specRadianceOut;
+	case nrd::ResourceType::IN_DIFF_SH0:               return m_io.diffSh0In;
+	case nrd::ResourceType::IN_DIFF_SH1:               return m_io.diffSh1In;
+	case nrd::ResourceType::OUT_DIFF_SH0:              return m_io.diffSh0Out;
+	case nrd::ResourceType::OUT_DIFF_SH1:              return m_io.diffSh1Out;
 	case nrd::ResourceType::IN_PENUMBRA:               return m_io.penumbra;
 	case nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY:   return m_io.shadowOut;
 	default: break;
@@ -463,39 +492,46 @@ VkImageView NRDContext::ResolveView(const nrd::ResourceDesc& res) const
 	return VK_NULL_HANDLE;
 }
 
-void NRDContext::SetFrameSettings(
-	const SceneInfo& scene,
-	const BindlessImageTable& imageTable,
-	float deltaSeconds,
-	bool historyValid)
+void NRDContext::BindIOViews(const BindlessImageTable& imageTable)
 {
-	//m_frameSlot = m_nrdFrameIndex % RING_FRAMES;
-	m_frameSlot = scene.temporal.x % RING_FRAMES;
-	m_ringCursor = 0u;
-	m_lastCBOffset = 0u;
+	using Target = RD::Renderer_RenderTarget;
+
+	auto view = [&imageTable](Target target)
+		{
+			return imageTable.GetRenderTarget(target).m_imageView;
+		};
 
 	if (m_mode == DenoiserMode::Shadows)
 	{
-		m_io.motion = imageTable.GetRenderTarget(RD::Renderer_RenderTarget::Velocity).m_imageView;
-
-		m_io.normalRoughness = imageTable.GetRenderTarget(RD::Renderer_RenderTarget::NRDShadowNormalRoughness).m_imageView;
-		m_io.viewZ = imageTable.GetRenderTarget(RD::Renderer_RenderTarget::NRDShadowViewZ).m_imageView;
-		m_io.penumbra = imageTable.GetRenderTarget(RD::Renderer_RenderTarget::RTShadowPenumbra).m_imageView;
-		m_io.shadowOut = imageTable.GetRenderTarget(RD::Renderer_RenderTarget::RTShadowDenoised).m_imageView;
+		m_io.motion = view(Target::Velocity);
+		m_io.normalRoughness = view(Target::NRDShadowNormalRoughness);
+		m_io.viewZ = view(Target::NRDShadowViewZ);
+		m_io.penumbra = view(Target::RTShadowPenumbra);
+		m_io.shadowOut = view(Target::RTShadowDenoised);
 
 		INVARIANT(m_io.penumbra != m_io.shadowOut);
-	}
-	else
-	{
-		m_io.motion = imageTable.GetRenderTarget(RD::Renderer_RenderTarget::NRDMotion).m_imageView;
-		m_io.normalRoughness = imageTable.GetRenderTarget(RD::Renderer_RenderTarget::NRDNormalRoughness).m_imageView;
-		m_io.viewZ = imageTable.GetRenderTarget(RD::Renderer_RenderTarget::NRDViewZ).m_imageView;
-		m_io.specRadianceIn = imageTable.GetRenderTarget(RD::Renderer_RenderTarget::ReflectRadiance).m_imageView;
-		m_io.specRadianceOut = imageTable.GetRenderTarget(RD::Renderer_RenderTarget::RTReflectDenoised).m_imageView;
-
-		INVARIANT(m_io.specRadianceIn != m_io.specRadianceOut);
+		return;
 	}
 
+	m_io.motion = view(Target::NRDMotion);
+	m_io.normalRoughness = view(Target::NRDNormalRoughness);
+	m_io.viewZ = view(Target::NRDViewZ);
+	m_io.specRadianceIn = view(Target::ReflectRadiance);
+	m_io.specRadianceOut = view(Target::RTReflectDenoised);
+	m_io.diffSh0In = view(Target::RTGIRadiance);
+	m_io.diffSh1In = view(Target::RTGIRadianceSh1);
+	m_io.diffSh0Out = view(Target::RTGIDenoised);
+	m_io.diffSh1Out = view(Target::RTGIDenoisedSh1);
+
+	INVARIANT(m_io.specRadianceIn != m_io.specRadianceOut);
+	INVARIANT(m_io.diffSh0In != m_io.diffSh0Out);
+	INVARIANT(m_io.diffSh1In != m_io.diffSh1Out);
+	INVARIANT(m_io.diffSh0In != m_io.diffSh1In);
+	INVARIANT(m_io.diffSh0Out != m_io.diffSh1Out);
+}
+
+void NRDContext::ApplyCommonSettings(const SceneInfo& scene, float deltaSeconds, bool historyValid)
+{
 	const float w = static_cast<float>(m_extent.Width());
 	const float h = static_cast<float>(m_extent.Height());
 
@@ -520,7 +556,6 @@ void NRDContext::SetFrameSettings(
 	}
 	else
 	{
-		// temporalJitter is NDC, NRD wants pixels of rectSize; NDC +y is screen-up, UV +y is down
 		common.cameraJitter[0] = std::clamp(
 			scene.temporalJitter.x * 0.5f * w, -0.5f * w, 0.5f * w);
 		common.cameraJitter[1] = std::clamp(
@@ -540,8 +575,9 @@ void NRDContext::SetFrameSettings(
 	common.viewZScale = 1.0f;
 	common.denoisingRange = scene.cameraClips.y;
 	common.disocclusionThreshold = 0.01f;
+	//common.disocclusionThresholdAlternate = 0.05f;
+	//common.isDisocclusionThresholdMixAvailable = true;
 	common.timeDeltaBetweenFrames = deltaSeconds * 1000.0f;
-	//common.frameIndex = m_nrdFrameIndex++;
 	common.frameIndex = scene.temporal.x;
 	common.isMotionVectorInWorldSpace = false;
 	common.accumulationMode = m_bAccumulationReset
@@ -549,41 +585,110 @@ void NRDContext::SetFrameSettings(
 		: (historyValid ? nrd::AccumulationMode::CONTINUE
 			: nrd::AccumulationMode::RESTART);
 
+	// One half no denoiser and with denoiser
+	//common.splitScreen = 0.5f;
+
 	m_bAccumulationReset = false;
 
 	INVARIANT(nrd::SetCommonSettings(*m_instance, common) == nrd::Result::SUCCESS);
 
+	m_prevProjUnjittered = scene.projUnjittered;
+}
+
+void NRDContext::ApplySpecularSettings(uint32_t maxAccumulatedFrameNum)
+{
+	nrd::ReblurSettings settings{};
+	settings.hitDistanceParameters = kReblurHitDistanceParameters;
+	settings.maxAccumulatedFrameNum = maxAccumulatedFrameNum;
+	settings.maxFastAccumulatedFrameNum = std::max(maxAccumulatedFrameNum / 6u, 1u);
+	settings.maxStabilizedFrameNum = std::max(maxAccumulatedFrameNum / 2u, 1u);
+	settings.fastHistoryClampingSigmaScale = kSpecularHistoryClampingSigma;
+	settings.responsiveAccumulationSettings.roughnessThreshold = kSpecularResponsiveRoughness;
+
+	INVARIANT(nrd::SetDenoiserSettings(*m_instance, SPEC_ID, &settings) == nrd::Result::SUCCESS);
+}
+
+void NRDContext::ApplyDiffuseSettings(uint32_t maxAccumulatedFrameNum)
+{
+	nrd::ReblurSettings settings{};
+	settings.hitDistanceParameters = kDiffuseHitDistanceParameters;
+	settings.maxAccumulatedFrameNum = maxAccumulatedFrameNum;
+	settings.maxFastAccumulatedFrameNum = std::max(maxAccumulatedFrameNum / 6u, 1u);
+	settings.maxStabilizedFrameNum = maxAccumulatedFrameNum;
+	settings.fastHistoryClampingSigmaScale = kDiffuseHistoryClampingSigma;
+	settings.diffusePrepassBlurRadius = kDiffusePrepassBlurRadius;
+	settings.minBlurRadius = kDiffuseMinBlurRadius;
+	settings.maxBlurRadius = kDiffuseMaxBlurRadius;
+	settings.minHitDistanceWeight = kDiffuseMinHitDistanceWeight;
+	settings.planeDistanceSensitivity = kDiffusePlaneDistance;
+	settings.enableAntiFirefly = true;
+
+	INVARIANT(nrd::SetDenoiserSettings(*m_instance, DIFF_ID, &settings) == nrd::Result::SUCCESS);
+}
+
+void NRDContext::ApplyShadowSettings(const SceneInfo& scene, float framesPerSecond)
+{
+	const glm::vec3 sunTravel = glm::normalize(glm::vec3(scene.sunlightDirection));
+
+	nrd::SigmaSettings settings{};
+	std::memcpy(settings.lightDirection, glm::value_ptr(sunTravel), sizeof(float) * 3);
+
+	settings.maxStabilizedFrameNum = std::min(
+		nrd::GetMaxAccumulatedFrameNum(nrd::SIGMA_DEFAULT_ACCUMULATION_TIME, framesPerSecond),
+		nrd::SIGMA_MAX_HISTORY_FRAME_NUM);
+
+	INVARIANT(nrd::SetDenoiserSettings(*m_instance, SHADOW_ID, &settings) == nrd::Result::SUCCESS);
+}
+
+void NRDContext::SetFrameSettings(
+	const SceneInfo& scene,
+	const BindlessImageTable& imageTable,
+	float deltaSeconds,
+	bool historyValid,
+	uint32_t activeMask)
+{
+	INVARIANT(IsValid());
+
+	const uint32_t supportedMask = (m_mode == DenoiserMode::Shadows)
+		? ACTIVE_SHADOW
+		: (ACTIVE_SPECULAR | ACTIVE_DIFFUSE);
+
+	INVARIANT((activeMask & ~supportedMask) == 0u);
+
 	m_smoothedDeltaSeconds = glm::mix(m_smoothedDeltaSeconds, deltaSeconds, 0.05f);
-	const float fps = 1.0f / std::max(m_smoothedDeltaSeconds, 1e-4f);
+
+	const uint32_t newlyActive = activeMask & ~m_activeMask;
+	if (newlyActive != 0u)
+		m_bAccumulationReset = true;
+
+	m_activeMask = activeMask;
+
+	if (m_activeMask == 0u) return;
+
+	m_frameSlot = scene.temporal.x % RING_FRAMES;
+	m_ringCursor = 0u;
+	m_lastCBOffset = m_frameSlot * m_constantSliceBytes;
+
+	BindIOViews(imageTable);
+	ApplyCommonSettings(scene, deltaSeconds, historyValid);
+
+	const float framesPerSecond = 1.0f / std::max(m_smoothedDeltaSeconds, 1e-4f);
 
 	if (m_mode == DenoiserMode::Shadows)
 	{
-		const glm::vec3 sunTravel = glm::normalize(glm::vec3(scene.sunlightDirection));
-
-		nrd::SigmaSettings sigma{};
-		std::memcpy(sigma.lightDirection, glm::value_ptr(sunTravel), sizeof(float) * 3);
-
-		sigma.maxStabilizedFrameNum = std::min(
-			nrd::GetMaxAccumulatedFrameNum(nrd::SIGMA_DEFAULT_ACCUMULATION_TIME, fps),
-			nrd::SIGMA_MAX_HISTORY_FRAME_NUM);
-
-		INVARIANT(nrd::SetDenoiserSettings(*m_instance, SHADOW_ID, &sigma) == nrd::Result::SUCCESS);
-	}
-	else
-	{
-		nrd::ReblurSettings reblur{};
-		reblur.hitDistanceParameters = { 3.0f, 0.1f, 20.0f };
-		reblur.maxAccumulatedFrameNum = std::min(
-			nrd::GetMaxAccumulatedFrameNum(nrd::REBLUR_DEFAULT_ACCUMULATION_TIME, fps),
-			nrd::REBLUR_MAX_HISTORY_FRAME_NUM);
-		reblur.maxFastAccumulatedFrameNum = std::max(reblur.maxAccumulatedFrameNum / 6u, 1u);
-		reblur.maxStabilizedFrameNum = reblur.maxAccumulatedFrameNum;
-		reblur.fastHistoryClampingSigmaScale = 2.0f;
-
-		INVARIANT(nrd::SetDenoiserSettings(*m_instance, SPEC_ID, &reblur) == nrd::Result::SUCCESS);
+		ApplyShadowSettings(scene, framesPerSecond);
+		return;
 	}
 
-	m_prevProjUnjittered = scene.projUnjittered;
+	const uint32_t maxAccumulatedFrameNum = std::min(
+		nrd::GetMaxAccumulatedFrameNum(nrd::REBLUR_DEFAULT_ACCUMULATION_TIME, framesPerSecond),
+		nrd::REBLUR_MAX_HISTORY_FRAME_NUM);
+
+	if ((m_activeMask & ACTIVE_SPECULAR) != 0u)
+		ApplySpecularSettings(maxAccumulatedFrameNum);
+
+	if ((m_activeMask & ACTIVE_DIFFUSE) != 0u)
+		ApplyDiffuseSettings(maxAccumulatedFrameNum);
 }
 
 void NRDContext::RecordDispatches(
@@ -591,11 +696,19 @@ void NRDContext::RecordDispatches(
 	ComputeScope& scope,
 	PushDescriptorWriter& writer) const
 {
+	if (m_activeMask == 0u) return;
+
+	nrd::Identifier activeIDs[3];
+	uint32_t activeCount = 0u;
+
+	if ((m_activeMask & ACTIVE_SPECULAR) != 0u) activeIDs[activeCount++] = SPEC_ID;
+	if ((m_activeMask & ACTIVE_DIFFUSE) != 0u)  activeIDs[activeCount++] = DIFF_ID;
+	if ((m_activeMask & ACTIVE_SHADOW) != 0u)   activeIDs[activeCount++] = SHADOW_ID;
+
 	const nrd::DispatchDesc* dispatches = nullptr;
 	uint32_t                 dispatchNum = 0u;
-	const nrd::Identifier id = (m_mode == DenoiserMode::Shadows) ? SHADOW_ID : SPEC_ID;
 
-	INVARIANT(nrd::GetComputeDispatches(*m_instance, &id, 1u, dispatches, dispatchNum) == nrd::Result::SUCCESS);
+	INVARIANT(nrd::GetComputeDispatches(*m_instance, activeIDs, activeCount, dispatches, dispatchNum) == nrd::Result::SUCCESS);
 
 	const nrd::InstanceDesc& desc = InstDesc(*m_instance);
 	ASSERT(desc.pipelinesNum == m_pipelines.size());

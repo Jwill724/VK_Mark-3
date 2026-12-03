@@ -37,6 +37,7 @@
     <Filter Include="res\shaders\core" />
     <Filter Include="res\shaders\deprecated" />
     <Filter Include="res\shaders\ssgi" />
+    <Filter Include="res\shaders\global_illumination" />
     <Filter Include="res\shaders\world_probes" />
     <Filter Include="res\shaders\volumetric_fog" />
     <Filter Include="res\shaders\reflections" />
@@ -53,9 +54,6 @@
   <!-- ===================== Sources ===================== -->
   <ItemGroup>
     <!-- PCH generator -->
-    <ClCompile Include="src\common\pch.cpp">
-      <Filter>src\common</Filter>
-    </ClCompile>
     <!-- src root -->
     <ClCompile Include="src\Main.cpp">
       <Filter>src</Filter>
@@ -102,9 +100,6 @@
       <Filter>src\renderer\rendergraph</Filter>
     </ClCompile>
     <!-- renderer / graph / passes / graphics -->
-    <ClCompile Include="src\renderer\rendergraph\passes\graphics\CascadedShadowMapAtlasPass.cpp">
-      <Filter>src\renderer\rendergraph\passes\graphics</Filter>
-    </ClCompile>
     <ClCompile Include="src\renderer\rendergraph\passes\graphics\LineDebugPass.cpp">
       <Filter>src\renderer\rendergraph\passes\graphics</Filter>
     </ClCompile>
@@ -154,6 +149,9 @@
     <ClCompile Include="src\renderer\rendergraph\passes\compute\NRDDenoisePass.cpp">
       <Filter>src\renderer\rendergraph\passes\compute</Filter>
     </ClCompile>
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\NRDPreparePass.cpp">
+      <Filter>src\renderer\rendergraph\passes\compute</Filter>
+    </ClCompile>
     <!-- renderer / graph / passes / command -->
     <ClCompile Include="src\renderer\rendergraph\passes\command\ImguiDrawPass.cpp">
       <Filter>src\renderer\rendergraph\passes\command</Filter>
@@ -186,6 +184,9 @@
       <Filter>src\renderer\scene</Filter>
     </ClCompile>
     <ClCompile Include="src\renderer\scene\World.cpp">
+      <Filter>src\renderer\scene</Filter>
+    </ClCompile>
+    <ClCompile Include="src\renderer\scene\GIShadowMap.cpp">
       <Filter>src\renderer\scene</Filter>
     </ClCompile>
     <ClCompile Include="src\renderer\scene\DrawPreparation.cpp">
@@ -419,7 +420,7 @@
     <ClCompile Include="src\renderer\rendergraph\passes\compute\AtmosphericSkyPass.cpp">
       <Filter>src\renderer\rendergraph\passes\compute</Filter>
     </ClCompile>
-    <ClCompile Include="src\renderer\rendergraph\passes\graphics\VolumetricShadowMap.cpp">
+    <ClCompile Include="src\renderer\rendergraph\passes\graphics\VolumetricShadowMapPass.cpp">
       <Filter>src\renderer\rendergraph\passes\graphics</Filter>
     </ClCompile>
     <ClCompile Include="src\renderer\rendergraph\passes\compute\ContrastAdaptiveSharpeningPass.cpp">
@@ -440,6 +441,20 @@
     <ClCompile Include="src\renderer\scene\RendererAssetUpload.cpp">
       <Filter>src\renderer\scene</Filter>
     </ClCompile>
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\RayTracedGlobaIlluminationPass.cpp">
+      <Filter>src\renderer\rendergraph\passes\compute</Filter>
+    </ClCompile>
+    <ClCompile Include="src\common\pch.cpp">
+      <Filter>src\common</Filter>
+    </ClCompile>
+    <ClCompile Include="src\renderer\scene\Celestial.cpp">
+      <Filter>src\renderer\scene</Filter>
+    </ClCompile>
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\ShadowReceiverMaskPass.cpp">
+      <Filter>src\renderer\rendergraph\passes\compute</Filter>
+    </ClCompile>
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\GIShadowTracePass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\graphics\CascadedShadowMapPass.cpp" />
   </ItemGroup>
   <!-- ===================== Headers ===================== -->
   <ItemGroup>
@@ -564,6 +579,12 @@
       <Filter>src\renderer\scene</Filter>
     </ClInclude>
     <ClInclude Include="src\renderer\scene\AtmosphereTypes.h">
+      <Filter>src\renderer\scene</Filter>
+    </ClInclude>
+    <ClInclude Include="src\renderer\scene\GIShadowTypes.h">
+      <Filter>src\renderer\scene</Filter>
+    </ClInclude>
+    <ClInclude Include="src\renderer\scene\GIShadowMap.h">
       <Filter>src\renderer\scene</Filter>
     </ClInclude>
     <!-- renderer / backend -->
@@ -717,6 +738,9 @@
     <ClInclude Include="src\renderer\scene\WorldProbeBudget.h">
       <Filter>src\renderer\scene</Filter>
     </ClInclude>
+    <ClInclude Include="src\renderer\scene\Celestial.h">
+      <Filter>src\renderer\scene</Filter>
+    </ClInclude>
   </ItemGroup>
   <!-- ===================== Shaders/Assets (None) ===================== -->
   <ItemGroup>
@@ -802,6 +826,9 @@
       <Filter>res\shaders\environment</Filter>
     </None>
     <!-- include -->
+    <None Include="res\shaders\include\gi_shadow.glsl">
+      <Filter>res\shaders\include</Filter>
+    </None>
     <None Include="res\shaders\include\rt_params.glsl">
       <Filter>res\shaders\include</Filter>
     </None>
@@ -1077,9 +1104,6 @@
     <None Include="res\shaders\include\world_probe_rt.glsl">
       <Filter>res\shaders\include</Filter>
     </None>
-    <None Include="res\shaders\world_probes\wp_inject.comp">
-      <Filter>res\shaders\world_probes</Filter>
-    </None>
     <None Include="res\shaders\world_probes\wp_sky_trace.comp">
       <Filter>res\shaders\world_probes</Filter>
     </None>
@@ -1095,12 +1119,6 @@
     <None Include="res\shaders\world_probes\wp_relight.comp">
       <Filter>res\shaders\world_probes</Filter>
     </None>
-    <None Include="res\shaders\include\world_probe_resolve.glsl">
-      <Filter>res\shaders\include</Filter>
-    </None>
-    <None Include="res\shaders\world_probes\wp_resolve.comp">
-      <Filter>res\shaders\world_probes</Filter>
-    </None>
     <None Include="res\shaders\ssgi\ao_temporal.comp">
       <Filter>res\shaders\ssgi</Filter>
     </None>
@@ -1108,12 +1126,6 @@
       <Filter>res\shaders\include</Filter>
     </None>
     <None Include="res\shaders\include\world_probe_cache_common.glsl">
-      <Filter>res\shaders\include</Filter>
-    </None>
-    <None Include="res\shaders\include\world_probe_surface.glsl">
-      <Filter>res\shaders\include</Filter>
-    </None>
-    <None Include="res\shaders\include\world_probe_packing.glsl">
       <Filter>res\shaders\include</Filter>
     </None>
     <None Include="res\shaders\include\world_probe_coefficients.glsl">
@@ -1125,9 +1137,6 @@
     <None Include="res\shaders\include\world_probe_types.glsl">
       <Filter>res\shaders\include</Filter>
     </None>
-    <None Include="res\shaders\world_probes\wp_reconstruct.comp">
-      <Filter>res\shaders\world_probes</Filter>
-    </None>
     <None Include="res\shaders\world_probes\wp_cache_resolve.comp">
       <Filter>res\shaders\world_probes</Filter>
     </None>
@@ -1136,6 +1145,42 @@
     </None>
     <None Include="res\shaders\world_probes\wp_cache_fallback.comp">
       <Filter>res\shaders\world_probes</Filter>
+    </None>
+    <None Include="res\shaders\include\exposure_histogram.glsl">
+      <Filter>res\shaders\include</Filter>
+    </None>
+    <None Include="res\shaders\shadows\vol_shadow_hzb.comp">
+      <Filter>res\shaders\shadows</Filter>
+    </None>
+    <None Include="res\shaders\include\restir_gi.glsl">
+      <Filter>res\shaders\include</Filter>
+    </None>
+    <None Include="res\shaders\global_illumination\rtgi_trace.comp">
+      <Filter>res\shaders\global_illumination</Filter>
+    </None>
+    <None Include="res\shaders\global_illumination\rtgi_spatial.comp">
+      <Filter>res\shaders\global_illumination</Filter>
+    </None>
+    <None Include="res\shaders\global_illumination\gi_shadow_trace.comp">
+      <Filter>res\shaders\global_illumination</Filter>
+    </None>
+    <None Include="res\shaders\post_process\taa_depth_clear.comp">
+      <Filter>res\shaders\post_process</Filter>
+    </None>
+    <None Include="res\shaders\post_process\taa_depth_reconstruct.comp">
+      <Filter>res\shaders\post_process</Filter>
+    </None>
+    <None Include="res\shaders\include\receiver_mask.glsl">
+      <Filter>res\shaders\include</Filter>
+    </None>
+    <None Include="res\shaders\shadows\shadow_receiver_mark.comp">
+      <Filter>res\shaders\shadows</Filter>
+    </None>
+    <None Include="res\shaders\shadows\shadow_receiver_reduce.comp">
+      <Filter>res\shaders\shadows</Filter>
+    </None>
+    <None Include="res\shaders\shadows\shadow_receiver_transparent.comp">
+      <Filter>res\shaders\shadows</Filter>
     </None>
   </ItemGroup>
 </Project>

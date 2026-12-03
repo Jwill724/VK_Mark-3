@@ -24,38 +24,26 @@ void RegisterWorldProbesUpdatePass(RenderGraph& graph)
 			RP::WorldProbesPrepare,
 			RP::WorldProbesSkyTrace,
 			RP::WorldProbesRelight,
-			RP::WorldProbesInject,
 			RP::WorldProbesRelocate,
 			RP::WorldProbesSkyMean
 		},
 		[&](RenderPassBuilder& builder)
 		{
 			builder
-				.RunOnAsyncCompute()
+				.SetPhase(RenderPhase::Lighting)
 				.ForceExecution()
 
 				.RequireResource(
 					RD::Renderer_RenderTarget::AtmosphereTransmittance,
 					RD::ImageAccess::Read)
-				.RequireResource(
-					RD::Renderer_RenderTarget::DepthResolved,
-					RD::ImageAccess::DepthRead)
 
-				.ReadResource(
-					RD::Renderer_RenderTarget::ViewNormals,
-					RD::ImageAccess::ComputeRead)
-				.ReadResource(
-					RD::Renderer_RenderTarget::GIDenoisePing,
-					RD::ImageAccess::ComputeRead)
-
-				.ReadResource(
-					RD::Renderer_RenderTarget::GBufferNormalMaterial,
-					RD::ImageAccess::ComputeRead)
-				.ReadResource(
-					RD::Renderer_RenderTarget::BentAOUpsampled,
-					RD::ImageAccess::ComputeRead)
+				// Sun visibility cache
+				.ReadResource(RD::Renderer_RenderTarget::GIShadowMap, RD::ImageAccess::ComputeRead)
 
 				.WriteResource(RD::Renderer_RenderTarget::WorldProbeVisibility,
+					RD::ImageAccess::ComputeWrite, RD::ImageAccess::ComputeRead)
+
+				.WriteResource(RD::Renderer_RenderTarget::WorldProbeRadiance,
 					RD::ImageAccess::ComputeWrite, RD::ImageAccess::ComputeRead)
 
 				.WriteResource(
@@ -123,11 +111,22 @@ void RegisterWorldProbesUpdatePass(RenderGraph& graph)
 						// ===============
 
 						const auto& wpVisAtlas = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::WorldProbeVisibility);
+						const auto& wpRadianceAtlas = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::WorldProbeRadiance);
+
+						// The sky trace has its own push layout (WPTracePush): shadow params, update,
+						// brdf, light candidates, feedback, mip bias. The other stages only take update.
+						WPTracePush tracePush = ctx.profiler->wpTracePush;
+						tracePush.update = push.update;
+
 						// Rebind before both dispatches: PushDescriptorWriter starts a new batch after each push.
 						for (uint32_t queue = 0u; queue < 2u; ++queue)
 						{
+							tracePush.update.x = queue;
+							pso.SetPush(tracePush);
+							pso.SetIndirect(schedule.m_buffer, GetWorldProbeIndirectOffset(queue));
 							pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_1, wpVisAtlas);
-							dispatchQueue(RP::WorldProbesSkyTrace, queue);
+							pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_2, wpRadianceAtlas);
+							pso.DispatchComputePass(cmd, ctx.Pipe(RP::WorldProbesSkyTrace), pass.pushWriter);
 							B::ComputeStorageRW(cmd);
 						}
 
@@ -135,22 +134,9 @@ void RegisterWorldProbesUpdatePass(RenderGraph& graph)
 						// Relight
 						// ===============
 
+						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_1, wpRadianceAtlas);
 						dispatchQueue(RP::WorldProbesRelight, WORLD_PROBE_RELIGHT_QUEUE);
 						B::ComputeStorageRW(cmd);
-
-						// ===============
-						// Inject
-						// ===============
-
-						if (push.update.z != 0u)
-						{
-							const auto nearest = ctx.imageTable->GetSampler(RD::Renderer_Sampler::NearestClamp);
-							for (uint32_t queue = 0u; queue < WORLD_PROBE_QUEUE_COUNT; ++queue)
-							{
-								dispatchQueue(RP::WorldProbesInject, queue);
-							}
-							B::ComputeStorageRW(cmd);
-						}
 
 						// ===============
 						// Relocate
@@ -176,53 +162,6 @@ void RegisterWorldProbesUpdatePass(RenderGraph& graph)
 		});
 }
 
-void RegisterWorldProbesResolvePass(RenderGraph& graph)
-{
-	graph.AddPass("World_Probes_Resolve",
-		{ RP::WorldProbesResolve },
-		[&](RenderPassBuilder& builder)
-		{
-			builder
-				.RunOnAsyncCompute()
-				.ForceExecution()
-
-				.RequireResource(RD::Renderer_RenderTarget::WorldProbeVisibility, RD::ImageAccess::ComputeRead)
-
-				.RequireResource(
-					RD::Renderer_RenderTarget::DepthResolved,
-					RD::ImageAccess::DepthRead)
-
-				.ReadResource(
-					RD::Renderer_RenderTarget::ViewNormals,
-					RD::ImageAccess::ComputeRead)
-
-				.ReadResource(
-					RD::Renderer_RenderTarget::BentNormalAO,
-					RD::ImageAccess::ComputeRead)
-
-				.ReadResource(
-					RD::Renderer_RenderTarget::GBufferNormalMaterial,
-					RD::ImageAccess::ComputeRead)
-
-				.WriteResource(RD::Renderer_RenderTarget::WorldProbeLighting,
-					RD::ImageAccess::ComputeWrite, RD::ImageAccess::ComputeRead)
-
-				.SetRecord([](RenderPassExecutionContext& ctx, RenderPassDesc& pass)
-					{
-						const auto& s = ctx.profiler->worldProbeSettings;
-						auto profile = ctx.profiler->ProfilePass(*ctx.frameCtx, ctx.commandBuffer,
-							RD::Renderer_Pass::WorldProbesResolve, pass.passName, ctx.threadSlot, ctx.scheduleInfo->queue);
-
-						const auto& wpLightingAtlas = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::WorldProbeLighting);
-						pass.scope = ComputeScope{ { wpLightingAtlas.Width(), wpLightingAtlas.Height() / 2u }, WORKGROUP_8x8 };
-						auto& pso = std::get<ComputeScope>(pass.scope);
-
-						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_1, wpLightingAtlas);
-						pso.DispatchComputePass(ctx.commandBuffer, ctx.Pipe(RP::WorldProbesResolve), pass.pushWriter);
-					});
-		});
-}
-
 void RegisterWorldProbesCachePass(RenderGraph& graph)
 {
 	graph.AddPass("World_Probes_Cache",
@@ -230,7 +169,7 @@ void RegisterWorldProbesCachePass(RenderGraph& graph)
 		[&](RenderPassBuilder& builder)
 		{
 			builder
-				.RunOnAsyncCompute()
+				.SetPhase(RenderPhase::Lighting)
 				.ForceExecution()
 
 				.RequireResource(RD::Renderer_RenderTarget::AtmosphereLighting,
@@ -271,54 +210,6 @@ void RegisterWorldProbesCachePass(RenderGraph& graph)
 						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_1, output);
 						pso.DispatchComputePass(ctx.commandBuffer,
 							ctx.Pipe(RP::WorldProbesCacheResolve), pass.pushWriter);
-					});
-		});
-}
-
-
-void RegisterWorldProbesReconstructPass(RenderGraph& graph)
-{
-	graph.AddPass(
-		"World_Probes_Reconstruct",
-		{ RP::WorldProbesReconstruct },
-		[&](RenderPassBuilder& builder)
-		{
-			builder
-				.RunOnAsyncCompute()
-				.ForceExecution()
-
-				.ReadResource(RD::Renderer_RenderTarget::WorldProbeLighting,
-					RD::ImageAccess::ComputeRead)
-				.RequireResource(RD::Renderer_RenderTarget::DepthResolved,
-					RD::ImageAccess::DepthRead)
-				.ReadResource(RD::Renderer_RenderTarget::ViewNormals,
-					RD::ImageAccess::ComputeRead)
-				.ReadResource(RD::Renderer_RenderTarget::GBufferNormalMaterial,
-					RD::ImageAccess::ComputeRead)
-				.ReadResource(RD::Renderer_RenderTarget::BentAOUpsampled,
-					RD::ImageAccess::ComputeRead)
-				.ReadResource(RD::Renderer_RenderTarget::WorldProbeVisibility,
-					RD::ImageAccess::ComputeRead)
-				.WriteResource(RD::Renderer_RenderTarget::WorldProbeReconstructed,
-					RD::ImageAccess::ComputeWrite, RD::ImageAccess::ComputeRead)
-				.SetRecord([](RenderPassExecutionContext& ctx, RenderPassDesc& pass)
-					{
-						auto scope = ctx.profiler->ProfilePass(*ctx.frameCtx, ctx.commandBuffer,
-							RD::Renderer_Pass::WorldProbesReconstruct, pass.passName,
-							ctx.threadSlot, ctx.scheduleInfo->queue);
-						const auto& output = ctx.imageTable->GetRenderTarget(
-							RD::Renderer_RenderTarget::WorldProbeReconstructed);
-						pass.scope = ComputeScope{
-							{ output.Width(), output.Height() / 2u }, WORKGROUP_8x8 };
-						auto& pso = std::get<ComputeScope>(pass.scope);
-						const auto& settings = ctx.profiler->worldProbeSettings;
-						WorldProbeReconstructPush push{};
-						push.directFallback = settings.reconstructDirectFallback ? 1u : 0u;
-						push.debugView = settings.reconstructDebugView ? 1u : 0u;
-						pso.SetPush(push);
-						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_1, output);
-						pso.DispatchComputePass(ctx.commandBuffer,
-							ctx.Pipe(RP::WorldProbesReconstruct), pass.pushWriter);
 					});
 		});
 }

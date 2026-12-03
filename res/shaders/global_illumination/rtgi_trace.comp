@@ -1,0 +1,615 @@
+#version 460
+
+#extension GL_GOOGLE_include_directive : require
+
+#include "../include/nrd_common.glsl"
+#include "../include/depth.glsl"
+#include "../include/rt_shade.glsl"
+#include "../include/restir_gi.glsl"
+
+// ReSTIR GI pass 1: initial sample (near-field trace + radiance cache) and temporal reuse.
+
+const float RTGI_NEAR_FIELD_MAX_GROWTH = 8.0;
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_1) uniform sampler2D  uDepth;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_2) uniform usampler2D uNormalMetal;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_3) uniform sampler2D  uViewNormals;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_4) uniform sampler2D  uPrevDepth;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_5) uniform sampler2D  uPrevViewNormals;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_6) uniform sampler2D  uPrevReservoirSample;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_7) uniform sampler2D  uPrevReservoirRadiance;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_8) uniform sampler2D  uPrevReservoirAux;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_9) uniform sampler2D  uPrevDiffuseRadiance;
+
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1, rgba32f) uniform writeonly image2D uReservoirSample;
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_2, rgba16f) uniform writeonly image2D uReservoirRadiance;
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_3, rgba16f) uniform writeonly image2D uReservoirAux;
+
+layout(push_constant) uniform RTGIPush
+{
+	vec2 halfResSize;
+	vec2 halfResTexel;
+
+	RTShadowParams shadow;
+
+	float maxRayT;
+	float probeFeedback;
+	float hitMipBias;
+	uint  hilbertLutID;
+
+	uint  brdfID;
+	uint  maxLights;       // RIS light candidates per hit
+	uint  flags;           // RTGI_FLAG_*
+	float nearFieldScale;  // near-field length in probe spacings of the finest covering cascade
+} gp;
+
+RTShadeParams rtgiShadeParams()
+{
+	RTShadeParams p;
+	p.shadow              = gp.shadow;
+	p.ambientScale        = 1.0;
+	p.skyboxID            = 0u;
+	p.brdfID              = gp.brdfID;
+	p.specularID          = 0u;
+	p.maxLights           = gp.maxLights;
+	p.shadowSkipThreshold = 0.0;
+	return p;
+}
+
+vec3 rtgiCosineDirection(vec3 normal, vec2 xi)
+{
+	float phi      = TWO_PI * xi.x;
+	float sinTheta = sqrt(xi.y);
+	float cosTheta = sqrt(1.0 - xi.y);
+
+	vec3 localDir = vec3(cos(phi) * sinTheta, sin(phi) * sinTheta, cosTheta);
+
+	return normalize(buildTBN(normal) * localDir);
+}
+
+struct RTGIHit
+{
+	vec2  bary;
+	float distance;
+	uint  instanceID;
+	uint  primitiveID;
+	bool  hit;
+};
+
+// Coverage must match the raster: alpha averaged at a higher mip drops below the cutoff and
+// turns foliage cards transparent to GI rays. hitMipBias stays on the shading fetches only.
+const float RTGI_ALPHA_TEST_LOD = 0.0;
+
+RTGIHit rtgiTraceSegment(vec3 origin, vec3 direction, float tMin, float tMax, uint rayFlags)
+{
+	RTGIHit result;
+	result.bary        = vec2(0.0);
+	result.distance    = tMax;
+	result.instanceID  = 0u;
+	result.primitiveID = 0u;
+	result.hit         = false;
+
+	if (tMax <= tMin) return result;
+
+	rayQueryEXT rayQuery;
+	rayQueryInitializeEXT(rayQuery, sceneTLAS, rayFlags,
+		RT_MASK_SHADOW_CASTERS,
+		origin, tMin, direction, tMax);
+
+	while (rayQueryProceedEXT(rayQuery))
+	{
+		if (rtAlphaTestPasses(
+				rayQueryGetIntersectionInstanceCustomIndexEXT(rayQuery, false),
+				rayQueryGetIntersectionPrimitiveIndexEXT(rayQuery, false),
+				rayQueryGetIntersectionBarycentricsEXT(rayQuery, false),
+				RTGI_ALPHA_TEST_LOD))
+			rayQueryConfirmIntersectionEXT(rayQuery);
+	}
+
+	if (rayQueryGetIntersectionTypeEXT(rayQuery, true) != gl_RayQueryCommittedIntersectionNoneEXT)
+	{
+		result.hit         = true;
+		result.distance    = rayQueryGetIntersectionTEXT(rayQuery, true);
+		result.instanceID  = rayQueryGetIntersectionInstanceCustomIndexEXT(rayQuery, true);
+		result.primitiveID = rayQueryGetIntersectionPrimitiveIndexEXT(rayQuery, true);
+		result.bary        = rayQueryGetIntersectionBarycentricsEXT(rayQuery, true);
+	}
+
+	return result;
+}
+
+RTGIHit rtgiTrace(vec3 origin, vec3 direction, float tMin, float tMax)
+{
+	float cullEnd = min(tMax, tMin + RESTIR_GI_BACKFACE_IGNORE_DISTANCE);
+
+	RTGIHit nearHit = rtgiTraceSegment(
+		origin, direction, tMin, cullEnd, gl_RayFlagsCullBackFacingTrianglesEXT);
+
+	if (nearHit.hit || cullEnd >= tMax)
+		return nearHit;
+
+	return rtgiTraceSegment(origin, direction, cullEnd, tMax, gl_RayFlagsNoneEXT);
+}
+
+vec3 rtgiShadeHit(RTGIHit hit, vec3 origin, vec3 direction, inout uint rngState, out vec3 hitNormal)
+{
+	HitSurface surface = rtUnpackHit(
+		hit.instanceID, hit.primitiveID, hit.bary,
+		hit.distance, origin, direction, gp.hitMipBias);
+
+	hitNormal = surface.geoNormal;
+
+	bool doubleSided =
+		(getInstanceInputBuffer().instanceInputs[hit.instanceID].flags & DOUBLE_SIDED) != 0u;
+
+	if (!surface.frontFace && !doubleSided)
+		return vec3(0.0);
+
+	return rtShadeDiffuseGI(
+		surface, direction, hit.distance,
+		rtgiShadeParams(), gp.probeFeedback, RT_GI_HIT_PIXEL, rngState);
+}
+
+// AC Shadows: per-pixel ray length = 2x the probe spacing of the cascade covering the pixel.
+float rtgiNearFieldDistance(vec3 position)
+{
+	if ((gp.flags & RTGI_FLAG_RADIANCE_CACHE) == 0u) return gp.maxRayT;
+
+	WPHeader header = getWorldProbeBuffer().header;
+
+	if (header.layoutInfo.y == 0u) return gp.maxRayT;
+
+	uint  cascadeCount = min(header.layoutInfo.x, 5u);
+	float baseLength   = header.cascades[0].originSpacing.w * gp.nearFieldScale;
+	float maxLength    = baseLength * RTGI_NEAR_FIELD_MAX_GROWTH;
+
+	for (uint cascade = 0u; cascade < cascadeCount; ++cascade)
+	{
+		float fade = wpCascadeEdgeFade(header.cascades[cascade], position);
+
+		if (fade <= 0.0)
+			continue;
+
+		float cascadeLength = header.cascades[cascade].originSpacing.w * gp.nearFieldScale;
+		float nextLength    = cascade + 1u < cascadeCount
+			? header.cascades[cascade + 1u].originSpacing.w * gp.nearFieldScale
+			: cascadeLength;
+
+		float blendedLength = mix(nextLength, cascadeLength, fade);
+
+		return min(gp.maxRayT, min(blendedLength, maxLength));
+	}
+
+	return min(gp.maxRayT, maxLength);
+}
+
+// Screen-space front end for the near-field ray. Only confident hits are accepted: an
+// on-screen, front-facing surface within thickness whose previous-frame diffuse radiance
+// reprojects cleanly. Anything else falls back to the full RT path from the original origin,
+// so a failed march never changes the result versus RT alone.
+const uint  RTGI_SCREEN_STEPS              = 12u;
+const float RTGI_SCREEN_MAX_DISTANCE       = 1.5;
+const float RTGI_SCREEN_MIN_DISTANCE       = 0.05;
+const float RTGI_SCREEN_THICKNESS          = 0.2;
+const float RTGI_SCREEN_THICKNESS_PER_M    = 0.02;
+const float RTGI_SCREEN_DEPTH_EPSILON      = 0.002;
+const float RTGI_SCREEN_REPROJ_TOLERANCE   = 0.05;
+const float RTGI_SCREEN_MIN_FACING         = 0.05;
+
+bool rtgiScreenTrace(
+	vec3 rayOrigin,
+	vec3 rayDir,
+	float nearDistance,
+	SceneData sd,
+	inout uint rngState,
+	out RestirGISample screenSample,
+	out float hitDistance)
+{
+	screenSample = restirEmptySample();
+	hitDistance  = 0.0;
+
+	float maxDistance = min(nearDistance, RTGI_SCREEN_MAX_DISTANCE);
+
+	if (maxDistance <= RTGI_SCREEN_MIN_DISTANCE)
+		return false;
+
+	ivec2 fullExtent = textureSize(uDepth, 0);
+	float stepJitter = rtRandom(rngState);
+
+	for (uint stepIndex = 0u; stepIndex < RTGI_SCREEN_STEPS; ++stepIndex)
+	{
+		float stepFraction = (float(stepIndex) + stepJitter) / float(RTGI_SCREEN_STEPS);
+		float rayT = mix(RTGI_SCREEN_MIN_DISTANCE, maxDistance, stepFraction * stepFraction);
+
+		vec3 samplePosition = rayOrigin + rayDir * rayT;
+		vec4 sampleClip     = sd.viewProj * vec4(samplePosition, 1.0);
+
+		if (sampleClip.w <= 0.0)
+			return false;
+
+		vec2 sampleUV = GetPrevUV(sampleClip);
+
+		if (any(lessThan(sampleUV, vec2(0.0))) || any(greaterThanEqual(sampleUV, vec2(1.0))))
+			return false;
+
+		ivec2 samplePixel = clamp(ivec2(sampleUV * vec2(fullExtent)), ivec2(0), fullExtent - 1);
+		float sceneRaw    = texelFetch(uDepth, samplePixel, 0).r;
+
+		if (sceneRaw <= 0.0)
+			continue;
+
+		float sceneViewZ  = screenToViewDepth(sceneRaw, sd.depthLinearizeMult, sd.depthLinearizeAdd);
+		float sampleViewZ = sampleClip.w;
+		float behind      = sampleViewZ - sceneViewZ;
+
+		if (behind <= RTGI_SCREEN_DEPTH_EPSILON * sceneViewZ)
+			continue;
+
+		float thickness = max(RTGI_SCREEN_THICKNESS, RTGI_SCREEN_THICKNESS_PER_M * sceneViewZ);
+
+		// Passed behind something thicker than the thickness model: occlusion is unknown.
+		if (behind > thickness)
+			return false;
+
+		vec2 hitUV = (vec2(samplePixel) + 0.5) / vec2(fullExtent);
+		ViewReconstructResult hitReconstruct =
+			reconstructWorldPosFromDepth(hitUV, sceneRaw, sd.invProj, sd.invView);
+
+		vec3 hitViewNormal = octDecode(texelFetch(uViewNormals, samplePixel, 0).rg * 2.0 - 1.0);
+		vec3 hitNormal     = normalize(mat3(sd.invView) * hitViewNormal);
+
+		if (dot(hitNormal, -rayDir) <= RTGI_SCREEN_MIN_FACING)
+			return false;
+
+		vec4 prevClip = sd.prevViewProjUnjittered * vec4(hitReconstruct.pos, 1.0);
+
+		if (prevClip.w <= 0.0)
+			return false;
+
+		vec2 prevUV = GetPrevUV(prevClip);
+
+		if (any(lessThan(prevUV, vec2(0.0))) || any(greaterThanEqual(prevUV, vec2(1.0))))
+			return false;
+
+		float prevRaw = textureLod(uPrevDepth, prevUV, 0.0).r;
+
+		if (prevRaw <= 0.0)
+			return false;
+
+		float prevViewZ = screenToViewDepth(prevRaw, sd.depthLinearizeMult, sd.depthLinearizeAdd);
+
+		if (abs(prevViewZ - prevClip.w) > prevClip.w * RTGI_SCREEN_REPROJ_TOLERANCE)
+			return false;
+
+		vec3 prevRadiance = textureLod(uPrevDiffuseRadiance, prevUV, 0.0).rgb / getPrevPreExposure();
+
+		screenSample.position  = hitReconstruct.pos;
+		screenSample.normal    = hitNormal;
+		screenSample.radiance  = wpSanitizeRadiance(prevRadiance);
+		screenSample.isVirtual = false;
+
+		hitDistance = distance(rayOrigin, hitReconstruct.pos);
+		return true;
+	}
+
+	return false;
+}
+
+RestirGISample rtgiInitialSample(
+	vec3 rayOrigin,
+	vec3 rayDir,
+	float nearDistance,
+	inout uint rngState,
+	out float freshHitDistance)
+{
+	RestirGISample s = restirEmptySample();
+	s.normal = -rayDir;
+
+	freshHitDistance = nearDistance;
+
+	RTGIHit nearHit = rtgiTrace(rayOrigin, rayDir, gp.shadow.rayTMin, nearDistance);
+
+	if (nearHit.hit)
+	{
+		vec3 hitNormal;
+		s.radiance  = rtgiShadeHit(nearHit, rayOrigin, rayDir, rngState, hitNormal);
+		s.position  = rayOrigin + rayDir * nearHit.distance;
+		s.normal    = hitNormal;
+		s.isVirtual = false;
+
+		freshHitDistance = nearHit.distance;
+		return s;
+	}
+
+	vec3  endPoint      = rayOrigin + rayDir * nearDistance;
+	float cacheCoverage = 0.0;
+
+	if (nearDistance < gp.maxRayT)
+	{
+		s.radiance = sampleWorldProbeRadianceFast(endPoint, rayDir, rayOrigin, cacheCoverage) * cacheCoverage;
+	}
+
+	s.position = endPoint;
+
+	if (cacheCoverage >= 0.999)
+		return s;
+
+	// Uncovered cache (volume edge, fresh probes): continue the same ray to full length.
+	RTGIHit farHit = rtgiTraceSegment(rayOrigin, rayDir, nearDistance, gp.maxRayT, gl_RayFlagsNoneEXT);
+
+	vec3 farNormal   = -rayDir;
+	vec3 farRadiance = farHit.hit
+		? rtgiShadeHit(farHit, rayOrigin, rayDir, rngState, farNormal)
+		: rtSampleSky(rayDir, 1.0, 0u);
+
+	s.radiance += farRadiance * (1.0 - cacheCoverage);
+
+	if (cacheCoverage < 0.5)
+	{
+		s.position  = rayOrigin + rayDir * farHit.distance;
+		s.normal    = farNormal;
+		s.isVirtual = !farHit.hit;
+	}
+
+	freshHitDistance = mix(farHit.distance, nearDistance, cacheCoverage);
+	return s;
+}
+
+// The half-res pixel's full-res source: the same texel the opaque bilateral upsample
+// compares against ((h + 0.5) / half * full = 2h + 1). Depth, normals and the
+// reconstruction uv must all come from this one pixel, or grazing surfaces
+// reconstruct below themselves and every ray self-intersects.
+ivec2 rtgiSourcePixel(ivec2 halfPixel, ivec2 fullExtent)
+{
+	return clamp(halfPixel * 2 + 1, ivec2(0), fullExtent - 1);
+}
+
+bool rtgiReprojectPrevious(vec3 P, vec3 geometricN, SceneData sd, out ivec2 prevPx)
+{
+	prevPx = ivec2(-1);
+
+	if (sd.temporal.y == 0u || (gp.flags & RTGI_FLAG_TEMPORAL) == 0u)
+		return false;
+
+	vec4 prevClip = sd.prevViewProjUnjittered * vec4(P, 1.0);
+
+	if (prevClip.w <= 1e-6)
+		return false;
+
+	vec2 prevUv = GetPrevUV(prevClip);
+
+	if (any(lessThan(prevUv, vec2(0.0))) || any(greaterThanEqual(prevUv, vec2(1.0))))
+		return false;
+
+	prevPx = clamp(ivec2(prevUv * gp.halfResSize), ivec2(0), ivec2(gp.halfResSize) - 1);
+
+	ivec2 fullExtent  = textureSize(uPrevDepth, 0);
+	ivec2 prevSource  = rtgiSourcePixel(prevPx, fullExtent);
+	float prevRaw     = texelFetch(uPrevDepth, prevSource, 0).r;
+
+	if (prevRaw <= 0.0)
+		return false;
+
+	float prevViewZ     = screenToViewDepth(prevRaw, sd.depthLinearizeMult, sd.depthLinearizeAdd);
+	float expectedViewZ = -(sd.prevView * vec4(P, 1.0)).z;
+
+	if (abs(prevViewZ - expectedViewZ) > RESTIR_GI_DEPTH_TOLERANCE * expectedViewZ)
+		return false;
+
+	vec3 prevViewNormal = octDecode(texelFetch(uPrevViewNormals, prevSource, 0).rg * 2.0 - 1.0);
+	vec3 prevNormalWS   = normalize(mat3(sd.prevInvView) * prevViewNormal);
+
+	return dot(prevNormalWS, geometricN) >= RESTIR_GI_NORMAL_COSINE;
+}
+
+RestirGISample rtgiSample(
+	vec3 rayOrigin,
+	vec3 rayDir,
+	float nearDistance,
+	SceneData sd,
+	inout uint rngState,
+	out float freshHitDistance)
+{
+	if ((gp.flags & RTGI_FLAG_SCREEN_TRACE) != 0u)
+	{
+		RestirGISample screenSample;
+
+		if (rtgiScreenTrace(rayOrigin, rayDir, nearDistance, sd, rngState, screenSample, freshHitDistance))
+			return screenSample;
+	}
+
+	return rtgiInitialSample(rayOrigin, rayDir, nearDistance, rngState, freshHitDistance);
+}
+
+// Each pixel revalidates its reprojected reservoir once per RESTIR_GI_VALIDATION_PERIOD frames,
+// interleaved over 2x2 quads so every frame refreshes a quarter of the screen.
+bool rtgiIsValidationPixel(ivec2 px, uint frameIndex)
+{
+	uint quadSlot = uint(px.x & 1) + uint(px.y & 1) * 2u;
+	return (quadSlot + frameIndex) % RESTIR_GI_VALIDATION_PERIOD == 0u;
+}
+
+void rtgiStoreReservoir(ivec2 px, RestirGIReservoir reservoir, float freshHitDistance)
+{
+	imageStore(uReservoirSample, px, restirPackSample(reservoir));
+	imageStore(uReservoirRadiance, px, restirPackRadiance(reservoir));
+	imageStore(uReservoirAux, px, restirPackAux(reservoir, freshHitDistance));
+}
+
+void main()
+{
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(px, ivec2(gp.halfResSize)))) return;
+
+	SceneData sd = getSceneData();
+
+	ivec2 fullExtent = textureSize(uDepth, 0);
+	ivec2 source     = rtgiSourcePixel(px, fullExtent);
+	vec2  uv         = (vec2(source) + 0.5) / vec2(fullExtent);
+	float depth      = texelFetch(uDepth, source, 0).r;
+
+	if (depth <= 0.0)
+	{
+		rtgiStoreReservoir(px, restirEmptyReservoir(), 0.0);
+		return;
+	}
+
+	vec3 N = unpackGBufferNormal(texelFetch(uNormalMetal, source, 0).r);
+
+	vec3 viewNormal = octDecode(texelFetch(uViewNormals, source, 0).rg * 2.0 - 1.0);
+	vec3 geometricN = normalize(mat3(sd.invView) * viewNormal);
+
+	ViewReconstructResult vr = reconstructWorldPosFromDepth(uv, depth, sd.invProj, sd.invView);
+
+	vec3  P            = vr.pos;
+
+	restirOrientPrimaryNormals(P, sd.cameraPos.xyz, geometricN, N);
+
+	vec3  rayOrigin    = restirPrimaryRayOrigin(P, geometricN, sd.cameraPos.xyz);
+
+	float nearDistance = rtgiNearFieldDistance(P);
+	float preExposure  = getPreExposure();
+
+	uint rngState =
+		wpHash(uint(px.x) | (uint(px.y) << 16u)) ^
+		wpHash(sd.temporal.x * 0x9E3779B9u);
+
+	ivec2 prevPx;
+	bool  hasPrevious = rtgiReprojectPrevious(P, geometricN, sd, prevPx);
+
+	RestirGIReservoir previous = restirEmptyReservoir();
+
+	if (hasPrevious)
+	{
+		previous = restirUnpack(
+			texelFetch(uPrevReservoirSample, prevPx, 0),
+			texelFetch(uPrevReservoirRadiance, prevPx, 0),
+			texelFetch(uPrevReservoirAux, prevPx, 0));
+
+		hasPrevious = previous.M > 0.0 && previous.W > 0.0;
+	}
+
+	float temporalCap = (gp.flags & RTGI_FLAG_LIGHTING_MOVE) != 0u
+		? RESTIR_GI_MAX_TEMPORAL_M_LIGHTING_MOVE
+		: RESTIR_GI_MAX_TEMPORAL_M;
+
+	float previousM = min(previous.M, temporalCap);
+
+	// Temporal validation: re-trace the reservoir's own path instead of a fresh direction.
+	// The stored radiance is otherwise never refreshed, so a light turning off keeps winning
+	// resampling against dark fresh candidates until M decays.
+	bool validate =
+		hasPrevious &&
+		(gp.flags & RTGI_FLAG_VALIDATION) != 0u &&
+		rtgiIsValidationPixel(px, sd.temporal.x);
+
+	if (validate)
+	{
+		vec3 validationDir = restirSampleDirection(previous, rayOrigin);
+
+		if (dot(validationDir, N) > 0.0 && dot(validationDir, geometricN) > 0.0)
+		{
+			float validationHitDistance;
+			RestirGISample validated = rtgiSample(
+				rayOrigin, validationDir, nearDistance, sd, rngState, validationHitDistance);
+
+			validated.radiance = restirClampRadiance(validated.radiance, preExposure);
+
+			float expectedDistance  = distance(rayOrigin, previous.sampleData.position);
+			float validatedDistance = distance(rayOrigin, validated.position);
+
+			bool sameSurface =
+				validated.isVirtual == previous.sampleData.isVirtual &&
+				abs(validatedDistance - expectedDistance) <=
+					RESTIR_GI_VALIDATION_DISTANCE_TOLERANCE * expectedDistance;
+
+			RestirGIReservoir reservoir = restirEmptyReservoir();
+
+			if (sameSurface)
+			{
+				float similarity = restirRadianceSimilarity(
+					previous.sampleData.radiance, validated.radiance);
+
+				RestirGISample refreshed = previous.sampleData;
+				refreshed.radiance = validated.radiance;
+				refreshed.position = validated.position;
+
+				float refreshedM      = max(1.0, previousM * similarity);
+				float refreshedTarget = restirTargetPdf(refreshed, P, N);
+
+				restirUpdate(
+					reservoir,
+					refreshed,
+					refreshedTarget * previous.W * refreshedM,
+					refreshedM,
+					0.0);
+
+				restirFinalize(reservoir, refreshedTarget);
+			}
+			else
+			{
+				float validatedTarget = restirTargetPdf(validated, P, N);
+				float sourcePdf       = max(dot(N, validationDir), 0.0) / PI;
+
+				restirUpdate(
+					reservoir,
+					validated,
+					sourcePdf > 0.0 ? validatedTarget / sourcePdf : 0.0,
+					1.0,
+					0.0);
+
+				restirFinalize(reservoir, validatedTarget);
+			}
+
+			rtgiStoreReservoir(px, reservoir, validationHitDistance);
+			return;
+		}
+
+		hasPrevious = false;
+	}
+
+	vec3 rayDir = rtgiCosineDirection(
+		N,
+		rtNoise(px, gp.hilbertLutID, sd.temporal.x, RT_NOISE_OFFSET_GI));
+
+	float belowGeometric = dot(rayDir, geometricN);
+
+	if (belowGeometric <= 0.0)
+	{
+		rayDir = normalize(rayDir - geometricN * (2.0 * belowGeometric));
+	}
+
+	float freshHitDistance;
+	RestirGISample initial = rtgiSample(
+		rayOrigin, rayDir, nearDistance, sd, rngState, freshHitDistance);
+
+	initial.radiance = restirClampRadiance(initial.radiance, preExposure);
+
+	RestirGIReservoir reservoir = restirEmptyReservoir();
+
+	float initialTarget = restirTargetPdf(initial, P, N);
+	float sourcePdf     = max(dot(N, rayDir), 0.0) / PI;
+	float initialWeight = sourcePdf > 0.0 ? initialTarget / sourcePdf : 0.0;
+
+	restirUpdate(reservoir, initial, initialWeight, 1.0, rtRandom(rngState));
+
+	if (hasPrevious)
+	{
+		float previousTarget = restirTargetPdf(previous.sampleData, P, N);
+
+		restirUpdate(
+			reservoir,
+			previous.sampleData,
+			previousTarget * previous.W * previousM,
+			previousM,
+			rtRandom(rngState));
+	}
+
+	restirFinalize(
+		reservoir,
+		restirTargetPdf(reservoir.sampleData, P, N));
+
+	rtgiStoreReservoir(px, reservoir, freshHitDistance);
+}

@@ -1,0 +1,64 @@
+#version 460
+
+#extension GL_GOOGLE_include_directive : require
+#extension GL_ARB_separate_shader_objects : require
+
+#include "../include/common.glsl"
+#include "../include/receiver_mask.glsl"
+
+// Transparents sample the CSM but never reach the depth buffer, so visible transparent
+// instances mark their world AABB as receivers in every cascade. Dispatched indirectly
+// over the visible-instance list with the scatter args.
+
+layout(local_size_x = 256) in;
+
+void main()
+{
+	uint visibleID = gl_GlobalInvocationID.x;
+	uint total     = getIndirectDispatchBuffer().args[INDIRECT_DISPATCH_SLOT_SCATTER].w;
+	if (visibleID >= total) return;
+
+	VisibleInstance vis = getVisibleInstanceBuffer().visibles[visibleID];
+	if ((vis.visMask & VIS_PRIMARY_TRANSPARENT) == 0u) return;
+
+	InstanceInput instance = getInstanceInputBuffer().instanceInputs[vis.instanceID];
+	mat4 transform         = getInstanceTransform(instance);
+	Mesh mesh              = getMeshBuffer().meshes[vis.primaryMesh];
+	AABB worldAABB         = TransformAABB(mesh.localAABB, transform);
+
+	vec3 centerWS = 0.5 * (worldAABB.vmin + worldAABB.vmax);
+	vec3 extentWS = 0.5 * (worldAABB.vmax - worldAABB.vmin);
+
+	ShadowCSM csm = getShadowCSM();
+	ShadowReceiverMaskBuildBuffer mask = getShadowReceiverMaskBuildBuffer();
+
+	uint cascadeCount = min(uint(csm.params.y), MAX_CASCADES);
+
+	for (uint cascade = 0u; cascade < cascadeCount; ++cascade)
+	{
+		mat4 cascadeVP  = csm.cascadeVP[cascade];
+		mat3 linearPart = mat3(cascadeVP);
+		mat3 absLinear  = mat3(abs(linearPart[0]), abs(linearPart[1]), abs(linearPart[2]));
+
+		vec3 centerClip = (cascadeVP * vec4(centerWS, 1.0)).xyz;
+		vec3 extentClip = absLinear * extentWS;
+
+		ivec2 cellMin;
+		ivec2 cellMax;
+		if (!receiverMaskCellRect(centerClip.xy - extentClip.xy, centerClip.xy + extentClip.xy, cellMin, cellMax))
+			continue;
+
+		uint encodedDepth = encodeReceiverDepth(centerClip.z + extentClip.z);
+		uint rawBase      = receiverMaskRawBase(cascade);
+
+		for (int y = cellMin.y; y <= cellMax.y; ++y)
+		{
+			for (int x = cellMin.x; x <= cellMax.x; ++x)
+			{
+				uint cellIdx = rawBase + uint(y) * RECEIVER_MASK_RES + uint(x);
+				if (mask.cells[cellIdx] < encodedDepth)
+					atomicMax(mask.cells[cellIdx], encodedDepth);
+			}
+		}
+	}
+}

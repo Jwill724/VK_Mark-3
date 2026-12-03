@@ -73,7 +73,7 @@ public:
 	const Swapchain& GetSwapchain() { return m_swapchain; }
 
 	// Updates swapchain size and any resources that depend on draw extent size.
-	void UpdateDisplayExtent(Extents2D newWindowExtent);
+	void UpdateDisplayExtent(Extents2D newWindowExtent, JobSystem& jobSystem);
 
 	void TickVramUsage();
 
@@ -97,12 +97,13 @@ public:
 	uint64_t GetResizeGeneration() const { return m_resize.GetGeneration(); }
 
 	// Returns false when the renderer is not presentable this frame.
-	bool ResolveResize(Extents2D liveExtent);
+	bool ResolveResize(Extents2D liveExtent, JobSystem& jobSystem);
 
 	ShaderCache& GetShaderCache() { return m_shaderCache; }
 	ShaderHotReload& GetShaderHotReload() { return m_shaderHotReload; }
 
 	float GetAdaptedEV100() const;
+	void ResetLuminanceValues();
 
 	void RequestWorldProbeReset() noexcept;
 	void OnWorldProbesSubmitted() noexcept;
@@ -172,6 +173,8 @@ private:
 	// Will vary, vsync is 2 contexts. When vsync off its 3.
 	std::array<FrameContext, RD::MAX_FRAMES_IN_FLIGHT> m_frameContexts;
 
+	VkBuffer m_boundGlobalAddressTable = VK_NULL_HANDLE;
+
 	BindlessBDATable m_globalAddressTable;
 	std::vector<Material> m_materials;
 	MeshRegistry m_registeredMeshes;
@@ -239,7 +242,10 @@ private:
 	bool m_bLuminanceResetPending = true;
 	glm::vec4 m_defaultLuminance{};
 
-	std::array<glm::vec4, RD::MAX_LUMINANCE_GROUPS> m_luminanceSums = { glm::vec4(0.0f) };
+	VkDeviceSize m_luminanceBufferSize = 0;
+	std::vector<glm::vec4> m_luminanceSums{};
+	std::vector<glm::vec4> m_luminanceSumsReadback{};
+
 	glm::vec3 m_shIrradiance[RD::MAX_ENVIRONMENT_SETS] = { glm::vec3(0.0f) };
 
 	std::atomic<uint32_t> m_checkpointPassCounter{ 0 };
@@ -247,20 +253,25 @@ private:
 	uint32_t m_lastManualExposure = 0;
 
 	AllocatedBuffer m_luminanceReadbackBuffer;
-	const std::array<glm::vec4, RD::MAX_LUMINANCE_GROUPS>* m_luminanceMapped = nullptr;
-	std::array<glm::vec4, RD::MAX_LUMINANCE_GROUPS> m_luminanceSumsReadback{};
+	//const std::vector<glm::vec4>* m_luminanceMapped = nullptr;
+	std::span<glm::vec4> m_luminanceMapped;
 
 	AllocatedBuffer m_atmosphereResources_UBO;
 	AtmosphereState m_atmosphereState;
 
-	void UpdateWorldProbes(
-		bool geometryDirty,
-		bool ssgiValid,
-		float deltaSeconds);
+	void UpdateWorldProbes(bool geometryDirty);
 
 	WorldProbeHeader m_worldProbesHeader{};
 	WorldProbePush m_worldProbesPush{};
 	WorldProbeRuntimeState m_worldProbesState{};
 
 	bool m_aoRanPreviousFrame = false;
+
+	// At start needs a reset to get proper temporal accumulation window,
+	// turning the value down and back up resets the probes.
+	float m_initialBaseSpacing = 0.0f;
+	bool m_bRestoreWorldProbeSpacing = false;
+
+	glm::vec4 m_taaPrevSunDirection{ 0.0f };
+	glm::vec4 m_taaPrevSunColor{ 0.0f };
 };

@@ -15,10 +15,6 @@ layout(set = PUSH_SET, binding = PUSH_BINDING_READ_2) uniform sampler2D inFlareB
 layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1) writeonly uniform image2D outLensFlareColor;
 
 layout(push_constant) uniform LensFlarePush {
-	vec2 froxelClips;
-	uint fogEnabled;
-	float pad0;
-
 	vec2 outputRes;
 	vec2 invOutputRes;
 
@@ -28,7 +24,8 @@ layout(push_constant) uniform LensFlarePush {
 
 	float brightIntensity;
 	float starburstIntensity;
-	float pad1[2];
+	float sourceMinLuminance;
+	float sourceLuminanceKnee;
 
 	float ringInnerRadius;
 	float ringOuterRadius;
@@ -54,25 +51,40 @@ layout(push_constant) uniform LensFlarePush {
 	float haloAngleGain;
 	float ghostStrength;
 	float ghostSpacing;
+
+	float glowStrength;
+	float glowInnerRadius;
+	float glowInnerWeight;
+	float glowOuterRadius;
+
+	float glowOuterWeight;
+	float starRimStart;
+	float starRimEnd;
+	float discCoverageMax;
+
+	float streakDiscWidth;
+	float streakDiscTaper;
+	float streakTailWeight;
+	float streakTailDecay;
 } pc;
 
-const float kStarSecondaryWidth  = 0.55;
-const float kStarSecondaryWeight = 0.40;
-const float kStarCoreRadius      = 0.010;
+const int   kSunSampleRadius  = 6;
+const float kSunDiscMinRadius = 0.004;
+
+const float kStreakWidthScale  = 0.35;
+const float kStreakLengthScale = 6.0;
+const float kStreakWidthGrowth = 0.25;
 
 const float kChromaSaturation = 1.30;
 const float kChromaGain       = 1.15;
+const float kChromaMaxRenorm  = 4.0;
 
-const float kSunTintStrength  = 0.85;
-const float kSunAuthoredBlend = 0.45;
+const float kSunTintStrength  = 1.0;
 
 const vec3  kWorldUp = vec3(0.0, 1.0, 0.0);
 
 const float kBrightnessGateScale = 2.0;
-const float kCoverageMin    = 0.020;
-const float kCoverageMax    = 0.120;
-const float kOcclusionFloor = 0.03;
-
+const float kCoverageMin         = 0.020;
 
 const float kHaloEccentricityMax = 3.00;
 const float kHaloVignettePower   = 3.00;
@@ -108,15 +120,17 @@ struct LensAxis {
 };
 
 SunSample sampleSunBright(sampler2D brightTex, vec2 sunUv);
+float estimateDiscRadius(float coverage, vec2 brightDim, vec2 outputDim);
 LensAxis buildLensAxis(vec2 sunUv, vec2 res, float minDim, vec2 tanHalfFov);
 vec2 toEllipseSpace(vec2 delta, LensAxis lens);
 float haloAngularWeight(vec2 delta, LensAxis lens);
 float sunOcclusion(vec2 sunUv, float nearPlane, float farPlane, vec2 invFullSize);
-float haloRadius(vec2 delta, vec2 sunUv, vec2 res, float minDim, float anisotropy, vec2 tanHalfFov);
-float apertureStar(vec2 delta, float radius, float angle, float pixelSize);
-float anamorphicStreak(vec2 delta, vec2 axis, float widthNorm, float lengthNorm, float pixelSize);
+float apertureStar(vec2 delta, float radius, float blades, float angle, float pixelSize, float discRadius);
+float anamorphicStreak(vec2 delta, vec2 axis, float widthNorm, float lengthNorm, float pixelSize, float discRadius);
+float sunGlow(float radius, float discRadius);
 vec3  enrichChroma(vec3 c);
 vec3  normalizeTint(vec3 c);
+vec3  lightTintedChroma(vec3 chroma, vec3 tint, float strength);
 float ngonScale(vec2 d, float blades, float angle);
 vec3 ghostRings(
 	vec2 pixelN,
@@ -131,6 +145,7 @@ vec3 ghostRings(
 shared vec2  gSunUv;
 shared vec3  gTint;
 shared float gGate;
+shared float gDiscRadius;
 
 void main()
 {
@@ -145,6 +160,7 @@ void main()
 		gGate = 0.0;
 		gSunUv = pc.sunUv;
 		gTint = vec3(1.0);
+		gDiscRadius = kSunDiscMinRadius;
 
 		if (pc.sunVisible > 0.0)
 		{
@@ -169,6 +185,11 @@ void main()
 
 				vec3 tint = normalizeTint(sun.color);
 				gTint = mix(vec3(1.0), tint, kSunTintStrength);
+
+				gDiscRadius = estimateDiscRadius(
+					sun.coverage,
+					vec2(textureSize(inFlareBright, 0)),
+					vec2(dim));
 			}
 		}
 	}
@@ -191,6 +212,7 @@ void main()
 	vec2 uv = (vec2(pixelCoord) + 0.5) / res;
 	vec2 sunUv = gSunUv;
 	vec3 tint = gTint;
+	float discRadius = gDiscRadius;
 
 	vec2 pixelN = uv * res * invMinDim;
 	vec2 sunN = sunUv * res * invMinDim;
@@ -228,7 +250,7 @@ void main()
 	float vignette = pow(lens.cosAxis, kHaloVignettePower);
 
 	vec3 haloChroma = enrichChroma(SampleTexture(pc.rainbowLUTIndex, vec2(haloT, 0.5)).rgb);
-	vec3 haloColor = mix(tint, haloChroma * mix(vec3(1.0), tint, 0.35), saturate(pc.chromaStrength));
+	vec3 haloColor = mix(vec3(1.0), haloChroma, saturate(pc.chromaStrength));
 
 	vec3 haloContribution =
 		haloColor * (band * bandMid * angular * vignette * pc.haloOpacity * screenFade);
@@ -239,17 +261,23 @@ void main()
 
 	ghostContribution *= pc.ghostStrength * vignette * screenFade;
 
-	// ===== starburst + anamorphic streak =====
-	float star = apertureStar(delta, radius, starAngle, invMinDim);
+	// ===== starburst + anamorphic streak + source glow =====
+	float star = apertureStar(delta, radius, blades, starAngle, invMinDim, discRadius);
 
 	float streak = anamorphicStreak(
-		delta, vec2(1.0, 0.0), pc.streakWidth * 0.22, pc.streakLength * 3.25, invMinDim);
+		delta,
+		vec2(1.0, 0.0),
+		pc.streakWidth * kStreakWidthScale,
+		pc.streakLength * kStreakLengthScale,
+		invMinDim,
+		discRadius);
 
-	float rayT = saturate(radius / max(pc.streakLength, 1e-6));
-	vec3 rayChroma = enrichChroma(SampleTexture(pc.rainbowLUTIndex, vec2(rayT, 0.5)).rgb);
-	vec3 rayColor = mix(tint, rayChroma * mix(vec3(1.0), tint, 0.5), saturate(pc.chromaStrength * 0.35));
+	float glow = sunGlow(radius, discRadius);
 
-	vec3 rayContribution = rayColor * (star * pc.starburstIntensity + streak * pc.streakStrength);
+	vec3 rayContribution = tint * (
+		star * pc.starburstIntensity +
+		streak * pc.streakStrength +
+		glow * pc.glowStrength);
 
 	vec3 flareColor = (haloContribution + ghostContribution + rayContribution) * gate;
 
@@ -268,61 +296,88 @@ vec3 enrichChroma(vec3 c)
 	return max(mix(vec3(l), c, kChromaSaturation) * kChromaGain, vec3(0.0));
 }
 
-float apertureStar(vec2 delta, float radius, float angle, float pixelSize)
+vec3 lightTintedChroma(vec3 chroma, vec3 tint, float strength)
+{
+	vec3 chromaHue = chroma / max(luminance(chroma), 1e-6);
+	vec3 tinted = tint * mix(vec3(1.0), chromaHue, saturate(strength));
+
+	float renormalize = min(
+		luminance(tint) / max(luminance(tinted), 1e-6),
+		kChromaMaxRenorm);
+
+	return max(tinted * renormalize, vec3(0.0));
+}
+
+float estimateDiscRadius(float coverage, vec2 brightDim, vec2 outputDim)
+{
+	const float windowTexels = float((kSunSampleRadius * 2 + 1) * (kSunSampleRadius * 2 + 1));
+
+	float coverageMax = max(pc.discCoverageMax, kCoverageMin);
+	float clampedCoverage = clamp(coverage, kCoverageMin, coverageMax);
+	float discRadiusTexels = sqrt(clampedCoverage * windowTexels / PI);
+
+	float texelToNormalized = (outputDim.x / max(brightDim.x, 1.0)) / min(outputDim.x, outputDim.y);
+
+	return max(discRadiusTexels * texelToNormalized, kSunDiscMinRadius);
+}
+
+float sunGlow(float radius, float discRadius)
+{
+	float distFromRim = max(radius - discRadius, 0.0);
+
+	float inner = exp(-distFromRim / max(pc.glowInnerRadius, 1e-5));
+
+	float outerT = distFromRim / max(pc.glowOuterRadius, 1e-5);
+	float outer = 1.0 / (1.0 + outerT * outerT);
+
+	return inner * pc.glowInnerWeight + outer * pc.glowOuterWeight;
+}
+
+float apertureStar(vec2 delta, float radius, float blades, float angle, float pixelSize, float discRadius)
 {
 	if (radius < 1e-6) return 0.0;
 
 	float theta = atan(delta.y, delta.x) + angle;
-	float k = max(floor(pc.starburstBlades + 0.5), 2.0);
+	float halfWedge = PI / blades;
+	float angularDist = abs(mod(theta + halfWedge, 2.0 * halfWedge) - halfWedge);
 
 	float pixelAngle = pixelSize / max(radius, pixelSize);
+	float rayWidth = max(pc.starburstWidth, pixelAngle);
 
-	float distPrimary   = acos(clamp( cos(theta * k), -1.0, 1.0)) / k;
-	float distSecondary = acos(clamp(-cos(theta * k), -1.0, 1.0)) / k;
+	float ray = exp(-(angularDist * angularDist) / (2.0 * rayWidth * rayWidth));
 
-	float wPrimary   = max(pc.starburstWidth, pixelAngle);
-	float wSecondary = max(pc.starburstWidth * kStarSecondaryWidth, pixelAngle);
+	float rimStart = discRadius * pc.starRimStart;
+	float rimEnd = discRadius * max(pc.starRimEnd, pc.starRimStart + 1e-3);
+	float distFromRim = max(radius - rimStart, 0.0);
 
-	float primary   = exp(-(distPrimary * distPrimary) / (2.0 * wPrimary * wPrimary));
-	float secondary = exp(-(distSecondary * distSecondary) / (2.0 * wSecondary * wSecondary));
+	float radial = exp(-distFromRim / max(pc.starburstLength, 1e-5));
+	float emerge = smoothstep(rimStart, rimEnd, radius);
 
-	float radial = exp(-radius / max(pc.starburstLength, 1e-5));
-	float core = smoothstep(0.0, kStarCoreRadius, radius);
-
-	return (primary + secondary * kStarSecondaryWeight) * radial * core;
+	return ray * radial * emerge;
 }
 
-float anamorphicStreak(vec2 delta, vec2 axis, float widthNorm, float lengthNorm, float pixelSize)
+float anamorphicStreak(vec2 delta, vec2 axis, float widthNorm, float lengthNorm, float pixelSize, float discRadius)
 {
-	vec2 a = normalize(axis);
-	vec2 p = vec2(-a.y, a.x);
+	vec2 axisDir = normalize(axis);
+	vec2 perpDir = vec2(-axisDir.y, axisDir.x);
 
-	float along = abs(dot(delta, a));
-	float across = abs(dot(delta, p));
+	float along = abs(dot(delta, axisDir));
+	float across = abs(dot(delta, perpDir));
 
-	float w = max(widthNorm, pixelSize * 0.85);
-	float len = max(lengthNorm, pixelSize * 2.0);
+	float streakLen = max(lengthNorm, pixelSize * 2.0);
+	float alongT = max(along - discRadius, 0.0) / streakLen;
 
-	return exp(-(across * across) / (2.0 * w * w)) * exp(-along / len);
-}
+	float lineWidth = max(widthNorm * (1.0 + alongT * kStreakWidthGrowth), pixelSize * 0.85);
 
-float haloRadius(vec2 delta, vec2 sunUv, vec2 res, float minDim, float anisotropy, vec2 tanHalfFov)
-{
-	vec2 ndc = vec2(sunUv.x * 2.0 - 1.0, 1.0 - sunUv.y * 2.0);
-	vec2 viewXY = ndc * tanHalfFov;
+	float discBlend = exp(-along / max(discRadius * pc.streakDiscTaper, 1e-5));
+	lineWidth = mix(lineWidth, max(lineWidth, discRadius * pc.streakDiscWidth), discBlend);
 
-	float cosAxis = inversesqrt(dot(viewXY, viewXY) + 1.0);
-	float ecc = clamp(mix(1.0, 1.0 / max(cosAxis, 1e-3), saturate(anisotropy)), 1.0, kHaloEccentricityMax);
+	float profile = exp(-(across * across) / (2.0 * lineWidth * lineWidth));
 
-	vec2 radial = (sunUv - vec2(0.5)) * res / minDim;
-	float radialLen = length(radial);
+	float core = exp(-alongT);
+	float tail = exp(-alongT * max(pc.streakTailDecay, 1e-3)) * pc.streakTailWeight;
 
-	vec2 major = (radialLen > 1e-4) ? (radial / radialLen) : vec2(1.0, 0.0);
-	vec2 minorAxis = vec2(-major.y, major.x);
-
-	vec2 local = vec2(dot(delta, major) / ecc, dot(delta, minorAxis));
-
-	return length(local);
+	return profile * (core + tail);
 }
 
 SunSample sampleSunBright(sampler2D brightTex, vec2 sunUv)
@@ -330,7 +385,7 @@ SunSample sampleSunBright(sampler2D brightTex, vec2 sunUv)
 	vec2 brightDim = vec2(textureSize(brightTex, 0));
 	vec2 invBright = 1.0 / max(brightDim, vec2(1.0));
 
-	const int R = 6;
+	const int R = kSunSampleRadius;
 
 	float weightSum = 0.0;
 	vec2 weightedUv = vec2(0.0);
@@ -504,7 +559,7 @@ vec3 ghostRings(
 
 		float chromaT = fract(float(i) * kGhostChromaStep + 0.15);
 		vec3 chroma = enrichChroma(SampleTexture(pc.rainbowLUTIndex, vec2(chromaT, 0.5)).rgb);
-		vec3 color = mix(tint, chroma * mix(vec3(1.0), tint, 0.4), saturate(pc.chromaStrength * 0.8));
+		vec3 color = lightTintedChroma(chroma, tint, pc.chromaStrength * 0.8);
 
 		sum += color * ((rim + fill) * kGhostWeights[i]);
 	}

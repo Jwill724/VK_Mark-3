@@ -91,7 +91,17 @@ struct PassTimingStats
 
 	TimerAverager cpuMsAverage;
 	TimerAverager gpuMsAverage;
+
+	uint32_t framesSinceActive = UINT32_MAX;
+	TimerAverager activeRatio;
 };
+
+inline constexpr uint32_t PASS_DISPLAY_HOLD_FRAMES = 60u;
+
+inline bool PassRecentlyActive(const PassTimingStats& stats)
+{
+	return stats.framesSinceActive <= PASS_DISPLAY_HOLD_FRAMES;
+}
 
 struct AsyncComputeStats
 {

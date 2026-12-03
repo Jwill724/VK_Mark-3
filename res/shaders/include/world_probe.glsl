@@ -244,12 +244,69 @@ float wpCascadeEdgeFade(WPCascadeDesc c, vec3 position)
 // Maximum number of resident cascades whose probe data is gathered.
 const uint WP_MAX_SAMPLE_GATHERS = 2u;
 
+struct WPSampleParams
+{
+	float normalBiasScale;
+	float viewBiasScale;
+	vec3  viewPoint;
+	vec3  skyVisibilityDirection;
+	float minWeightSum;
+	float cascadeRandom;
+	bool  ditherCascades;
+};
+
+WPSampleParams wpDefaultSampleParams()
+{
+	WPSampleParams params;
+	params.normalBiasScale        = 0.0;
+	params.viewBiasScale          = 0.0;
+	params.viewPoint              = vec3(0.0);
+	params.skyVisibilityDirection = vec3(0.0);
+	params.minWeightSum           = 0.05;
+	params.cascadeRandom          = 0.0;
+	params.ditherCascades         = false;
+	return params;
+}
+
+vec3 wpBiasedSamplePosition(vec3 position, vec3 geometricNormal, WPCascadeDesc c, WPSampleParams params)
+{
+	float spacing = c.originSpacing.w;
+
+	vec3 biased = position + geometricNormal * (c.trace.w + params.normalBiasScale * spacing);
+
+	vec3  toView       = params.viewPoint - position;
+	float viewDistance = length(toView);
+
+	if (params.viewBiasScale > 0.0 && viewDistance > 1e-5)
+	{
+		float viewOffset = min(params.viewBiasScale * spacing, 0.5 * viewDistance);
+		biased += toView * (viewOffset / viewDistance);
+	}
+
+	return biased;
+}
+
+float wpFinestCoveringSpacing(vec3 position)
+{
+	WPHeader h = getWorldProbeBuffer().header;
+	uint cascadeCount = min(h.layoutInfo.x, 5u);
+
+	for (uint cascade = 0u; cascade < cascadeCount; ++cascade)
+	{
+		if (wpCascadeEdgeFade(h.cascades[cascade], position) > 0.0)
+			return h.cascades[cascade].originSpacing.w;
+	}
+
+	return h.cascades[max(cascadeCount, 1u) - 1u].originSpacing.w;
+}
+
 WPLighting wpSampleCascade(
 	uint cascade,
 	vec3 position,
 	vec3 normal,
 	vec3 geometricNormal,
-	bool volume)
+	bool volume,
+	WPSampleParams params)
 {
 	WPLighting r = wpEmptyLighting();
 
@@ -257,47 +314,43 @@ WPLighting wpSampleCascade(
 	WPHeader h = b.header;
 	WPCascadeDesc c = h.cascades[cascade];
 
+	vec3 biased = volume
+		? position
+		: wpBiasedSamplePosition(position, geometricNormal, c, params);
+
 	ivec3 base;
 	vec3 f;
 
-	if (!wpGridCell(c, position, base, f))
+	if (!wpGridCell(c, biased, base, f))
 		return r;
 
-	vec3 biased = volume
-		? position
-		: position + geometricNormal * c.trace.w;
-
-	// Wrap the base corner once. Other corners need only a conditional
-	// subtraction, since each coordinate increases by at most one.
 	uvec3 dims = c.dimsCount.xyz;
 	ivec3 worldBase = c.baseCell.xyz + base;
-	uvec3 physicalBase = uvec3(
-		wpFloorMod(worldBase, ivec3(dims)));
+	uvec3 physicalBase = uvec3(wpFloorMod(worldBase, ivec3(dims)));
 
-	// Exactly one signed lobe per component can contribute.
 	uvec3 axes = uvec3(
 		normal.x < 0.0 ? 1u : 0u,
 		normal.y < 0.0 ? 3u : 2u,
 		normal.z < 0.0 ? 5u : 4u);
 
-	vec3 skyWeights = normal * normal;
+	// Ambient cube weights. The trace integrates sky and bounce lobes identically, so both resolve the same way.
+	vec3 lobeWeights = normal * normal;
 
-	// Same abs(normal)^8 weighting as wpNormalWeight(),
-	// calculated once per gather instead of once per lobe per corner.
-	vec3 bounceWeights = skyWeights * skyWeights;
-	bounceWeights *= bounceWeights;
+	bool separateVisibility =
+		dot(params.skyVisibilityDirection, params.skyVisibilityDirection) > 1e-12;
 
-	float normalWeightSum =
-		bounceWeights.x +
-		bounceWeights.y +
-		bounceWeights.z;
+	vec3 visibilityDirection = separateVisibility
+		? normalize(params.skyVisibilityDirection)
+		: normal;
 
-	bounceWeights = normalWeightSum > 1e-12
-		? bounceWeights / normalWeightSum
-		: vec3(0.0);
+	uvec3 visibilityAxes = uvec3(
+		visibilityDirection.x < 0.0 ? 1u : 0u,
+		visibilityDirection.y < 0.0 ? 3u : 2u,
+		visibilityDirection.z < 0.0 ? 5u : 4u);
+
+	vec3 visibilityWeights = visibilityDirection * visibilityDirection;
 
 	float sum = 0.0;
-	float bounceSupport = 0.0;
 
 	for (uint k = 0u; k < 8u; ++k)
 	{
@@ -341,16 +394,13 @@ WPLighting wpSampleCascade(
 			if (distanceSquared >= 1e-10)
 			{
 				front = max(
-					dot(
-						toProbe * inversesqrt(distanceSquared),
-						geometricNormal),
+					dot(toProbe * inversesqrt(distanceSquared), geometricNormal),
 					0.0);
 			}
 		}
 
 		float w = spatialWeight * front;
 
-		// Reject back-facing corners before the visibility texture lookup.
 		if (w <= 0.0)
 			continue;
 
@@ -361,8 +411,6 @@ WPLighting wpSampleCascade(
 
 		if (volume)
 		{
-			// wp_sky_mean.comp refreshes this after the last probe mutation.
-			// Match its fixed 128 x 80 layout; alpha is mean sky visibility.
 			vec4 skyMean = SampleTextureFetch(
 				getSceneData().renderTargetIDs.worldProbeSkyMeanID,
 				ivec2(id % 128u, id / 128u), 0);
@@ -372,33 +420,28 @@ WPLighting wpSampleCascade(
 		}
 		else
 		{
-			// Three sky + three bounce lobes instead of six + six.
 			for (uint component = 0u; component < 3u; ++component)
 			{
-				float sw = skyWeights[component];
-				float nw = bounceWeights[component];
+				float lobeWeight = lobeWeights[component] * w;
+				uint  axis       = axes[component];
 
-				if (sw <= 0.0 && nw <= 0.0)
-					continue;
-
-				uint axis = axes[component];
-
-				vec4 sky = b.probes[id].sky[axis];
-				r.sky += sky.rgb * (sw * w);
-				r.skyVisibility += sky.a * (sw * w);
-
-				if (nw > 0.0)
+				if (lobeWeight > 0.0)
 				{
-					vec4 cachedBounce = b.probes[id].bounce[axis];
+					vec4 sky = b.probes[id].sky[axis];
 
-					float support = w * nw;
-					float confidence = clamp(
-						cachedBounce.a, 0.0, 1.0);
+					r.sky    += sky.rgb * lobeWeight;
+					r.bounce += b.probes[id].bounce[axis].rgb * lobeWeight;
 
-					r.bounce +=
-						cachedBounce.rgb * (support * confidence);
+					if (!separateVisibility)
+						r.skyVisibility += sky.a * lobeWeight;
+				}
 
-					bounceSupport += support;
+				if (separateVisibility)
+				{
+					float vw = visibilityWeights[component];
+
+					if (vw > 0.0)
+						r.skyVisibility += b.probes[id].sky[visibilityAxes[component]].a * (vw * w);
 				}
 			}
 		}
@@ -412,24 +455,20 @@ WPLighting wpSampleCascade(
 	float inverseSum = 1.0 / sum;
 
 	r.sky *= inverseSum;
+	r.bounce *= inverseSum;
 	r.skyVisibility *= inverseSum;
-	r.coverage = min(sum / 0.05, 1.0);
+	r.coverage = min(sum / max(params.minWeightSum, 1e-4), 1.0);
 	r.valid = true;
-
-	// Keep confidence in the resulting signal.
-	// The caller applies spatial coverage.
-	r.bounce = bounceSupport > 1e-8
-		? r.bounce / bounceSupport
-		: vec3(0.0);
 
 	return r;
 }
 
-WPLighting wpSampleCascades(
+WPLighting wpSampleCascadesWith(
 	vec3 position,
 	vec3 normal,
 	vec3 geometricNormal,
-	bool volume)
+	bool volume,
+	WPSampleParams params)
 {
 	WPLighting r = wpEmptyLighting();
 
@@ -441,29 +480,62 @@ WPLighting wpSampleCascades(
 	uint cascadeCount = min(h.layoutInfo.x, 5u);
 	uint gathers = 0u;
 
+	if (params.ditherCascades)
+	{
+		float random = params.cascadeRandom;
+
+		for (uint c = 0u; c < cascadeCount; ++c)
+		{
+			if (gathers >= WP_MAX_SAMPLE_GATHERS)
+				break;
+
+			float edge = wpCascadeEdgeFade(h.cascades[c], position);
+
+			if (edge <= 0.0)
+				continue;
+
+			bool finalCascade = c + 1u == cascadeCount;
+
+			if (!finalCascade && random >= edge)
+			{
+				random = (random - edge) / max(1.0 - edge, 1e-5);
+				continue;
+			}
+
+			++gathers;
+
+			WPLighting s = wpSampleCascade(c, position, normal, geometricNormal, volume, params);
+
+			if (s.valid)
+			{
+				if (finalCascade)
+					s.coverage *= edge;
+
+				return s;
+			}
+
+			random = 0.0;
+		}
+
+		return r;
+	}
+
 	float remaining = 1.0;
 	float used = 0.0;
 
 	for (uint c = 0u; c < cascadeCount; ++c)
 	{
-		if (remaining <= 1e-5 ||
-			gathers >= WP_MAX_SAMPLE_GATHERS)
-		{
+		if (remaining <= 1e-5 || gathers >= WP_MAX_SAMPLE_GATHERS)
 			break;
-		}
 
-		float edge = wpCascadeEdgeFade(
-			h.cascades[c], position);
+		float edge = wpCascadeEdgeFade(h.cascades[c], position);
 
 		if (edge <= 0.0)
 			continue;
 
-		// Count attempted gathers, including unsupported neighborhoods.
-		// Otherwise invalid probes could still trigger all five gathers.
 		++gathers;
 
-		WPLighting s = wpSampleCascade(
-			c, position, normal, geometricNormal, volume);
+		WPLighting s = wpSampleCascade(c, position, normal, geometricNormal, volume, params);
 
 		if (!s.valid)
 			continue;
@@ -493,28 +565,291 @@ WPLighting wpSampleCascades(
 	return r;
 }
 
-WPLighting sampleWorldProbes(vec3 position, vec3 normal, vec3 geometricNormal)
-{
-	return wpSampleCascades(position, normal, geometricNormal, false);
-}
-
-
 WPVolume sampleWorldProbesVolume(vec3 position)
 {
-	WPLighting r = wpSampleCascades(position, vec3(0), vec3(0), true);
+	WPLighting r = wpSampleCascadesWith(position, vec3(0), vec3(0), true, wpDefaultSampleParams());
 	return WPVolume(r.sky, r.skyVisibility, r.valid, r.coverage);
+}
+
+// ==============================
+// === World radiance cache ===
+// ==============================
+// WorldProbeRadiance shares the visibility atlas layout: 128 x 80 tiles of 10 x 10,
+// 8 x 8 octahedral interior plus a folded one-texel border for bilinear filtering.
+// Texels hold unexposed radiance arriving at the probe from each direction:
+// sky for misses, shaded hit radiance for front faces, zero for back faces.
+
+const vec2 WP_ATLAS_EXTENT = vec2(1280.0, 800.0);
+
+const float RT_GI_CACHE_MIN_VISIBLE = 0.5;
+
+vec3 wpSanitizeRadiance(vec3 value)
+{
+	bool invalid = any(isnan(value)) || any(isinf(value));
+
+	return invalid
+		? vec3(0.0)
+		: clamp(value, vec3(0.0), vec3(65504.0));
+}
+
+vec3 wpRadianceAt(uint id, vec3 direction)
+{
+	vec2 pixel = vec2(wpInteriorBase(id)) + wpOctUV(direction) * 8.0;
+	SceneData scene = getSceneData();
+
+	return SampleTextureLod(
+		scene.renderTargetIDs.worldProbeRadianceID,
+		pixel / WP_ATLAS_EXTENT, 0.0).rgb;
+}
+
+vec3 wpSampleRadianceCascade(
+	uint cascade,
+	vec3 position,
+	vec3 direction,
+	out float coverage)
+{
+	coverage = 0.0;
+
+	WorldProbeBuffer b = getWorldProbeBuffer();
+	WPHeader h = b.header;
+	WPCascadeDesc c = h.cascades[cascade];
+
+	ivec3 base;
+	vec3 f;
+
+	if (!wpGridCell(c, position, base, f))
+		return vec3(0.0);
+
+	uvec3 dims = c.dimsCount.xyz;
+	ivec3 worldBase = c.baseCell.xyz + base;
+	uvec3 physicalBase = uvec3(
+		wpFloorMod(worldBase, ivec3(dims)));
+
+	vec3 radianceSum = vec3(0.0);
+	float weightSum = 0.0;
+
+	for (uint k = 0u; k < 8u; ++k)
+	{
+		uvec3 o = uvec3(
+			k & 1u,
+			(k >> 1u) & 1u,
+			(k >> 2u) & 1u);
+
+		vec3 bw = mix(1.0 - f, f, vec3(o));
+		float spatialWeight = bw.x * bw.y * bw.z;
+
+		if (spatialWeight <= 0.0)
+			continue;
+
+		ivec3 cell = worldBase + ivec3(o);
+
+		uvec3 physical = physicalBase + o;
+		if (physical.x >= dims.x) physical.x -= dims.x;
+		if (physical.y >= dims.y) physical.y -= dims.y;
+		if (physical.z >= dims.z) physical.z -= dims.z;
+
+		uint id = c.dimsCount.w + wpIndex(physical, dims);
+
+		uvec4 state = b.probes[id].state;
+
+		if (state.x == 0u || state.y != h.revisions.y)
+			continue;
+
+		if (any(notEqual(b.probes[id].cell.xyz, cell)))
+			continue;
+
+		vec3 probePosition = b.probes[id].position.xyz;
+
+		float weight =
+			spatialWeight *
+			wpVisibility(id, position - probePosition, c, h);
+
+		if (weight < 1e-8)
+			continue;
+
+		radianceSum += wpRadianceAt(id, direction) * weight;
+		weightSum += weight;
+	}
+
+	if (weightSum <= 1e-8)
+		return vec3(0.0);
+
+	// Trilinear weights sum to 1, so weightSum is the visible fraction of the cell.
+	// Trust the cache only when most of it survives visibility; otherwise the caller
+	// continues the ray instead of renormalizing a few leaky probes up to full weight.
+	coverage = clamp(weightSum / RT_GI_CACHE_MIN_VISIBLE, 0.0, 1.0);
+
+	return radianceSum / weightSum;
+}
+
+// Radiance arriving at a free-space point from `direction`.
+// Used to terminate near-field rays; coverage < 1 must be completed by the caller.
+vec3 sampleWorldProbeRadiance(
+	vec3 position,
+	vec3 direction,
+	out float coverage)
+{
+	coverage = 0.0;
+
+	WPHeader h = getWorldProbeBuffer().header;
+
+	if (h.layoutInfo.y == 0u)
+		return vec3(0.0);
+
+	uint cascadeCount = min(h.layoutInfo.x, 5u);
+	uint gathers = 0u;
+
+	float remaining = 1.0;
+	float used = 0.0;
+	vec3 result = vec3(0.0);
+
+	for (uint c = 0u; c < cascadeCount; ++c)
+	{
+		if (remaining <= 1e-5 ||
+			gathers >= WP_MAX_SAMPLE_GATHERS)
+		{
+			break;
+		}
+
+		float edge = wpCascadeEdgeFade(
+			h.cascades[c], position);
+
+		if (edge <= 0.0)
+			continue;
+
+		++gathers;
+
+		float cascadeCoverage;
+		vec3 cascadeRadiance = wpSampleRadianceCascade(
+			c, position, direction, cascadeCoverage);
+
+		if (cascadeCoverage <= 0.0)
+			continue;
+
+		float support = clamp(cascadeCoverage * edge, 0.0, 1.0);
+		float weight = remaining * support;
+
+		result += cascadeRadiance * weight;
+		used += weight;
+		remaining *= 1.0 - support;
+	}
+
+	if (used <= 1e-8)
+		return vec3(0.0);
+
+	coverage = used;
+
+	return result / used;
+}
+
+const float RT_GI_CACHE_NEAREST_MIN_VISIBILITY = 0.5;
+
+bool wpSampleRadianceNearest(vec3 position, vec3 direction, vec3 rayOrigin, out vec3 radiance)
+{
+	radiance = vec3(0.0);
+
+	WorldProbeBuffer b = getWorldProbeBuffer();
+	WPHeader h = b.header;
+
+	if (h.layoutInfo.y == 0u)
+		return false;
+
+	uint cascadeCount = min(h.layoutInfo.x, 5u);
+
+	for (uint cascade = 0u; cascade < cascadeCount; ++cascade)
+	{
+		WPCascadeDesc c = h.cascades[cascade];
+
+		float edge = wpCascadeEdgeFade(c, position);
+
+		if (edge <= 0.0)
+			continue;
+
+		if (edge < 1.0)
+			return false;
+
+		vec3  toOrigin       = rayOrigin - position;
+		float originDistance = length(toOrigin);
+
+		vec3 query = originDistance > 1e-5
+			? position + toOrigin * (min(0.5 * c.originSpacing.w, 0.5 * originDistance) / originDistance)
+			: position;
+
+		ivec3 base;
+		vec3 f;
+
+		if (!wpGridCell(c, query, base, f))
+			return false;
+
+		ivec3 cell = c.baseCell.xyz + base + ivec3(greaterThanEqual(f, vec3(0.5)));
+		uint  id   = wpPhysicalIndex(cell, c);
+
+		uvec4 state = b.probes[id].state;
+
+		if (state.x == 0u || state.y != h.revisions.y)
+			return false;
+
+		if (any(notEqual(b.probes[id].cell.xyz, cell)))
+			return false;
+
+		float visibility = wpVisibility(id, query - b.probes[id].position.xyz, c, h);
+
+		if (visibility < RT_GI_CACHE_NEAREST_MIN_VISIBILITY)
+			return false;
+
+		radiance = wpRadianceAt(id, direction);
+		return true;
+	}
+
+	return false;
+}
+
+vec3 sampleWorldProbeRadianceFast(vec3 position, vec3 direction, vec3 rayOrigin, out float coverage)
+{
+	vec3 radiance;
+
+	if (wpSampleRadianceNearest(position, direction, rayOrigin, radiance))
+	{
+		coverage = 1.0;
+		return radiance;
+	}
+
+	return sampleWorldProbeRadiance(position, direction, coverage);
 }
 
 vec3 wpSkyAt(vec3 pWS, vec3 dir, WPHeader header)
 {
 	SceneData s = getSceneData();
 	AtmosphereParameters p = getSceneAtmosphereParameters();
-	float h; vec3 up;
-	atmosphereCamera(p, pWS, s.atmospherePlacement, h,up);
-	bool ground = dot(up,dir) < atmosphereHorizonCosine(p,h);
-	return max(integrateAtmosphereSky(p, h, up, dir, normalize(s.sunlightDirection.xyz),
-		atmosphereSolarIlluminance(), header.gather.z, header.gather.w,
-		atmosphereGroundAlbedo(), atmosphereGroundSkylight(up), 16u, ground), vec3(0));
+
+	float h;
+	vec3 up;
+	atmosphereCamera(p, pWS, s.atmospherePlacement, h, up);
+
+	bool ground = dot(up, dir) < atmosphereHorizonCosine(p, h);
+	vec3 sky = vec3(0.0);
+
+	for (int slice = 0; slice < ATM_SKY_VIEW_SLICES; ++slice)
+	{
+		vec3 lightDir;
+		vec3 lightIlluminance;
+		atmosphereCelestialLight(s, slice, s.atmosphereSun.y, lightDir, lightIlluminance);
+
+		if (max(lightIlluminance.r, max(lightIlluminance.g, lightIlluminance.b)) <= 0.0)
+			continue;
+
+		vec3 groundSkylight = slice == ATM_SKY_SLICE_SUN
+			? atmosphereGroundSkylight(up)
+			: vec3(0.0);
+
+		sky += integrateAtmosphereSky(p, h, up, dir, lightDir, lightIlluminance,
+			header.gather.z, header.gather.w, atmosphereGroundAlbedo(),
+			groundSkylight, 16u, ground);
+	}
+
+	sky += atmosphereAirglow(s, p, h, dir, up);
+
+	return max(sky, vec3(0.0));
 }
 
 #endif

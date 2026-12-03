@@ -79,8 +79,9 @@ const uint ABT_VolClusterCursors          = 53u;
 const uint ABT_VolClusterLightIDs         = 54u;
 
 const uint ABT_ShadowInvalidVolumes       = 55u;
+const uint ABT_ShadowReceiverMask         = 56u;
 
-const uint ABT_Count                      = 56u;
+const uint ABT_Count                      = 57u;
 
 const uint MAX_SHADOW_INVALID_VOLUMES = 64u;
 
@@ -94,7 +95,6 @@ struct RenderTargetIDs
 	uint worldProbeVisibilityID;
 	uint worldProbeLightingID;
 	uint worldProbeSkyMeanID;
-	uint worldProbeReconstructedID;
 
 	uint transparentAccumulationID;
 	uint transparentRevealageID;
@@ -106,21 +106,28 @@ struct RenderTargetIDs
 	uint depthResolvedID;
 	uint prevDepthResolvedID;
 	uint hiZID;
-	uint linearizedHiZID;
 	uint visibilityID;
 
-	uint aoRawID;
-	uint aoTempID;
-	uint aoHistoryAID;
-	uint aoHistoryBID;
-	uint aoReconstructionID;
-	uint aoEdgeInfoID;
-	uint bentAOUpsampledID;
-	uint bentNormalAOID;
-	uint bentNormalAOHalfID;
+//	uint linearizedHiZID;
+//	uint aoRawID;
+//	uint aoTempID;
+//	uint aoHistoryAID;
+//	uint aoHistoryBID;
+//	uint aoReconstructionID;
+//	uint aoEdgeInfoID;
+//	uint bentAOUpsampledID;
+//	uint bentNormalAOID;
+//	uint bentNormalAOHalfID;
+//	uint giHistoryAID;
+//	uint giHistoryBID;
+//	uint indirectSSGIID;
+//	uint giDenoisePingID;
 
 	uint colorHistoryAID;
 	uint colorHistoryBID;
+
+	uint taaFastHistoryAID;
+	uint taaFastHistoryBID;
 
 	uint flareBrightID;
 	uint lensFlareColorID;
@@ -136,15 +143,18 @@ struct RenderTargetIDs
 	uint nrdShadowNormalRoughnessID;
 	uint nrdShadowViewZID;
 
+	uint giShadowMapID;
+	uint rtgiRadianceID;
+	uint rtgiDenoisedID;
+	uint worldProbeRadianceID;
+	uint rtgiDenoisedSh1ID;
+
 	uint diffuseRadianceAID;
 	uint diffuseRadianceBID;
-	uint giHistoryAID;
-	uint giHistoryBID;
-	uint indirectSSGIID;
-	uint giDenoisePingID;
 
 	uint reflectRadianceID;
 	uint reflectRoughnessID;
+	uint reflectionMotionID;
 
 	uint atmosphereTransmittanceID;
 	uint atmosphereSkyViewID;
@@ -171,6 +181,24 @@ struct RenderTargetIDs
 	uint directionalCSMAtlasID;
 	uint flashlightShadowMapID;
 	uint volumetricShadowMapID;
+	uint volumetricShadowHZBID;
+
+	uint worldProbeSpatialCacheID;
+	uint rtgiRadianceSh1ID;
+
+	uint restirGISampleAID;
+	uint restirGISampleBID;
+	uint restirGIRadianceAID;
+	uint restirGIRadianceBID;
+	uint restirGIAuxAID;
+	uint restirGIAuxBID;
+
+	uint taaReconstructedPrevDepthID;
+
+	uint froxelScatterExtAID;
+	uint froxelScatterExtBID;
+	uint froxelIntegratedID;
+	uint froxelReactiveID;
 };
 
 // =============================
@@ -217,6 +245,7 @@ const uint PUSH_BINDING_WRITE_4  = 13u;
 const uint PUSH_BINDING_WRITE_5  = 14u;
 
 // Indirect dispatch args
+
 const uint INDIRECT_DISPATCH_SLOT_STREAM_OPAQUE        = 0u;
 const uint INDIRECT_DISPATCH_SLOT_STREAM_OPAQUE_MASKED = 1u;
 const uint INDIRECT_DISPATCH_SLOT_STREAM_TRANSPARENT   = 2u;
@@ -224,27 +253,39 @@ const uint INDIRECT_DISPATCH_SLOT_STREAM_FLASHLIGHT    = 3u;
 const uint INDIRECT_DISPATCH_SLOT_STREAM_CSM0          = 4u;
 const uint INDIRECT_DISPATCH_SLOT_STREAM_CSM1          = 5u;
 const uint INDIRECT_DISPATCH_SLOT_STREAM_CSM2          = 6u;
-const uint INDIRECT_DISPATCH_SLOT_STREAM_VOLUMETRIC    = 7u;
-const uint INDIRECT_DISPATCH_SLOT_SCATTER              = 8u;
-const uint INDIRECT_DISPATCH_SLOT_DEBUG_BUILD          = 9u;
-const uint INDIRECT_DISPATCH_SLOT_LIGHTS               = 10u;
-const uint INDIRECT_DISPATCH_SLOT_CLUSTERS             = 11u;
-const uint INDIRECT_DISPATCH_SLOT_REFLECT_RAYS         = 12u;
-const uint INDIRECT_DISPATCH_SLOT_SHADOW_RAYS          = 13u;
-const uint INDIRECT_DISPATCH_SLOT_TRANSPARENCY_RAYS    = 14u;
-const uint INDIRECT_DISPATCH_SLOT_COUNT                = 15u;
+const uint INDIRECT_DISPATCH_SLOT_STREAM_CSM3          = 7u;
+const uint INDIRECT_DISPATCH_SLOT_STREAM_VOLUMETRIC    = 8u;
+const uint INDIRECT_DISPATCH_SLOT_STREAM_VOL_MASKED    = 9u;
+const uint INDIRECT_DISPATCH_SLOT_STREAM_CSM0_MASKED   = 10u;
+const uint INDIRECT_DISPATCH_SLOT_STREAM_CSM1_MASKED   = 11u;
+const uint INDIRECT_DISPATCH_SLOT_SCATTER              = 12u;
+const uint INDIRECT_DISPATCH_SLOT_DEBUG_BUILD          = 13u;
+const uint INDIRECT_DISPATCH_SLOT_LIGHTS               = 14u;
+const uint INDIRECT_DISPATCH_SLOT_CLUSTERS             = 15u;
+const uint INDIRECT_DISPATCH_SLOT_REFLECT_RAYS         = 16u;
+const uint INDIRECT_DISPATCH_SLOT_SHADOW_RAYS          = 17u;
+const uint INDIRECT_DISPATCH_SLOT_TRANSPARENCY_RAYS    = 18u;
+const uint INDIRECT_DISPATCH_SLOT_COUNT                = 19u;
 
 // Visibility/Draw slots
-const uint VIS_SLOT_OPAQUE        = 0u;
-const uint VIS_SLOT_OPAQUE_MASKED = 1u;
-const uint VIS_SLOT_TRANSPARENT   = 2u;
-const uint VIS_SLOT_FLASHLIGHT    = 3u;
-const uint VIS_SLOT_CSM0          = 4u;
-const uint VIS_SLOT_CSM1          = 5u;
-const uint VIS_SLOT_CSM2          = 6u;
-const uint VIS_SLOT_VOLUMETRIC    = 7u;
 
-const uint VIS_SLOT_COUNT         = 8u;
+const uint VIS_SLOT_OPAQUE            = 0u;
+const uint VIS_SLOT_OPAQUE_MASKED     = 1u;
+const uint VIS_SLOT_TRANSPARENT       = 2u;
+const uint VIS_SLOT_FLASHLIGHT        = 3u;
+const uint VIS_SLOT_CSM0              = 4u;
+const uint VIS_SLOT_CSM1              = 5u;
+const uint VIS_SLOT_CSM2              = 6u;
+const uint VIS_SLOT_CSM3              = 7u;
+const uint VIS_SLOT_VOLUMETRIC        = 8u;
+const uint VIS_SLOT_VOLUMETRIC_MASKED = 9u;
+const uint VIS_SLOT_CSM0_MASKED       = 10u;
+const uint VIS_SLOT_CSM1_MASKED       = 11u;
+
+const uint VIS_SLOT_COUNT             = 12u;
+
+// alpha-tested casters get their own stream in the first cascades only
+const uint MASKED_CSM_CASCADE_COUNT   = 2u;
 
 // Ray tracing ray slots
 const uint RT_RAY_SLOT_REFLECT      = 0u;

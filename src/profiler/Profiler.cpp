@@ -231,7 +231,7 @@ Profiler::ScopedPass::ScopedPass(
 
 	vkCmdWriteTimestamp2(
 		m_cmd,
-		VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
+		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
 		m_timestampPool,
 		range.beginQuery);
 
@@ -257,7 +257,7 @@ Profiler::ScopedPass::~ScopedPass()
 
 		vkCmdWriteTimestamp2(
 			m_cmd,
-			VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
+			VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
 			m_timestampPool,
 			range.endQuery);
 	}
@@ -543,11 +543,25 @@ void Profiler::ResetPassStats()
 {
 	for (auto& stats : m_passStats)
 	{
-		stats.activeLastFrame     = stats.activeThisFrame;
-		stats.activeThisFrame     = false;
-		stats.cpuMsRaw            = 0.0f;
-		stats.gpuMsRaw            = 0.0f;
-		stats.asyncQueueLastFrame = stats.asyncQueueThisFrame;
+		if (stats.activeThisFrame)
+		{
+			stats.framesSinceActive = 0u;
+			stats.asyncQueueLastFrame = stats.asyncQueueThisFrame;
+		}
+		else if (stats.framesSinceActive != UINT32_MAX)
+		{
+			++stats.framesSinceActive;
+		}
+
+		if (stats.framesSinceActive != UINT32_MAX)
+		{
+			stats.activeRatio.Add(stats.activeThisFrame ? 1.0f : 0.0f, 0.05f);
+		}
+
+		stats.activeLastFrame = stats.activeThisFrame;
+		stats.activeThisFrame = false;
+		stats.cpuMsRaw = 0.0f;
+		stats.gpuMsRaw = 0.0f;
 		stats.asyncQueueThisFrame = false;
 	}
 }

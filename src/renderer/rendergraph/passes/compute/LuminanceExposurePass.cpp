@@ -32,6 +32,10 @@ void RegisterLuminanceExposurePass(RenderGraph& graph)
 					RD::Renderer_RenderTarget::DepthResolved,
 					RD::ImageAccess::DepthRead)
 
+				.ReadResource(
+					RD::Renderer_RenderTarget::FroxelIntegrated,
+					RD::ImageAccess::Read)
+
 				.HistoryResource(COLOR_RESOLVED_A, COLOR_RESOLVED_B,
 					RD::ImageAccess::Read, RD::ImageAccess::Read, true, true)
 
@@ -53,8 +57,6 @@ void RegisterLuminanceExposurePass(RenderGraph& graph)
 							? ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::HDRScene)
 							: ctx.imageTable->GetRenderTarget(resolvedTaa);
 
-						const auto linearSampler = ctx.imageTable->GetSampler(RD::Renderer_Sampler::Linear);
-
 						const auto& luminanceBuf = ctx.bufferTable->GetGPUBuffer(RD::Renderer_Buffer::Luminance);
 
 						pass.scope = ComputeScope{ { graph.GetRenderExtent() } };
@@ -64,11 +66,13 @@ void RegisterLuminanceExposurePass(RenderGraph& graph)
 						// Luminance Exposure Reduce
 						// ==========================
 
+						pso.SetPush(ctx.profiler->compositePush);
+
 						pso.BindReadImage(
 							pass.pushWriter,
 							RD::PUSH_BINDING_READ_1,
 							hdrScene,
-							linearSampler);
+							ctx.imageTable->GetSampler(RD::Renderer_Sampler::Linear));
 
 						pso.BindReadImage(
 							pass.pushWriter,
@@ -77,6 +81,12 @@ void RegisterLuminanceExposurePass(RenderGraph& graph)
 							ctx.imageTable->GetSampler(RD::Renderer_Sampler::NearestClamp),
 							UINT32_MAX,
 							RD::ImageAccess::DepthRead);
+
+						pso.BindReadImage(
+							pass.pushWriter,
+							RD::PUSH_BINDING_READ_3,
+							ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::FroxelIntegrated),
+							ctx.imageTable->GetSampler(RD::Renderer_Sampler::LinearClamp));
 
 						pso.DispatchComputePass(
 							ctx.commandBuffer,

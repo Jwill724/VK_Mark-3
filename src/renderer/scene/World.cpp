@@ -121,6 +121,9 @@ void World::Init(
 		volShadow.Height(),
 		volShadow.m_bindlessID);
 
+	const auto& volShadowHZB = imgTable.GetRenderTarget(RD::Renderer_RenderTarget::VolumetricShadowHZB);
+	_scene.SetVolumetricShadowHZB(volShadowHZB.m_bindlessID, volShadowHZB.m_mipLevels);
+
 	_scene.GetSceneData().renderTargetIDs = imgTable.GetRenderTargetIDs();
 }
 
@@ -163,6 +166,10 @@ void World::OnSceneLoaded(std::shared_ptr<ModelAsset> asset)
 	}
 
 	_bAreAssetsLoaded = true;
+
+	_scene.InvalidateVolumetricShadow();
+
+	_scene.InvalidateGIShadow();
 
 	fmt::println("[World] Scene registered: '{}'", asset->sceneName);
 }
@@ -212,10 +219,11 @@ void World::UpdateWorldState(
 	bFlashlightChanged = LightingSystem::_mainFlashLight.UpdateFlashLight(
 		LightingSystem::_globalLightList,
 		camera.GetPosition(),
-		camera.GetView(),
+		_scene.GetSceneData().invView,
 		deltaTime,
-		UserInput::mouse.rightPressed ? camera.GetDelta() : glm::vec2(0.0f),
-		camera.GetView()
+		UserInput::mouse.rightPressed
+		? camera.GetDelta()
+		: glm::vec2(0.0f)
 	);
 
 	_scene.GetSceneData().flashlightVP = LightingSystem::_mainFlashLight.ViewProj;
@@ -295,8 +303,16 @@ void World::UpdateWorldState(
 	// Volumetric csm update
 	if (debug.enableVolumetrics)
 	{
-		_scene.UpdateVolumetricShadowInfo(profiler.froxelSettings.froxelClips.y);
+		_scene.UpdateVolumetricShadowInfo(
+			profiler.froxelSettings.froxelClips.y,
+			profiler.getStats().deltaSecondsRaw);
 	}
+
+	const bool bGIShadowActive =
+		debug.activeRTInstances > 0u &&
+		(debug.giMode == static_cast<uint32_t>(RD::GIMethod::RTGI) || profiler.worldProbeSettings.enabled);
+
+	_scene.UpdateGIShadowMap(bGIShadowActive);
 
 	// Now the temporal should be known if this frame is safe
 	_scene.SetTemporalValue(bIsTemporalInvalid);

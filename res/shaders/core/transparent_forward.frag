@@ -46,8 +46,7 @@ void main()
 {
 	Material mat = getMaterialBuffer().materials[inMaterialID];
 	SceneData scene = getSceneData();
-	float mipBias = scene.taaMipParams.x;
-	const vec4 base = SampleTextureBias(mat.albedoID, inUV, mipBias) * mat.colorFactor;
+	const vec4 base = SampleTextureBiasTAA(mat.albedoID, inUV) * mat.colorFactor;
 	float alpha = base.a;
 	vec3 albedo = inColor * base.rgb;
 
@@ -64,7 +63,7 @@ void main()
 
 	if (inBHasNormalMap == 1u)
 	{
-		vec2 nxy = SampleTextureBias(mat.normalID, inUV, mipBias).rg * 2.0 - 1.0;
+		vec2 nxy = SampleTextureBiasTAA(mat.normalID, inUV).rg * 2.0 - 1.0;
 		nxy *= mat.normalScale;
 		float nz = sqrt(max(1.0 - dot(nxy, nxy), 0.0));
 		vec3 normalTS = vec3(nxy, nz);
@@ -74,8 +73,8 @@ void main()
 		N = normalize(tbn * normalTS);
 	}
 
-	vec3 metalRough = SampleTextureBias(mat.metalRoughnessID, inUV, mipBias).rgb;
-	vec3 emissT = SampleTextureBias(mat.emissiveID, inUV, mipBias).rgb;
+	vec3 metalRough = SampleTextureBiasTAA(mat.metalRoughnessID, inUV).rgb;
+	vec3 emissT = SampleTextureBiasTAA(mat.emissiveID, inUV).rgb;
 	float rough = metalRough.g * mat.metalRoughFactors.y;
 	float metal = metalRough.b * mat.metalRoughFactors.x;
 	vec3 emissive = emissT * mat.emissiveColor * mat.emissiveStrength;
@@ -88,10 +87,6 @@ void main()
 	float probeCoverage = wp.valid ? saturate(wp.coverage) : 0.0;
 	vec3 irradiance = wp.sky * (PI * probeCoverage);
 
-	// Transparent geometry has no independent AO input here.
-	vec3 diffuseOcclusion = vec3(1.0);
-	float specOcclusion = 1.0;
-
 	vec3 R = reflect(-surf.V, N);
 
 	float horizon = saturate(
@@ -102,10 +97,8 @@ void main()
 		probeCoverage *
 		horizon * horizon;
 
-	// Cached indirect diffuse; no screen-space lookup on transparent surfaces.
-	vec3 cachedGI = (debug.giMode == VBGI)
-		? wp.bounce * (probeCoverage * pc.giIntensity)
-		: vec3(0.0);
+	// Cached RT probe bounce; no screen-space lookup on transparent surfaces.
+	vec3 cachedGI = wp.bounce * (probeCoverage * pc.giIntensity);
 
 	float sunShadow = 1.0;
 	if (DBG(enableShadows))
@@ -180,9 +173,7 @@ void main()
 
 	vec3 ambientDiffuse;
 	vec3 ambientSpecular;
-	evaluateAmbient(
-		ambientDiffuse, ambientSpecular, surf, irradiance, cachedGI,
-		diffuseOcclusion, specOcclusion, 0.0, skyVis, vec4(0.0));
+	evaluateAmbient(ambientDiffuse, ambientSpecular, surf, irradiance, cachedGI, skyVis, vec4(0.0));
 
 	vec3 color = direct + localLightColor + ambientDiffuse + ambientSpecular;
 	float preExposure = getPreExposure();

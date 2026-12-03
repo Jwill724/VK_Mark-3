@@ -46,7 +46,7 @@ struct ImportOptions
 	float importScale = 1.0f;
 	float lightIntensityScale = 1.0f;
 	bool  flipUVs = false;
-	bool useCache = true;
+	bool  useCache = true;
 };
 
 struct SourceScene

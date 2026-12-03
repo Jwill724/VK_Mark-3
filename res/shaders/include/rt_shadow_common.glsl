@@ -7,11 +7,11 @@
 #include "depth.glsl"
 
 // 8 = balanced; 4 = shorter cycle; 1 = static screen-space pattern.
-const uint RT_SHADOW_NOISE_FRAMES = 8u;
+const uint RT_SHADOW_NOISE_FRAMES = 4u;
 
 // 4 = refresh each eligible lit pixel once per four frames.
 // 2 = more responsive reuse; 1 = trace every front-facing surface pixel.
-const uint RT_SHADOW_LIT_REFRESH_FRAMES = 4u;
+const uint RT_SHADOW_LIT_REFRESH_FRAMES = 2u;
 
 // Conservative endpoint threshold in the stored SIGMA shadow encoding.
 // The CPU saturationEps can tighten this further, but cannot loosen it.

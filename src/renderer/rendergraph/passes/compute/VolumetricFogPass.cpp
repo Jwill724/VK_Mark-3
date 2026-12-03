@@ -45,12 +45,25 @@ void RegisterVolumetricFogPass(RenderGraph& graph)
 					RD::Renderer_RenderTarget::AtmosphereLighting,
 					RD::ImageAccess::Read)
 
+				.RequireResourceIf(
+					RD::Renderer_RenderTarget::FlashlightShadowMap,
+					RD::ImageAccess::DepthRead,
+					[](const RD::RenderStateInfo& state)
+					{
+						return state.IsFlashlightOn();
+					})
+
 				.RequireResource(
 					RD::Renderer_RenderTarget::VolumetricShadowMap,
 					RD::ImageAccess::DepthRead)
 
 				.InternalResource(
 					RD::Renderer_RenderTarget::FroxelIntegrated,
+					RD::ImageAccess::Write,
+					RD::ImageAccess::Read)
+
+				.InternalResource(
+					RD::Renderer_RenderTarget::FroxelReactive,
 					RD::ImageAccess::Write,
 					RD::ImageAccess::Read)
 
@@ -79,6 +92,8 @@ void RegisterVolumetricFogPass(RenderGraph& graph)
 						const auto& historyWrite = ctx.imageTable->GetRenderTarget(froxelSlots.write);
 						const auto& integrated = ctx.imageTable->GetRenderTarget(
 							RD::Renderer_RenderTarget::FroxelIntegrated);
+						const auto& froxelReactive = ctx.imageTable->GetRenderTarget(
+							RD::Renderer_RenderTarget::FroxelReactive);
 
 						const auto& probeCache = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::WorldProbeSpatialCache);
 
@@ -100,8 +115,14 @@ void RegisterVolumetricFogPass(RenderGraph& graph)
 							RD::PUSH_BINDING_WRITE_1,
 							integrated);
 
+						pso.BindWriteImage(
+							pass.pushWriter,
+							RD::PUSH_BINDING_WRITE_2,
+							froxelReactive);
+
 						pso.DispatchComputePass(cmd, ctx.Pipe(RP::FroxelInject), pass.pushWriter);
 						I::TransitionLayout(cmd, integrated, RD::ImageAccess::Write, RD::ImageAccess::Read);
+						I::TransitionLayout(cmd, froxelReactive, RD::ImageAccess::Write, RD::ImageAccess::Read);
 
 						// ==========================
 						// Temporal reprojection
@@ -120,6 +141,12 @@ void RegisterVolumetricFogPass(RenderGraph& graph)
 							RD::PUSH_BINDING_READ_2,
 							historyRead,
 							linearClampSampler);
+
+						pso.BindReadImage(
+							pass.pushWriter,
+							RD::PUSH_BINDING_READ_3,
+							froxelReactive,
+							nearestClampSampler);
 
 						pso.BindWriteImage(
 							pass.pushWriter,

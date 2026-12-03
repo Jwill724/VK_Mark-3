@@ -110,11 +110,14 @@
     <ClCompile Include="src\renderer\Renderer.cpp" />
     <!-- renderer / rendergraph -->
     <ClCompile Include="src\renderer\rendergraph\passes\compute\AtmosphericSkyPass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\GIShadowTracePass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\RayTracedGlobaIlluminationPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\RayTracedShadowsPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\ContrastAdaptiveSharpeningPass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\ShadowReceiverMaskPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\VolumetricFogPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\WorldProbesPass.cpp" />
-    <ClCompile Include="src\renderer\rendergraph\passes\graphics\VolumetricShadowMap.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\graphics\VolumetricShadowMapPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\RenderGraphExecute.cpp" />
     <ClCompile Include="src\renderer\rendergraph\RenderGraphCompile.cpp" />
     <ClCompile Include="src\renderer\rendergraph\RenderGraphResources.cpp" />
@@ -123,13 +126,14 @@
     <ClCompile Include="src\renderer\rendergraph\scopes\GraphicsScope.cpp" />
     <ClCompile Include="src\renderer\rendergraph\scopes\ComputeScope.cpp" />
     <!-- renderer / rendergraph / passes / graphics -->
-    <ClCompile Include="src\renderer\rendergraph\passes\graphics\CascadedShadowMapAtlasPass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\graphics\CascadedShadowMapPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\graphics\LineDebugPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\graphics\FlashlightShadowMapPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\graphics\ThePrepass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\graphics\TransparentForwardPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\graphics\WireframePass.cpp" />
     <!-- renderer / rendergraph / passes / compute -->
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\NRDPreparePass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\NRDDenoisePass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\BloomPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\ChromaticAberrationPass.cpp" />
@@ -162,6 +166,8 @@
     <ClCompile Include="src\renderer\frame\FrameContext.cpp" />
     <ClCompile Include="src\renderer\frame\FrameResources.cpp" />
     <!-- renderer / scene -->
+    <ClCompile Include="src\renderer\scene\GIShadowMap.cpp" />
+    <ClCompile Include="src\renderer\scene\Celestial.cpp" />
     <ClCompile Include="src\renderer\scene\RendererAssetUpload.cpp" />
     <ClCompile Include="src\renderer\scene\Scene.cpp" />
     <ClCompile Include="src\renderer\scene\World.cpp" />
@@ -342,6 +348,7 @@
     <ClInclude Include="src\renderer\rendergraph\scopes\ComputeScope.h" />
     <ClInclude Include="src\renderer\scene\AtmosphereState.h" />
     <ClInclude Include="src\renderer\scene\AtmosphereTypes.h" />
+    <ClInclude Include="src\renderer\scene\Celestial.h" />
     <ClInclude Include="src\renderer\scene\LightingSystem.h" />
     <ClInclude Include="src\renderer\scene\LightUnits.h" />
     <ClInclude Include="src\renderer\scene\Scene.h" />
@@ -378,6 +385,8 @@
     <ClInclude Include="src\renderer\backend\memory\BindlessImageTable.h" />
     <ClInclude Include="src\renderer\scene\WorldProbeBudget.h" />
     <ClInclude Include="src\renderer\scene\WorldProbeTypes.h" />
+    <ClInclude Include="src\renderer\scene\GIShadowTypes.h" />
+    <ClInclude Include="src\renderer\scene\GIShadowMap.h" />
     <ClInclude Include="vendor\bc7enc\bc7enc.h" />
     <ClInclude Include="vendor\bc7enc\rgbcx.h" />
     <ClInclude Include="vendor\bc7enc\rgbcx_table4.h" />
@@ -388,24 +397,30 @@
   <!-- ===================== Scripts / Resources ===================== -->
   <ItemGroup>
     <None Include="build_nrd.bat" />
+    <None Include="res\shaders\include\exposure_histogram.glsl" />
+    <None Include="res\shaders\include\receiver_mask.glsl" />
+    <None Include="res\shaders\include\restir_gi.glsl" />
     <None Include="res\shaders\include\ssgi_push.glsl" />
     <None Include="res\shaders\include\world_probe_cache.glsl" />
     <None Include="res\shaders\include\world_probe_cache_common.glsl" />
     <None Include="res\shaders\include\world_probe_coefficients.glsl" />
-    <None Include="res\shaders\include\world_probe_packing.glsl" />
-    <None Include="res\shaders\include\world_probe_resolve.glsl" />
-    <None Include="res\shaders\include\world_probe_surface.glsl" />
     <None Include="res\shaders\include\world_probe_types.glsl" />
+    <None Include="res\shaders\post_process\taa_depth_clear.comp" />
+    <None Include="res\shaders\post_process\taa_depth_reconstruct.comp" />
+    <None Include="res\shaders\shadows\shadow_receiver_mark.comp" />
+    <None Include="res\shaders\shadows\shadow_receiver_reduce.comp" />
+    <None Include="res\shaders\shadows\shadow_receiver_transparent.comp" />
+    <None Include="res\shaders\shadows\vol_shadow_hzb.comp" />
     <None Include="res\shaders\ssgi\ao_temporal.comp" />
+    <None Include="res\shaders\global_illumination\gi_shadow_trace.comp" />
+    <None Include="res\shaders\global_illumination\rtgi_spatial.comp" />
+    <None Include="res\shaders\global_illumination\rtgi_trace.comp" />
     <None Include="res\shaders\world_probes\wp_cache_fallback.comp" />
     <None Include="res\shaders\world_probes\wp_cache_resolve.comp" />
     <None Include="res\shaders\world_probes\wp_debug.comp" />
-    <None Include="res\shaders\world_probes\wp_inject.comp" />
     <None Include="res\shaders\world_probes\wp_prepare.comp" />
-    <None Include="res\shaders\world_probes\wp_reconstruct.comp" />
     <None Include="res\shaders\world_probes\wp_relocate.comp" />
     <None Include="res\shaders\world_probes\wp_relight.comp" />
-    <None Include="res\shaders\world_probes\wp_resolve.comp" />
     <None Include="res\shaders\world_probes\wp_sky_mean.comp" />
     <None Include="res\shaders\world_probes\wp_sky_trace.comp" />
   </ItemGroup>
@@ -418,6 +433,7 @@
     <None Include="res\shaders\include\atmosphere.glsl" />
     <None Include="res\shaders\include\atmosphere_math.glsl" />
     <None Include="res\shaders\include\atmosphere_lighting.glsl" />
+    <None Include="res\shaders\include\gi_shadow.glsl" />
     <None Include="res\shaders\include\textures.glsl" />
     <None Include="res\shaders\include\rt_core.glsl" />
     <None Include="res\shaders\include\rt_geometry.glsl" />

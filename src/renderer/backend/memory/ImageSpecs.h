@@ -116,8 +116,6 @@ namespace ImageSpecs
 			.group = ImageGroup::Resolution,
 			.debugName = "WorldProbeLighting"
 		},
-
-
 		{
 			.slot = U(RT::WorldProbeSkyMean),
 			.format = Vulkan_Format::RGBA32F,
@@ -128,14 +126,6 @@ namespace ImageSpecs
 			.debugName = "WorldProbeSkyMean"
 		},
 		{
-			.slot = U(RT::WorldProbeReconstructed),
-			.format = Vulkan_Format::RGBA16F,
-			.usage = Vulkan_ImageUsage::ComputeOnly,
-			.scale = ImageScale::ProbeReconstruct,
-			.group = ImageGroup::Resolution,
-			.debugName = "WorldProbeReconstructed"
-		},
-		{
 			.slot = U(RT::WorldProbeSpatialCache),
 			.format = Vulkan_Format::RGBA16F,
 			.usage = Vulkan_ImageUsage::ComputeOnly,
@@ -144,6 +134,32 @@ namespace ImageSpecs
 			.group = ImageGroup::WorldProbes,
 			.bVolume = true,
 			.debugName = "WorldProbeSpatialCache"
+		},
+
+		{
+			.slot = U(RT::WorldProbeRadiance),
+			.format = Vulkan_Format::RGBA16F,
+			.usage = Vulkan_ImageUsage::ComputeOnly,
+			.scale = ImageScale::Fixed,
+			.fixedExtent = { 1280u, 800u, 1u },
+			.group = ImageGroup::WorldProbes,
+			.debugName = "WorldProbeRadiance"
+		},
+
+		{
+			.slot = U(RT::RTGIRadianceSh1),
+			.format = Vulkan_Format::RGBA16F,
+			.usage = Vulkan_ImageUsage::ComputeOnly,
+			.scale = ImageScale::Half,
+			.debugName = "RTGIRadianceSh1"
+		},
+
+		{
+			.slot = U(RT::RTGIDenoisedSh1),
+			.format = Vulkan_Format::RGBA16F,
+			.usage = Vulkan_ImageUsage::ComputeOnly,
+			.scale = ImageScale::Half,
+			.debugName = "RTGIDenoisedSh1"
 		},
 
 		// --- Full resolution ---
@@ -226,6 +242,24 @@ namespace ImageSpecs
 			.debugName = "ColorHistoryB"
 		},
 		{
+			.slot = U(RT::TAAFastHistoryA),
+			.format = Vulkan_Format::RGBA16F,
+			.usage = Vulkan_ImageUsage::ComputeRWTransfer,
+			.debugName = "TAAFastHistoryA"
+		},
+		{
+			.slot = U(RT::TAAFastHistoryB),
+			.format = Vulkan_Format::RGBA16F,
+			.usage = Vulkan_ImageUsage::ComputeRWTransfer,
+			.debugName = "TAAFastHistoryB"
+		},
+		{
+			.slot = U(RT::ReflectionMotion),
+			.format = Vulkan_Format::RGBA16F,
+			.usage = Vulkan_ImageUsage::ComputeOnly,
+			.debugName = "ReflectionMotion"
+		},
+		{
 			.slot = U(RT::PostNonAAComposite),
 			.format = Vulkan_Format::RGBA16F,
 			.usage = Vulkan_ImageUsage::ComputeRWTransfer,
@@ -244,12 +278,6 @@ namespace ImageSpecs
 			.debugName = "ScreenSpaceShadowMask"
 		},
 		{
-			.slot = U(RT::BentNormalAO),
-			.format = Vulkan_Format::RGBA8unorm,
-			.usage = Vulkan_ImageUsage::ComputeOnly,
-			.debugName = "BentNormalAO"
-		},
-		{
 			.slot = U(RT::GBufferAlbedoRough),
 			.format = Vulkan_Format::RGBA8unorm,
 			.usage = Vulkan_ImageUsage::ComputeOnly,
@@ -261,12 +289,18 @@ namespace ImageSpecs
 			.usage = Vulkan_ImageUsage::ComputeOnly,
 			.debugName = "GBufferNormalMaterial"
 		},
-		{
-			.slot = U(RT::IndirectSSGI),
-			.format = Vulkan_Format::RGBA16F,
-			.usage = Vulkan_ImageUsage::ComputeOnly,
-			.debugName = "IndirectSSGI"
-		},
+		//{
+		//	.slot = U(RT::BentNormalAO),
+		//	.format = Vulkan_Format::RGBA8unorm,
+		//	.usage = Vulkan_ImageUsage::ComputeOnly,
+		//	.debugName = "BentNormalAO"
+		//},
+		//{
+		//	.slot = U(RT::IndirectSSGI),
+		//	.format = Vulkan_Format::RGBA16F,
+		//	.usage = Vulkan_ImageUsage::ComputeOnly,
+		//	.debugName = "IndirectSSGI"
+		//},
 		{
 			.slot = U(RT::NRDShadowNormalRoughness),
 			.format = Vulkan_Format::ABGRpacked,
@@ -302,93 +336,100 @@ namespace ImageSpecs
 			.bPerMipStorage = true,
 			.debugName = "HiZ"
 		},
-		{
-			.slot = U(RT::LinearizedHiZ),
-			.format = Vulkan_Format::R32F,
-			.usage = Vulkan_ImageUsage::ComputeOnly,
-			.mipRule = MipRule::ClampToExtent,
-			.mipCount = RD::HI_Z_MIP_COUNT,
-			.bPerMipStorage = true,
-			.debugName = "LinearizedHiZ"
-		},
+		//{
+		//	.slot = U(RT::LinearizedHiZ),
+		//	.format = Vulkan_Format::R32F,
+		//	.usage = Vulkan_ImageUsage::ComputeOnly,
+		//	.mipRule = MipRule::ClampToExtent,
+		//	.mipCount = RD::HI_Z_MIP_COUNT,
+		//	.bPerMipStorage = true,
+		//	.debugName = "LinearizedHiZ"
+		//},
+		// 
+		//{
+		//	.slot = U(RT::AoEdgeInfo),
+		//	.format = Vulkan_Format::R8unorm,
+		//	.usage = Vulkan_ImageUsage::ComputeOnly,
+		//	.scale = ImageScale::Half,
+		//	.debugName = "AOEdgeInfo"
+		//},
+		//{
+		//	.slot = U(RT::AORaw),
+		//	.format = Vulkan_Format::R8unorm,
+		//	.usage = Vulkan_ImageUsage::ComputeOnly,
+		//	.scale = ImageScale::Half,
+		//	.debugName = "AORaw"
+		//},
+		//{
+		//	.slot = U(RT::AOTemp),
+		//	.format = Vulkan_Format::R8unorm,
+		//	.usage = Vulkan_ImageUsage::ComputeOnly,
+		//	.scale = ImageScale::Half,
+		//	.debugName = "AOTemp"
+		//},
+		//{
+		//	.slot = U(RT::BentAOUpsampled),
+		//	.format = Vulkan_Format::RGBA8unorm,
+		//	.usage = Vulkan_ImageUsage::ComputeOnly,
+		//	.scale = ImageScale::Full,
+		//	.debugName = "BentAOUpsampled"
+		//},
+		//{
+		//	.slot = U(RT::AOReconstruction),
+		//	.format = Vulkan_Format::RG16F,
+		//	.usage = Vulkan_ImageUsage::ComputeOnly,
+		//	.scale = ImageScale::Full,
+		//	.debugName = "AOReconstruction"
+		//},
+		//{
+		//	.slot = U(RT::AOHistoryA),
+		//	.format = Vulkan_Format::RGBA16F,
+		//	.usage = Vulkan_ImageUsage::ComputeOnly,
+		//	.scale = ImageScale::Full,
+		//	.debugName = "AOHistoryA"
+		//},
+		//{
+		//	.slot = U(RT::AOHistoryB),
+		//	.format = Vulkan_Format::RGBA16F,
+		//	.usage = Vulkan_ImageUsage::ComputeOnly,
+		//	.scale = ImageScale::Full,
+		//	.debugName = "AOHistoryB"
+		//},
+		//{
+		//	.slot = U(RT::BentNormalAOHalf),
+		//	.format = Vulkan_Format::RGBA8unorm,
+		//	.usage = Vulkan_ImageUsage::ComputeOnly,
+		//	.scale = ImageScale::Half,
+		//	.debugName = "BentNormalAOHalf"
+		//},
+		//{
+		//	.slot = U(RT::GIHistoryA),
+		//	.format = Vulkan_Format::RGBA16F,
+		//	.usage = Vulkan_ImageUsage::ComputeOnly,
+		//	.scale = ImageScale::Half,
+		//	.debugName = "GIHistoryA"
+		//},
+		//{
+		//	.slot = U(RT::GIHistoryB),
+		//	.format = Vulkan_Format::RGBA16F,
+		//	.usage = Vulkan_ImageUsage::ComputeOnly,
+		//	.scale = ImageScale::Half,
+		//	.debugName = "GIHistoryB"
+		//},
+		//{
+		//	.slot = U(RT::GIDenoisePing),
+		//	.format = Vulkan_Format::RGBA16F,
+		//	.usage = Vulkan_ImageUsage::ComputeOnly,
+		//	.scale = ImageScale::Half,
+		//	.debugName = "GIDenoisePing"
+		//},
 
 		// --- Half resolution ---
 		{
-			.slot = U(RT::AoEdgeInfo),
-			.format = Vulkan_Format::R8unorm,
+			.slot = U(RT::TAAReconstructedPrevDepth),
+			.format = Vulkan_Format::R32U,
 			.usage = Vulkan_ImageUsage::ComputeOnly,
-			.scale = ImageScale::Half,
-			.debugName = "AOEdgeInfo"
-		},
-		{
-			.slot = U(RT::AORaw),
-			.format = Vulkan_Format::R8unorm,
-			.usage = Vulkan_ImageUsage::ComputeOnly,
-			.scale = ImageScale::Half,
-			.debugName = "AORaw"
-		},
-		{
-			.slot = U(RT::AOTemp),
-			.format = Vulkan_Format::R8unorm,
-			.usage = Vulkan_ImageUsage::ComputeOnly,
-			.scale = ImageScale::Half,
-			.debugName = "AOTemp"
-		},
-		{
-			.slot = U(RT::BentAOUpsampled),
-			.format = Vulkan_Format::RGBA8unorm,
-			.usage = Vulkan_ImageUsage::ComputeOnly,
-			.scale = ImageScale::Full,
-			.debugName = "BentAOUpsampled"
-		},
-		{
-			.slot = U(RT::AOReconstruction),
-			.format = Vulkan_Format::RG16F,
-			.usage = Vulkan_ImageUsage::ComputeOnly,
-			.scale = ImageScale::Full,
-			.debugName = "AOReconstruction"
-		},
-		{
-			.slot = U(RT::AOHistoryA),
-			.format = Vulkan_Format::RGBA16F,
-			.usage = Vulkan_ImageUsage::ComputeOnly,
-			.scale = ImageScale::Full,
-			.debugName = "AOHistoryA"
-		},
-		{
-			.slot = U(RT::AOHistoryB),
-			.format = Vulkan_Format::RGBA16F,
-			.usage = Vulkan_ImageUsage::ComputeOnly,
-			.scale = ImageScale::Full,
-			.debugName = "AOHistoryB"
-		},
-		{
-			.slot = U(RT::BentNormalAOHalf),
-			.format = Vulkan_Format::RGBA8unorm,
-			.usage = Vulkan_ImageUsage::ComputeOnly,
-			.scale = ImageScale::Half,
-			.debugName = "BentNormalAOHalf"
-		},
-		{
-			.slot = U(RT::GIHistoryA),
-			.format = Vulkan_Format::RGBA16F,
-			.usage = Vulkan_ImageUsage::ComputeOnly,
-			.scale = ImageScale::Half,
-			.debugName = "GIHistoryA"
-		},
-		{
-			.slot = U(RT::GIHistoryB),
-			.format = Vulkan_Format::RGBA16F,
-			.usage = Vulkan_ImageUsage::ComputeOnly,
-			.scale = ImageScale::Half,
-			.debugName = "GIHistoryB"
-		},
-		{
-			.slot = U(RT::GIDenoisePing),
-			.format = Vulkan_Format::RGBA16F,
-			.usage = Vulkan_ImageUsage::ComputeOnly,
-			.scale = ImageScale::Half,
-			.debugName = "GIDenoisePing"
+			.debugName = "TAAReconstructedPrevDepth"
 		},
 		{
 			.slot = U(RT::ReflectRadiance),
@@ -434,7 +475,7 @@ namespace ImageSpecs
 		},
 		{
 			.slot = U(RT::ShadingSignalHalf),
-			.format = Vulkan_Format::RG16F,
+			.format = Vulkan_Format::BGRpacked,
 			.usage = Vulkan_ImageUsage::ComputeOnly,
 			.scale = ImageScale::Half,
 			.debugName = "ShadingSignalReduced"
@@ -447,6 +488,29 @@ namespace ImageSpecs
 			.mipRule = MipRule::FullChain,
 			.bPerMipStorage = true,
 			.debugName = "BloomMipchain"
+		},
+		{
+			.slot = U(RT::GIShadowMap),
+			.format = Vulkan_Format::R32F,
+			.usage = Vulkan_ImageUsage::ComputeOnly,
+			.scale = ImageScale::Fixed,
+			.fixedExtent = { { RD::GI_SHADOW_MAP_RES, RD::GI_SHADOW_MAP_RES, 1u } },
+			.group = ImageGroup::WorldProbes,
+			.debugName = "GIShadowMap"
+		},
+		{
+			.slot = U(RT::RTGIRadiance),
+			.format = Vulkan_Format::RGBA16F,
+			.usage = Vulkan_ImageUsage::ComputeOnly,
+			.scale = ImageScale::Half,
+			.debugName = "RTGIRadiance"
+		},
+		{
+			.slot = U(RT::RTGIDenoised),
+			.format = Vulkan_Format::RGBA16F,
+			.usage = Vulkan_ImageUsage::ComputeOnly,
+			.scale = ImageScale::Half,
+			.debugName = "RTGIDenoised"
 		},
 		{
 			.slot = U(RT::DiffuseRadianceA),
@@ -469,6 +533,13 @@ namespace ImageSpecs
 			.debugName = "DiffuseRadianceB"
 		},
 
+		{ .slot = U(RT::RestirGISampleA),   .format = Vulkan_Format::RGBA32F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGISampleA" },
+		{ .slot = U(RT::RestirGISampleB),   .format = Vulkan_Format::RGBA32F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGISampleB" },
+		{ .slot = U(RT::RestirGIRadianceA), .format = Vulkan_Format::RGBA16F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGIRadianceA" },
+		{ .slot = U(RT::RestirGIRadianceB), .format = Vulkan_Format::RGBA16F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGIRadianceB" },
+		{ .slot = U(RT::RestirGIAuxA),      .format = Vulkan_Format::RGBA16F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGIAuxA" },
+		{ .slot = U(RT::RestirGIAuxB),      .format = Vulkan_Format::RGBA16F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGIAuxB" },
+
 		// --- Quarter resolution ---
 		{
 			.slot = U(RT::FlareBright),
@@ -484,22 +555,22 @@ namespace ImageSpecs
 			.scale = ImageScale::Quarter,
 			.debugName = "LensFlareColor"
 		},
-
-		// --- Eighth resolution ---
 		{
 			.slot = U(RT::ShadingLowA),
-			.format = Vulkan_Format::RG16F,
+			.format = Vulkan_Format::BGRpacked,
 			.usage = Vulkan_ImageUsage::ComputeOnly,
-			.scale = ImageScale::Eighth,
+			.scale = ImageScale::Quarter,
 			.debugName = "ShadingLowA"
 		},
 		{
 			.slot = U(RT::ShadingLowB),
-			.format = Vulkan_Format::RG16F,
+			.format = Vulkan_Format::BGRpacked,
 			.usage = Vulkan_ImageUsage::ComputeOnly,
-			.scale = ImageScale::Eighth,
+			.scale = ImageScale::Quarter,
 			.debugName = "ShadingLowB"
 		},
+
+		// --- Eighth resolution ---
 		{
 			.slot = U(RT::ShadowInvalidMask),
 			.format = Vulkan_Format::R8U,
@@ -536,6 +607,19 @@ namespace ImageSpecs
 			.debugName = "VolumetricShadowMap"
 		},
 
+		{
+			.slot = U(RT::VolumetricShadowHZB),
+			.format = Vulkan_Format::R32F,
+			.usage = Vulkan_ImageUsage::ComputeOnly,
+			.scale = ImageScale::Fixed,
+			.fixedExtent = { { RD::VOL_SHADOW_MAP_X / 2u, RD::VOL_SHADOW_MAP_Y / 2u, 1u } },
+			.mipRule = MipRule::ClampToExtent,
+			.mipCount = RD::VOL_SHADOW_HZB_MIP_COUNT,
+			.group = ImageGroup::ShadowMap,
+			.bPerMipStorage = true,
+			.debugName = "VolumetricShadowHZB"
+		},
+
 		// --- Persistent: froxel fog ---
 		{
 			.slot = U(RT::FroxelScatterExtA),
@@ -566,6 +650,16 @@ namespace ImageSpecs
 			.group = ImageGroup::FroxelFog,
 			.bVolume = true,
 			.debugName = "FroxelIntegrated"
+		},
+		{
+			.slot = U(RT::FroxelReactive),
+			.format = Vulkan_Format::R16F,
+			.usage = Vulkan_ImageUsage::ComputeOnly,
+			.scale = ImageScale::Fixed,
+			.fixedExtent = { { RD::FROXEL_GRID_X, RD::FROXEL_GRID_Y, RD::FROXEL_GRID_Z } },
+			.group = ImageGroup::FroxelFog,
+			.bVolume = true,
+			.debugName = "FroxelReactive"
 		},
 
 		// --- Persistent: atmosphere ---
@@ -661,6 +755,14 @@ namespace ImageSpecs
 			.scale = ImageScale::Fixed,
 			.fixedExtent = { { 1u, 1u, 1u } },
 			.debugName = "DefaultMetalRough"
+		},
+		{
+			.slot = U(Tex::MoonAlbedo),
+			.format = Vulkan_Format::R8unorm,
+			.usage = Vulkan_ImageUsage::TextureSampled,
+			.scale = ImageScale::Fixed,
+			.fixedExtent = { { RD::MOON_ALBEDO_WIDTH, RD::MOON_ALBEDO_HEIGHT, 1u } },
+			.debugName = "MoonAlbedo"
 		},
 		{
 			.slot = U(Tex::Dummy),

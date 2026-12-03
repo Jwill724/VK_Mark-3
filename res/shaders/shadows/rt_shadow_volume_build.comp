@@ -20,9 +20,9 @@ void main()
 
 	InstanceInput inst = getInstanceInputBuffer().instanceInputs[i];
 
-	if ((inst.flags & INSTANCE_ACTIVE) == 0u) return;
-	if ((inst.flags & RT_VISIBLE) == 0u) return;
-	if (!isDynamicTransform(inst.transformID)) return;
+	if ((inst.flags & INSTANCE_ACTIVE) == 0u ||
+		(inst.flags & RT_VISIBLE) == 0u ||
+		!isDynamicTransform(inst.transformID)) return;
 
 	uint tIdx = transformIndex(inst.transformID);
 

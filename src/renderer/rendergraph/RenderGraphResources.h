@@ -61,8 +61,8 @@ struct RenderPassExecutionContext
 	const RD::RenderStateInfo*       frameState  = nullptr;
 	const Swapchain*                 swapchain   = nullptr;
 
-	const NRDContext*  NRDReflect        = nullptr;
-	const NRDContext*  NRDShadow         = nullptr;
+	const NRDContext* NRDReflect         = nullptr;
+	const NRDContext* NRDShadow          = nullptr;
 	DescriptorManager* descriptors       = nullptr;
 	const PipelineManager* pipelines     = nullptr;
 

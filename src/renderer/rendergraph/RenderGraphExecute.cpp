@@ -59,6 +59,7 @@ void RenderGraph::Build(
 	RegisterHiZGenerationPass(*this);
 	RegisterThePrepassLate(*this);
 	RegisterHiZGenerationLatePass(*this);
+	RegisterShadowReceiverMaskPass(*this);
 	RegisterVelocityResolvePass(*this);
 	RegisterMaterialResolvePass(*this);
 
@@ -75,25 +76,23 @@ void RenderGraph::Build(
 	RegisterDirectionalCSMPass(*this);
 	RegisterFlashlightShadowMapPass(*this);
 	RegisterVolumetricShadowMapPass(*this);
-
 	RegisterAtmosphereSkyRenderPass(*this);
-
 	RegisterContactShadowsPass(*this);
 
 	// C0: async compute chain
-
-	RegisterSSGIPass(*this);
-	RegisterWorldProbesUpdatePass(*this);
-	RegisterWorldProbesResolvePass(*this);
-	RegisterWorldProbesCachePass(*this);
-	RegisterWorldProbesReconstructPass(*this);
-
 	RegisterTLASBuildPass(*this);
+	RegisterNRDPreparePass(*this);
 	RegisterRTShadowsPass(*this);
 	RegisterRTReflectionsPass(*this);
+	RegisterGIShadowTracePass(*this);
+	RegisterRTGITracePass(*this);
+	RegisterRTGISpatialPass(*this);
 	RegisterNRDDenoisePass(*this);
 
 	// G2: consumers of completed graphics and compute work
+	RegisterWorldProbesUpdatePass(*this);
+	RegisterWorldProbesCachePass(*this);
+
 	RegisterOpaqueLightingPass(*this);
 	RegisterTransparentForwardPass(*this);
 	RegisterVolumetricFogPass(*this);

@@ -19,7 +19,7 @@ void RegisterRTReflectionsPass(RenderGraph& graph)
 {
 	graph.AddPass(
 		"RT_Reflections",
-		{ RP::NRDPrepare, RP::ReflectClassify, RP::RTRayArgs, RP::RTReflectTrace },
+		{ RP::ReflectClassify, RP::RTRayArgs, RP::RTReflectTrace },
 		[&](RenderPassBuilder& builder)
 		{
 			builder
@@ -42,19 +42,11 @@ void RegisterRTReflectionsPass(RenderGraph& graph)
 				.ReadResource(RD::Renderer_RenderTarget::HiZ, RD::ImageAccess::Read)
 				.ReadResource(RD::Renderer_RenderTarget::GBufferAlbedoRough, RD::ImageAccess::Read)
 				.ReadResource(RD::Renderer_RenderTarget::GBufferNormalMaterial, RD::ImageAccess::Read)
-				.ReadResource(RD::Renderer_RenderTarget::Velocity, RD::ImageAccess::Read)
 
 				.InternalResource(RD::Renderer_RenderTarget::ReflectRoughness,
 					RD::ImageAccess::ComputeWrite, RD::ImageAccess::ComputeRead)
 
 				.WriteResource(RD::Renderer_RenderTarget::ReflectRadiance,
-					RD::ImageAccess::ComputeWrite, NRD_INPUT_ACCESS)
-
-				.WriteResource(RD::Renderer_RenderTarget::NRDMotion,
-					RD::ImageAccess::ComputeWrite, NRD_INPUT_ACCESS)
-				.WriteResource(RD::Renderer_RenderTarget::NRDNormalRoughness,
-					RD::ImageAccess::ComputeWrite, NRD_INPUT_ACCESS)
-				.WriteResource(RD::Renderer_RenderTarget::NRDViewZ,
 					RD::ImageAccess::ComputeWrite, NRD_INPUT_ACCESS)
 
 				.SetRecord(
@@ -86,34 +78,12 @@ void RegisterRTReflectionsPass(RenderGraph& graph)
 						const auto& hiZ = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::HiZ);
 						const auto& albedoRough = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::GBufferAlbedoRough);
 						const auto& normalMaterial = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::GBufferNormalMaterial);
-						const auto& velocity = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::Velocity);
 
 						const auto& radiance = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::ReflectRadiance);
 						const auto& roughness = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::ReflectRoughness);
 
 						const auto depthPyramidSampler = ctx.imageTable->GetSampler(RD::Renderer_Sampler::HiZ);
 						const auto nearestClamp = ctx.imageTable->GetSampler(RD::Renderer_Sampler::NearestClamp);
-
-						// =========
-						// NRD Prep
-						// =========
-
-						pso.SetPush(ctx.profiler->nrdReflectPush);
-
-						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_1, depth, nearestClamp,
-							UINT32_MAX, RD::ImageAccess::DepthRead);
-						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_2, normalMaterial, nearestClamp);
-						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_3, albedoRough, nearestClamp);
-						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_4, velocity, nearestClamp);
-
-						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_1,
-							ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::NRDMotion));
-						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_2,
-							ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::NRDNormalRoughness));
-						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_3,
-							ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::NRDViewZ));
-
-						pso.DispatchComputePass(ctx.commandBuffer, ctx.Pipe(RP::NRDPrepare), pass.pushWriter);
 
 						// =========
 						// Classify
@@ -141,7 +111,7 @@ void RegisterRTReflectionsPass(RenderGraph& graph)
 							RD::RT_RAY_SLOT_REFLECT,
 							RD::INDIRECT_DISPATCH_SLOT_REFLECT_RAYS,
 							64u,
-							ctx.profiler->reflectPush.rayCapacity});
+							ctx.profiler->reflectPush.rayCapacity });
 
 						pso.UpdateWorkgroups(WORKGROUP_1, true);
 						pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTRayArgs), pass.pushWriter);

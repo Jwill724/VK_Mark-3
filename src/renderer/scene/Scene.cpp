@@ -7,9 +7,12 @@
 
 constexpr float kMaxHiZTranslation = 1.5f;
 constexpr float kMaxHiZRotationDeg = 15.0f;
-constexpr float kTaaMipBias        = -0.5f;
-constexpr float kTaaBiasFadeLod    = 2.0f;
-constexpr float kTaaBiasFadeSpan   = 4.0f;
+constexpr float kTaaMipBias = -0.5f;
+constexpr float kTaaBiasFadeLod = 2.0f;
+constexpr float kTaaBiasFadeSpan = 4.0f;
+
+static constexpr float VOL_SHADOW_MOVE_MARGIN = 0.1f;
+static constexpr float VOL_SHADOW_SUN_COS_EPSILON = 0.99999f;
 
 static constexpr uint32_t AA_OFF_U32 = static_cast<uint32_t>(RD::AntiAliasingMethod::AA_OFF);
 
@@ -78,16 +81,17 @@ bool Scene::UpdateCamera(
 		isTemporalInvalid = true;
 	}
 
-	const glm::mat4 lastView               = m_sceneInfo.view;
-	const glm::mat4 lastInvView            = m_sceneInfo.invView;
+	const glm::mat4 lastView = m_sceneInfo.view;
+	const glm::mat4 lastInvView = m_sceneInfo.invView;
 	const glm::mat4 lastViewProjUnjittered = m_sceneInfo.viewProjUnjittered;
 
 	const float dWidth = static_cast<float>(displayExtent.Width());
 	const float dHeight = static_cast<float>(displayExtent.Height());
 
-	const float rWidth  = static_cast<float>(renderExtent.Width());
+	const float rWidth = static_cast<float>(renderExtent.Width());
 	const float rHeight = static_cast<float>(renderExtent.Height());
-	const float aspect = rWidth / rHeight;
+
+	m_camera.SetAspect(rWidth / rHeight);
 
 	m_camera.ProcessInput(
 		window,
@@ -102,7 +106,7 @@ bool Scene::UpdateCamera(
 	const glm::vec3 currentPosition = m_camera.GetPosition();
 	const glm::quat currentRotation = m_camera.GetRotation();
 
-	const float angle         = glm::degrees(glm::angle(glm::inverse(previousRotation) * currentRotation));
+	const float angle = glm::degrees(glm::angle(glm::inverse(previousRotation) * currentRotation));
 	const float positionDelta = glm::length(currentPosition - previousPosition);
 
 	m_sceneInfo.temporal.z = positionDelta <= kMaxHiZTranslation && angle <= kMaxHiZRotationDeg;
@@ -111,8 +115,8 @@ bool Scene::UpdateCamera(
 
 	m_curCamProjUnjittered = glm::perspectiveRH_ZO(
 		glm::radians(m_camera.GetFovY()),
-		aspect,
-		m_camera.GetFarClip(),  // This is required for reversed z to work
+		m_camera.GetAspect(),
+		m_camera.GetFarClip(),  // This order of far and near required for reversed z to work
 		m_camera.GetNearClip());
 
 	m_previousJitterNDC = m_currentJitterNDC;
@@ -125,8 +129,8 @@ bool Scene::UpdateCamera(
 		jitterNDC = ConvertJitterPixelsToNDC(jitterPixels, rWidth, rHeight);
 	}
 
-	m_sceneInfo.prevView               = lastView;
-	m_sceneInfo.prevInvView            = lastInvView;
+	m_sceneInfo.prevView = lastView;
+	m_sceneInfo.prevInvView = lastInvView;
 	m_sceneInfo.prevViewProjUnjittered = lastViewProjUnjittered;
 
 	m_currentJitterNDC = jitterNDC;
@@ -329,8 +333,8 @@ static constexpr glm::vec4 BuildAtlasUV(
 	const float atlasW = static_cast<float>(atlasExtent.width);
 	const float atlasH = static_cast<float>(atlasExtent.height);
 
-	const float tileW  = static_cast<float>(tileExtent.width);
-	const float tileH  = static_cast<float>(tileExtent.height);
+	const float tileW = static_cast<float>(tileExtent.width);
+	const float tileH = static_cast<float>(tileExtent.height);
 
 	const float borderU = static_cast<float>(borderPixels) / atlasW;
 	const float borderV = static_cast<float>(borderPixels) / atlasH;
@@ -341,8 +345,8 @@ static constexpr glm::vec4 BuildAtlasUV(
 	const float offsetU = (offsetX / atlasW) + borderU;
 	const float offsetV = (offsetY / atlasH) + borderV;
 
-	const float scaleU  = (tileW / atlasW) - 2.0f * borderU;
-	const float scaleV  = (tileH / atlasH) - 2.0f * borderV;
+	const float scaleU = (tileW / atlasW) - 2.0f * borderU;
+	const float scaleV = (tileH / atlasH) - 2.0f * borderV;
 
 	return glm::vec4(scaleU, scaleV, offsetU, offsetV);
 }
@@ -404,6 +408,7 @@ void Scene::UpdatePCSSParams()
 
 	m_csmInfo.pcssBias.x = m_shadowControl.pcssContactOffsetTexels;
 	m_csmInfo.pcssBias.y = m_shadowControl.pcssOffsetGapFraction;
+	m_csmInfo.pcssBias.z = std::tan(glm::radians(m_shadowControl.sunAngularRadiusDeg));
 }
 
 void Scene::UpdateShadowTexel(RD::SunShadowFilter filterMode)
@@ -428,19 +433,19 @@ void Scene::UpdateShadowTexel(RD::SunShadowFilter filterMode)
 // CULL MODE: FRONT BIT
 void Scene::UpdateCSMInfo()
 {
-	//constexpr float CASCADE_RADIUS_RATIO[RD::MAX_SHADOW_CASCADES] = {
-	//	0.017f,
-	//	0.046f,
-	//	0.160f,
-	//	0.500f
-	//};
-
 	// Cascades not dependent FOV
 	constexpr float CASCADE_RADIUS_RATIO[RD::MAX_SHADOW_CASCADES] = {
-		0.024f,
-		0.100f,
+		0.017f,
+		0.046f,
+		0.160f,
 		0.500f
 	};
+
+	//constexpr float CASCADE_RADIUS_RATIO[RD::MAX_SHADOW_CASCADES] = {
+	//	0.024f,
+	//	0.100f,
+	//	0.500f
+	//};
 
 	UpdatePCSSParams();
 
@@ -460,9 +465,9 @@ void Scene::UpdateCSMInfo()
 		// Compute split distances in view space (absolute units)
 		for (uint32_t i = 0; i < RD::MAX_SHADOW_CASCADES; ++i)
 		{
-			const float p              = (static_cast<float>(i) + 1.0f) / static_cast<float>(RD::MAX_SHADOW_CASCADES);
-			const float log            = nearClip * std::pow(ratio, p);
-			const float uni            = nearClip + (clipRange * p);
+			const float p = (static_cast<float>(i) + 1.0f) / static_cast<float>(RD::MAX_SHADOW_CASCADES);
+			const float log = nearClip * std::pow(ratio, p);
+			const float uni = nearClip + (clipRange * p);
 			m_csmInfo.cascadeSplits[i] = (m_shadowControl.splitLambda * log) + ((1.0f - m_shadowControl.splitLambda) * uni);
 
 			// Cascade radius and world texels
@@ -515,14 +520,14 @@ void Scene::UpdateCSMInfo()
 		// round it (nearest texel)
 		// get the offset
 		// scale it back down, only use x,y and apply it to vp matrix
-		glm::vec3 shadowOrigin  = shadowMatrix * glm::vec4(glm::vec3(0.0f), 1.0f);
-		shadowOrigin            = shadowOrigin * m_csmAtlasTileRes / 2.0f;
+		glm::vec3 shadowOrigin = shadowMatrix * glm::vec4(glm::vec3(0.0f), 1.0f);
+		shadowOrigin = shadowOrigin * m_csmAtlasTileRes / 2.0f;
 		glm::vec3 roundedOrigin = glm::round(shadowOrigin);
-		glm::vec3 roundOffset   = roundedOrigin - shadowOrigin;
-		roundOffset             = roundOffset * 2.0f / m_csmAtlasTileRes;
-		roundOffset.z           = 0.0f;
-		shadowMatrix[3]        += glm::vec4(roundOffset, 0.0f);
-		m_csmInfo.cascadeVP[i]  = shadowMatrix;
+		glm::vec3 roundOffset = roundedOrigin - shadowOrigin;
+		roundOffset = roundOffset * 2.0f / m_csmAtlasTileRes;
+		roundOffset.z = 0.0f;
+		shadowMatrix[3] += glm::vec4(roundOffset, 0.0f);
+		m_csmInfo.cascadeVP[i] = shadowMatrix;
 
 		m_csmInfo.cascadeInvTransVP[i] = glm::transpose(glm::inverse(glm::mat3(shadowMatrix)));
 
@@ -546,104 +551,79 @@ void Scene::InitVolumetricShadowInfo(
 	m_volumetricShadowInfo.params.w = m_shadowControl.lsEpsilon;
 }
 
-void Scene::UpdateVolumetricShadowInfo(float maxDistance)
+void Scene::UpdateVolumetricShadowInfo(float maxDistance, float deltaSeconds)
 {
 	const glm::vec3 lightDir = GetLightDir();
-
-	const float tanHalfFovX = m_sceneInfo.tanHalfFov.x;
-	const float tanHalfFovY = m_sceneInfo.tanHalfFov.y;
+	const glm::vec3 cameraPos = m_camera.GetPosition();
 
 	const float nearClip = m_camera.GetNearClip();
 	const float farClip = m_camera.GetFarClip();
 
 	const float fogFar =
 		glm::clamp(
-			maxDistance,
+			std::min(maxDistance, m_shadowControl.volShadowDistance),
 			nearClip + 0.001f,
 			farClip);
 
-	const glm::mat4 invView = m_sceneInfo.invView;
+	const float tanHalfFovX = m_sceneInfo.tanHalfFov.x;
+	const float tanHalfFovY = m_sceneInfo.tanHalfFov.y;
 
-	glm::vec3 cornersWS[8];
+	const float coverage =
+		fogFar * std::sqrt(1.0f + tanHalfFovX * tanHalfFovX + tanHalfFovY * tanHalfFovY);
 
-	uint32_t cornerIndex = 0u;
+	const float moveMargin = fogFar * VOL_SHADOW_MOVE_MARGIN;
 
-	for (uint32_t zSide = 0u; zSide < 2u; ++zSide)
-	{
-		const float z =
-			(zSide == 0u)
-			? nearClip
-			: fogFar;
+	const bool cameraMoved = glm::length(cameraPos - m_volShadowCenter) > moveMargin;
+	const bool sunMoved = glm::dot(lightDir, m_volShadowLightDir) < VOL_SHADOW_SUN_COS_EPSILON;
+	const bool coverageChanged = std::abs(coverage - m_volShadowCoverage) > 1e-3f;
 
-		const float x = z * tanHalfFovX;
-		const float y = z * tanHalfFovY;
+	m_volShadowSecondsSinceRefresh += deltaSeconds;
 
-		for (uint32_t corner = 0u; corner < 4u; ++corner)
-		{
-			const glm::vec3 viewPos = glm::vec3(
-				(corner & 1u) != 0u ? x : -x,
-				(corner & 2u) != 0u ? y : -y,
-				-z);
+	const bool intervalElapsed =
+		m_volShadowSecondsSinceRefresh * 1000.0f >= m_shadowControl.volShadowRefreshIntervalMs;
 
-			cornersWS[cornerIndex++] = glm::vec3(invView * glm::vec4(viewPos, 1.0f));
-		}
-	}
+	m_bVolShadowRefresh =
+		!m_bVolShadowValid ||
+		cameraMoved ||
+		sunMoved ||
+		coverageChanged ||
+		intervalElapsed;
 
-	glm::vec3 frustumCenter(0.0f);
+	if (!m_bVolShadowRefresh) return;
 
-	for (const glm::vec3& corner : cornersWS)
-	{
-		frustumCenter += corner;
-	}
+	m_volShadowCenter = cameraPos;
+	m_volShadowLightDir = lightDir;
+	m_volShadowCoverage = coverage;
+	m_volShadowSecondsSinceRefresh = 0.0f;
 
-	frustumCenter *= 1.0f / 8.0f;
+	// A new VP is latched below; the map no longer matches it until a frame that rendered it is submitted.
+	m_bVolShadowValid = false;
 
-	float radius = 0.0f;
-
-	for (const glm::vec3& corner : cornersWS)
-	{
-		radius = std::max(radius, glm::length(corner - frustumCenter));
-	}
+	float radius = coverage + moveMargin;
 
 	float worldUnitsPerTexel = (radius * 2.0f) / m_volumetricShadowTileRes;
-
 	radius = std::ceil(radius / worldUnitsPerTexel) * worldUnitsPerTexel;
-
 	worldUnitsPerTexel = (radius * 2.0f) / m_volumetricShadowTileRes;
 
 	m_volumetricShadowInfo.params.y = worldUnitsPerTexel;
 
-	const glm::vec3 lightPos = frustumCenter + lightDir;
+	const glm::vec3 lightPos = cameraPos + lightDir;
 
 	const glm::mat4 lightView =
 		glm::lookAtRH(
 			lightPos,
-			frustumCenter,
+			cameraPos,
 			glm::vec3(0.0f, 1.0f, 0.0f));
 
 	m_volumetricShadowInfo.cascadeLightView = lightView;
 
-	glm::vec3 receiverLSMin(FLT_MAX);
-	glm::vec3 receiverLSMax(-FLT_MAX);
+	const glm::vec3 receiverLSMin(-radius, -radius, -1.0f - radius);
+	const glm::vec3 receiverLSMax(radius, radius, -1.0f + radius);
 
-	for (const glm::vec3& corner : cornersWS)
-	{
-		const glm::vec3 cornerLS = glm::vec3(lightView * glm::vec4(corner, 1.0f));
+	const float casterLSMaxZ = receiverLSMax.z + radius;
 
-		receiverLSMin = glm::min(receiverLSMin, cornerLS);
-		receiverLSMax = glm::max(receiverLSMax, cornerLS);
-	}
-
-	const float casterExtension = radius;
-
-	const float minZ = receiverLSMin.z;
-	const float maxZ = receiverLSMax.z + casterExtension;
-
-	m_volumetricShadowInfo.receiverLSMin =
-		glm::vec4(receiverLSMin, 0.0f);
-
-	m_volumetricShadowInfo.receiverLSMax =
-		glm::vec4(receiverLSMax, maxZ);
+	m_volumetricShadowInfo.receiverLSMin = glm::vec4(receiverLSMin, fogFar);
+	m_volumetricShadowInfo.receiverLSMax = glm::vec4(receiverLSMax, casterLSMaxZ);
 
 	const glm::mat4 lightProj =
 		glm::orthoRH_ZO(
@@ -651,8 +631,8 @@ void Scene::UpdateVolumetricShadowInfo(float maxDistance)
 			radius,
 			-radius,
 			radius,
-			minZ,
-			maxZ);
+			-casterLSMaxZ,
+			-receiverLSMin.z);
 
 	glm::mat4 shadowMatrix = lightProj * lightView;
 
@@ -666,6 +646,24 @@ void Scene::UpdateVolumetricShadowInfo(float maxDistance)
 	shadowMatrix[3] += glm::vec4(roundOffset, 0.0f);
 
 	m_volumetricShadowInfo.cascadeVP = shadowMatrix;
+}
+
+void Scene::InvalidateVolumetricShadow() noexcept
+{
+	m_bVolShadowValid = false;
+	m_bVolShadowRefresh = true;
+}
+
+void Scene::OnVolumetricShadowSubmitted(bool bRendered) noexcept
+{
+	if (bRendered)
+		m_bVolShadowValid = true;
+}
+
+void Scene::UpdateGIShadowMap(bool bActive)
+{
+	m_giShadowMap.Update(bActive, m_camera.GetPosition(), GetLightDir());
+	m_sceneInfo.giShadow = m_giShadowMap.GetGPUInfo();
 }
 
 static int bend_min(const int a, const int b) { return a > b ? b : a; }

@@ -23,11 +23,16 @@ class NRDContext
 	friend class Renderer;
 public:
 	static constexpr uint32_t SPEC_ID = 0u;
-	static constexpr uint32_t SHADOW_ID = 1u;
+	static constexpr uint32_t DIFF_ID = 1u;
+	static constexpr uint32_t SHADOW_ID = 2u;
 	static constexpr uint32_t RING_FRAMES = RD::MAX_FRAMES_IN_FLIGHT;
 	static constexpr uint32_t MAX_CB_DISPATCHES = 64u;
 
-	enum class DenoiserMode : uint32_t { Reflections, Shadows };
+	static constexpr uint32_t ACTIVE_SPECULAR = 1u << 0;
+	static constexpr uint32_t ACTIVE_DIFFUSE = 1u << 1;
+	static constexpr uint32_t ACTIVE_SHADOW = 1u << 2;
+
+	enum class DenoiserMode : uint32_t { Radiance, Shadows };
 
 	DenoiserMode GetMode() const noexcept { return m_mode; }
 
@@ -35,7 +40,8 @@ public:
 		const SceneInfo& scene,
 		const BindlessImageTable& imageTable,
 		float deltaSeconds,
-		bool historyValid);
+		bool historyValid,
+		uint32_t activeMask);
 
 	void RecordDispatches(
 		VkCommandBuffer cmd,
@@ -43,6 +49,7 @@ public:
 		PushDescriptorWriter& writer) const;
 
 	bool IsValid() const noexcept { return m_instance != nullptr; }
+	bool IsActive() const noexcept { return m_activeMask != 0u; }
 	Extents2D GetExtent() const noexcept { return m_extent; }
 
 private:
@@ -53,6 +60,10 @@ private:
 		VkImageView viewZ = VK_NULL_HANDLE;
 		VkImageView specRadianceIn = VK_NULL_HANDLE;
 		VkImageView specRadianceOut = VK_NULL_HANDLE;
+		VkImageView diffSh0In = VK_NULL_HANDLE;
+		VkImageView diffSh1In = VK_NULL_HANDLE;
+		VkImageView diffSh0Out = VK_NULL_HANDLE;
+		VkImageView diffSh1Out = VK_NULL_HANDLE;
 		VkImageView penumbra = VK_NULL_HANDLE;
 		VkImageView shadowOut = VK_NULL_HANDLE;
 	};
@@ -61,15 +72,22 @@ private:
 	void Resize(Allocator& allocator, Extents2D extent);
 	void Shutdown(VkDevice device, Allocator& allocator);
 
+	void CreateInstance();
+	void DestroyInstance();
 	void CreateSamplers(VkDevice device);
 	void CreateLayoutsAndPipelines(VkDevice device);
 	void CreateConstantRing(const Device& device, Allocator& allocator);
 	void CreatePools(Allocator& allocator, Extents2D extent);
 	void DestroyPools(Allocator& allocator);
+	void ResetFrameState();
 
 	void RecordPoolInit(VkCommandBuffer cmd);
 
-	bool m_bAccumulationReset = false;
+	void BindIOViews(const BindlessImageTable& imageTable);
+	void ApplyCommonSettings(const SceneInfo& scene, float deltaSeconds, bool historyValid);
+	void ApplySpecularSettings(uint32_t maxAccumulatedFrameNum);
+	void ApplyDiffuseSettings(uint32_t maxAccumulatedFrameNum);
+	void ApplyShadowSettings(const SceneInfo& scene, float framesPerSecond);
 
 	static constexpr VkImageLayout NRD_LAYOUT = VK_IMAGE_LAYOUT_GENERAL;
 	static_assert(GetImageSyncScope(NRD_INPUT_ACCESS).layout == NRDContext::NRD_LAYOUT);
@@ -111,9 +129,10 @@ private:
 
 	uint32_t m_maxPushDescriptors = 0u;
 
-	uint32_t m_nrdFrameIndex = 0;
+	DenoiserMode m_mode = DenoiserMode::Radiance;
 
-	DenoiserMode m_mode = DenoiserMode::Reflections;
+	uint32_t m_activeMask = 0u;
+	bool m_bAccumulationReset = true;
 
 	mutable uint32_t m_ringCursor = 0u;
 	mutable uint32_t m_lastCBOffset = 0u;

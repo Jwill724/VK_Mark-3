@@ -10,6 +10,7 @@
 #include "backend/ImageUtils.h"
 #include "rendergraph/RenderPasses.h"
 #include "scene/World.h"
+#include "scene/Celestial.h"
 #include "scene/LightingSystem.h"
 #include "scene/DrawPreparation.h"
 #include "scene/Scene.h"
@@ -32,23 +33,45 @@
 
 #endif
 
-static_assert(sizeof(InstanceInput)   == SIZEOF_INSTANCE_INPUT);
-static_assert(sizeof(DrawBin)         == SIZEOF_DRAW_BIN);
+static_assert(sizeof(InstanceInput) == SIZEOF_INSTANCE_INPUT);
+static_assert(sizeof(DrawBin) == SIZEOF_DRAW_BIN);
 static_assert(sizeof(VkAccelerationStructureInstanceKHR) == SIZEOF_RT_INSTANCE);
 
-inline constexpr bool LensFlareOn           = true;
+inline constexpr bool LensFlareOn = true;
 inline constexpr bool ChromaticAberrationOn = true;
-inline constexpr bool BloomOn               = true;
-inline constexpr bool VolumetricsOn         = true;
-inline constexpr bool ShadowsOn             = true;
-inline constexpr bool rtReflectionsOn       = true;
-inline constexpr bool ScreenSpaceShadowsOn  = true;
-inline constexpr bool ProfilerViewOn        = false;
-inline constexpr bool SettingsTabOn         = true;
+inline constexpr bool BloomOn = true;
+inline constexpr bool VolumetricsOn = true;
+inline constexpr bool ShadowsOn = true;
+inline constexpr bool rtReflectionsOn = true;
+inline constexpr bool ScreenSpaceShadowsOn = true;
+inline constexpr bool ProfilerViewOn = false;
+inline constexpr bool SettingsTabOn = true;
 
 float Renderer::GetAdaptedEV100() const
 {
-	return m_luminanceMapped ? (*m_luminanceMapped)[0].z : LightUnits::EV_SEED;
+	return !m_luminanceMapped.empty()
+		? m_luminanceMapped[0].z
+		: LightUnits::EV_SEED;
+}
+
+void Renderer::ResetLuminanceValues()
+{
+	m_luminanceBufferSize =
+		static_cast<size_t>(LightUnits::BufferBytes(m_renderExtent.Width(), m_renderExtent.Height()));
+
+	const size_t luminanceSum = m_luminanceBufferSize / sizeof(glm::vec4);
+
+	m_luminanceSums.clear();
+	m_luminanceSumsReadback.clear();
+	m_luminanceSums.assign(luminanceSum, glm::vec4(0.0f));
+	m_luminanceSumsReadback.assign(luminanceSum, glm::vec4(0.0f));
+
+	m_defaultLuminance = LightUnits::InitialHeader();
+	// .x = exposure, .y = previous exposure, .z = EV100, .w = history valid
+	m_luminanceSums.data()[0] = m_defaultLuminance;
+	m_luminanceSumsReadback.data()[0] = m_defaultLuminance;
+
+	m_bLuminanceResetPending = true;
 }
 
 void Renderer::Init(
@@ -67,7 +90,7 @@ void Renderer::Init(
 		VolumetricsOn,
 		rtReflectionsOn,
 		RD::AntiAliasingMethod::AA_TAA_CAS,
-		RD::GIMethod::VBGI,
+		RD::GIMethod::RTGI, // Dont't turn this off, bad things might happen.
 		RD::ShadowQuality::High,
 		RD::SunShadowFilter::RT_SOFT,
 		ProfilerViewOn,
@@ -165,6 +188,8 @@ void Renderer::Init(
 	m_worldProbesPush = {};
 	m_worldProbesState = {};
 
+	ResetLuminanceValues();
+
 	// Independent resource owners initialize concurrently. Keep each table's
 	// internal insertion/allocation order serial within its own job.
 	jobSystem.SubmitJob([this](ThreadContext&) {
@@ -172,7 +197,7 @@ void Renderer::Init(
 
 		m_globalAddressTable.AddGPUBufferToAddressTable(
 			RD::Renderer_Buffer::Luminance,
-			GPU_BYTES_LUMINANCE,
+			m_luminanceBufferSize,
 			m_allocator);
 
 		m_globalAddressTable.AddGPUBufferToAddressTable(
@@ -211,15 +236,21 @@ void Renderer::Init(
 			m_allocator);
 
 		m_luminanceReadbackBuffer = m_allocator.AllocateBuffer({
-			GPU_BYTES_LUMINANCE,
+			m_luminanceBufferSize,
 			Vulkan_BufferUsage::READ_BACK,
 			HeapType::Readback
 			});
 
-		vmaMapMemory(m_allocator.GetVma(),
+		void* mappedData = nullptr;
+		VkResult result = vmaMapMemory(
+			m_allocator.GetVma(),
 			m_luminanceReadbackBuffer.m_allocation,
-			reinterpret_cast<void**>(
-				const_cast<std::array<glm::vec4, RD::MAX_LUMINANCE_GROUPS>**>(&m_luminanceMapped)));
+			&mappedData);
+		ASSERT(result == VK_SUCCESS);
+
+		m_luminanceMapped = std::span<glm::vec4>(
+			static_cast<glm::vec4*>(mappedData),
+			m_luminanceBufferSize / sizeof(glm::vec4));
 		});
 
 	jobSystem.SubmitJob([this](ThreadContext&) {
@@ -241,7 +272,6 @@ void Renderer::Init(
 		GPU_BYTES_DYNAMIC_TRANSFORMS +
 		GPU_BYTES_DYNAMIC_TRANSFORMS + // Motion matrices
 		GPU_BYTES_LIGHTS +
-		GPU_BYTES_LUMINANCE +
 		m_globalAddressTable.GPU_ADDRESS_TABLE_SIZE_GPU_BYTES;
 
 	m_allocator.InitFrameStaging(totalFrameStaging, m_device->GetNonCoherentAtomSize());
@@ -266,26 +296,11 @@ void Renderer::Init(
 
 	// Keep staged texture bytes alive until deferred uploads are submitted.
 
-	// Luminance buffer default values
-	{
-		const float seedExposure = LightUnits::ExposureFromEV100(LightUnits::EV_SEED);
-		m_defaultLuminance = glm::vec4(seedExposure, seedExposure, LightUnits::EV_SEED, 0.0f);
-		// .x = exposure, .y = previous exposure, .z = EV100, .w = history valid
-		m_luminanceSums[0] = m_defaultLuminance;
-		m_luminanceSumsReadback[0] = m_defaultLuminance;
-	}
-
 	// Global address table and luminance buffer upload
 	jobSystem.SubmitJob([&](ThreadContext& threadCtx) {
 		auto cmdpool = m_device->GetThreadCommandPool(
 			threadCtx.threadID,
 			QueueType::Transfer);
-
-		auto stageCopyLuminance = m_allocator.GlobalStaging.Stage(
-			m_luminanceSums.data(),
-			GPU_BYTES_LUMINANCE,
-			m_globalAddressTable.GetGPUBuffer(
-				RD::Renderer_Buffer::Luminance).m_buffer);
 
 		auto stageCopyGlobalAddrTable = m_allocator.GlobalStaging.Stage(
 			m_globalAddressTable.GetAddrPtrTable().data(),
@@ -295,9 +310,8 @@ void Renderer::Init(
 		m_allocator.GlobalStaging.Flush();
 
 		m_device->RecordDeferredCommand(
-			[&, stageCopyLuminance, stageCopyGlobalAddrTable](VkCommandBuffer cmd)
+			[&, stageCopyGlobalAddrTable](VkCommandBuffer cmd)
 			{
-				m_allocator.GlobalStaging.CopyCommand(cmd, stageCopyLuminance);
 				m_allocator.GlobalStaging.CopyCommand(cmd, stageCopyGlobalAddrTable);
 
 				BufferBarriers::TransferReleaseOnGraphics(
@@ -339,6 +353,7 @@ void Renderer::Init(
 
 			}, cmdpool, QueueType::Graphics);
 		});
+
 	jobSystem.Wait();
 	m_device->SubmitDeferredCommands(QueueType::Graphics);
 	m_device->SubmitDeferredCommands(QueueType::Transfer);
@@ -355,7 +370,7 @@ void Renderer::Init(
 		*m_device,
 		m_allocator,
 		{ (m_renderExtent.Width() + 1u) / 2u, (m_renderExtent.Height() + 1u) / 2u },
-		NRDContext::DenoiserMode::Reflections);
+		NRDContext::DenoiserMode::Radiance);
 
 	m_nrdShadowContext.Init(
 		*m_device,
@@ -406,6 +421,8 @@ void Renderer::Init(
 	forwardPush.flashlightCookieTexID = LightingSystem::_mainFlashLight.m_cookieGoboID;
 	forwardPush.flashlightShadowMapID = LightingSystem::_mainFlashLight.m_shadowMapID;
 
+	m_profiler.froxelSettings.flashlightCookieTexID = LightingSystem::_mainFlashLight.m_cookieGoboID;
+
 	uint32_t brdfID = m_bindlessImageTable.GetStaticTexture(RD::Renderer_Texture::Brdf).m_bindlessID;
 
 	forwardPush.brdfID = brdfID;
@@ -417,6 +434,13 @@ void Renderer::Init(
 	m_profiler.ssgiSettings.hilbertLutID = hilbertCurveID;
 	m_profiler.reflectPush.hilbertLutID = hilbertCurveID;
 	m_profiler.rtShadowPush.shadowStbnID = m_bindlessImageTable.GetStaticTexture(RD::Renderer_Texture::ShadowSTBN).m_bindlessID;
+
+	m_profiler.celestialSettings.moonAlbedoTextureID =
+		m_bindlessImageTable.GetStaticTexture(RD::Renderer_Texture::MoonAlbedo).m_bindlessID;
+
+	m_profiler.rtgiPush.brdfID = brdfID;
+	m_profiler.rtgiPush.hilbertLutID = hilbertCurveID;
+	m_profiler.wpTracePush.brdfID = brdfID;
 
 	const auto& transmittance = m_bindlessImageTable.GetRenderTarget(
 		RD::Renderer_RenderTarget::AtmosphereTransmittance);
@@ -510,17 +534,22 @@ void Renderer::CheckGlobalDescriptorSetSync()
 		updateSet = true;
 	}
 
-	static RD::RenderToggles last{};
-	const RD::RenderToggles& cur = m_profiler.debugToggles;
+	static RD::RenderToggles lastUploaded{};
+	static RD::RenderToggles uploadStaging{};
 
-	if (memcmp(&last, &cur, sizeof(RD::RenderToggles)) != 0)
+	uploadStaging = m_profiler.debugToggles;
+	uploadStaging.volShadowRefresh = 0u;
+	uploadStaging.giShadowRefresh = 0u;
+
+	if (memcmp(&lastUploaded, &uploadStaging, sizeof(RD::RenderToggles)) != 0)
 	{
 		m_mainWriter.WriteInlineUniform(
 			m_device->GetContext().device,
 			m_descriptorManager->GetGlobalSet(),
-			&cur,
+			&uploadStaging,
 			static_cast<uint32_t>(sizeof(RD::RenderToggles)));
-		last = cur;
+
+		lastUploaded = uploadStaging;
 	}
 
 	if (updateSet)
@@ -531,7 +560,7 @@ void Renderer::CheckGlobalDescriptorSetSync()
 
 void Renderer::CreateRenderGraph()
 {
-	const uint32_t gfxFamily     = m_device->GetGraphicsQueue().GetFamilyIndex();
+	const uint32_t gfxFamily = m_device->GetGraphicsQueue().GetFamilyIndex();
 	const uint32_t computeFamily = m_device->GetComputeQueue().GetFamilyIndex();
 
 	const bool bDedicatedCompute = (gfxFamily != computeFamily);
@@ -571,6 +600,24 @@ void Renderer::UpdateRendererContext(GLFWwindow* window)
 
 	UpdateShadowMode();
 
+	{
+		auto& celestial = m_profiler.celestialSettings;
+
+		const float frameSeconds = std::clamp(m_profiler.getStats().deltaSecondsRaw, 0.0f, 0.1f);
+
+		if (celestial.dayCycleHoursPerSecond != 0.0f)
+		{
+			celestial.timeOfDayHours = std::fmod(
+				celestial.timeOfDayHours + celestial.dayCycleHoursPerSecond * frameSeconds,
+				24.0f);
+
+			if (celestial.timeOfDayHours < 0.0f)
+				celestial.timeOfDayHours += 24.0f;
+		}
+
+		UpdateCelestialLighting(World::GetScene().GetSceneData(), celestial);
+	}
+
 	World::UpdateWorldState(
 		m_frameNumber,
 		m_renderExtent,
@@ -584,6 +631,11 @@ void Renderer::UpdateRendererContext(GLFWwindow* window)
 	frameCtx.SetTemporalResult(scene.GetTemporalResult() && !IsFirstFrame());
 	frameCtx.SetHiZValidResult(scene.GetHiZTemporalResult());
 
+	if (!frameCtx.IsTemporalValid())
+	{
+		RequestLuminanceReset();
+	}
+
 	{
 		if (m_bLuminanceResetPending)
 		{
@@ -594,7 +646,7 @@ void Renderer::UpdateRendererContext(GLFWwindow* window)
 
 	m_renderGraphState.SetTemporalIndex(static_cast<uint64_t>(sceneData.temporal.x));
 
-	uint64_t noiseIndex = m_renderGraphState.GetTemporalIndex() % 64u;
+	uint64_t noiseIndex = m_renderGraphState.GetTemporalIndex() % 16u;
 
 	bool instanceUploadNeeded = false;
 
@@ -627,11 +679,38 @@ void Renderer::UpdateRendererContext(GLFWwindow* window)
 	auto& rtShadowPush = m_profiler.rtShadowPush;
 	auto& nrdRPush = m_profiler.nrdReflectPush;
 	auto& nrdSPush = m_profiler.nrdShadowPush;
+	auto& rtgiPush = m_profiler.rtgiPush;
 
 	glm::vec2 fullPixelSize = glm::vec2(sceneData.renderPixelSizes);
 
 	const float rawDt = std::max(m_profiler.getStats().deltaSecondsRaw, 1e-5f);
 	taaPush.invDeltaTime = 1.0f / rawDt;
+
+	const glm::vec3 sunDirection = glm::normalize(glm::vec3(sceneData.sunlightDirection));
+	const glm::vec3 prevSunDirection = glm::normalize(glm::vec3(m_taaPrevSunDirection) + glm::vec3(1e-6f));
+
+	const float sunAngleDeg = glm::degrees(glm::acos(glm::clamp(glm::dot(sunDirection, prevSunDirection), -1.0f, 1.0f)));
+	const float sunColorDelta = glm::length(sceneData.sunlightColor - m_taaPrevSunColor)
+		/ glm::max(glm::length(m_taaPrevSunColor), 1e-3f);
+
+	taaPush.lightingChange = glm::clamp(glm::max(sunAngleDeg / 0.05f, sunColorDelta * 20.0f), 0.0f, 1.0f);
+
+	m_taaPrevSunDirection = sceneData.sunlightDirection;
+	m_taaPrevSunColor = sceneData.sunlightColor;
+
+	const glm::mat4 viewProjDelta = sceneData.viewProjUnjittered - sceneData.prevViewProjUnjittered;
+
+	float viewProjDeltaSum = 0.0f;
+	for (int column = 0; column < 4; ++column)
+		viewProjDeltaSum += glm::dot(glm::abs(viewProjDelta[column]), glm::vec4(1.0f));
+
+	taaPush.cameraStatic = viewProjDeltaSum < 1e-6f ? 1.0f : 0.0f;
+
+	const glm::vec3 cameraDelta = glm::vec3(sceneData.invView[3]) - glm::vec3(sceneData.prevInvView[3]);
+	taaPush.cameraTranslating = glm::dot(cameraDelta, cameraDelta) > 1e-10f ? 1.0f : 0.0f;
+
+	const glm::vec3 cameraForward = -glm::normalize(glm::vec3(sceneData.invView[2]));
+	taaPush.cameraForwardDelta = glm::dot(cameraDelta, cameraForward);
 
 	// Luminace exposure pass
 	const uint32_t lumaW = m_renderExtent.Width();
@@ -692,6 +771,27 @@ void Renderer::UpdateRendererContext(GLFWwindow* window)
 		reflectPush.rayBase = m_rtRayListLayout.bases[RD::RT_RAY_SLOT_REFLECT];
 	}
 
+	// RTGI push
+	{
+		constexpr uint32_t RTGI_FLAG_LIGHTING_MOVE = 32u;
+
+		rtgiPush.halfResSize = halfResSize;
+		rtgiPush.halfResTexel = halfResTexel;
+		rtgiPush.shadow = rtShadowPush.shadow;
+
+		// Caps ReSTIR temporal M while the sun moves so old-sun reservoirs are replaced quickly.
+		const bool sunMoving = sunAngleDeg > 0.01f || sunColorDelta > 0.01f;
+
+		rtgiPush.flags = sunMoving
+			? (rtgiPush.flags | RTGI_FLAG_LIGHTING_MOVE)
+			: (rtgiPush.flags & ~RTGI_FLAG_LIGHTING_MOVE);
+	}
+
+	// World probe trace push
+	{
+		m_profiler.wpTracePush.shadow = rtShadowPush.shadow;
+	}
+
 	if (m_activeEnvSet != debug.activeEnvMap)
 	{
 		m_activeEnvSet = debug.activeEnvMap;
@@ -718,10 +818,19 @@ void Renderer::UpdateRendererContext(GLFWwindow* window)
 	debug.worldProbesDebugView =
 		(m_profiler.worldProbeSettings.enabled && m_profiler.worldProbeSettings.debugDraw) ? 1u : 0u;
 
+	debug.volShadowRefresh = scene.IsVolumetricShadowRefreshPending() ? 1u : 0u;
+
+	debug.giShadowRefresh = scene.HasGIShadowWork() ? 1u : 0u;
+
 	m_renderGraphState.UpdateToggles(debug);
 	m_renderGraphState.UpdateTemporal(
 		frameCtx.IsTemporalValid(),
 		frameCtx.IsHiZValid());
+
+	if (!m_renderGraphState.VolumetricFogActive())
+	{
+		World::GetScene().InvalidateVolumetricShadow();
+	}
 
 	{
 		auto& p = m_profiler.ssgiSettings;
@@ -779,19 +888,36 @@ void Renderer::UpdateRendererContext(GLFWwindow* window)
 		m_defaultLuminance,
 		frameCtx.IsTemporalValid() && m_renderGraphState.IsTaaOn());
 
-	if (m_renderGraphState.IsNRDActive())
 	{
+		const bool nrdActive = m_renderGraphState.IsNRDActive();
+		const bool historyValid = frameCtx.IsTemporalValid() && !IsFirstFrame();
+		const float deltaSeconds = m_profiler.getStats().deltaSecondsRaw;
+
+		uint32_t radianceMask = 0u;
+		uint32_t shadowMask = 0u;
+
+		if (nrdActive && m_renderGraphState.RTReflectionsEnabled())
+			radianceMask |= NRDContext::ACTIVE_SPECULAR;
+
+		if (nrdActive && m_renderGraphState.RTGIEnabled())
+			radianceMask |= NRDContext::ACTIVE_DIFFUSE;
+
+		if (nrdActive && m_renderGraphState.RTShadowsEnabled())
+			shadowMask |= NRDContext::ACTIVE_SHADOW;
+
 		m_nrdReflectContext.SetFrameSettings(
 			sceneData,
 			m_bindlessImageTable,
-			m_profiler.getStats().deltaSecondsRaw,
-			frameCtx.IsTemporalValid() && !IsFirstFrame());
+			deltaSeconds,
+			historyValid,
+			radianceMask);
 
 		m_nrdShadowContext.SetFrameSettings(
 			sceneData,
 			m_bindlessImageTable,
-			m_profiler.getStats().deltaSecondsRaw,
-			frameCtx.IsTemporalValid() && !IsFirstFrame());
+			deltaSeconds,
+			historyValid,
+			shadowMask);
 	}
 
 	m_atmosphereState.Prepare(m_profiler.atmosphereSettings, m_frameNumber);
@@ -817,13 +943,11 @@ void Renderer::UpdateRendererContext(GLFWwindow* window)
 			std::max(m_profiler.atmosphereSkySettings.ground.w, 0.0f));
 	}
 
-	const bool worldProbeSSGIValid =
-		frameCtx.IsTemporalValid() &&
-		m_renderGraphState.InstancesActive() &&
-		!m_renderGraphState.IsWireframeOn() &&
-		debug.giMode == static_cast<uint32_t>(RD::GIMethod::VBGI);
+	// Rebuild off initial temporal history recovered from start
+	if (m_frameNumber == 100)
+		RequestWorldProbeReset();
 
-	UpdateWorldProbes(rtDirty, worldProbeSSGIValid, rawDt);
+	UpdateWorldProbes(rtDirty);
 
 	// ================================
 	// Scene uniform buffer creation
@@ -832,6 +956,7 @@ void Renderer::UpdateRendererContext(GLFWwindow* window)
 
 	// Vulkan requires a buffer created once its defined in used shader, even if that buffer isn't actually used.
 	frameCtx.AssignCSMUniform(m_allocator.AllocateUniform(scene.GetCSMData()), m_allocator);
+
 	frameCtx.AssignVolumetricShadowUniform(m_allocator.AllocateUniform(scene.GetVolumetricShadowInfo()), m_allocator);
 
 	// ===========================
@@ -1041,10 +1166,17 @@ bool Renderer::PrepareFrame()
 		m_profiler.gpuStats = *frameCtx.m_statsMapped;
 	}
 
-	if (m_luminanceMapped)
+	if (!m_luminanceMapped.empty())
 	{
-		vmaInvalidateAllocation(m_allocator.GetVma(), m_luminanceReadbackBuffer.m_allocation, 0, sizeof(m_luminanceSums));
-		m_luminanceSumsReadback = *m_luminanceMapped;
+		vmaInvalidateAllocation(
+			m_allocator.GetVma(),
+			m_luminanceReadbackBuffer.m_allocation,
+			0,
+			m_luminanceBufferSize);
+
+		m_luminanceSumsReadback.assign(
+			m_luminanceMapped.begin(),
+			m_luminanceMapped.end());
 	}
 
 	return m_resize.IsPending();
@@ -1114,6 +1246,10 @@ bool Renderer::SubmitFrame()
 		{
 			m_atmosphereState.MarkSubmitted(m_frameNumber);
 			OnWorldProbesSubmitted();
+			World::GetScene().OnVolumetricShadowSubmitted(
+				m_renderGraphState.VolumetricShadowRefresh() &&
+				m_renderGraphState.VolumetricFogActive());
+			World::GetScene().OnGIShadowSubmitted(m_renderGraphState.GIShadowRefresh());
 		}
 		else
 		{
@@ -1212,6 +1348,10 @@ bool Renderer::SubmitFrame()
 			{
 				m_atmosphereState.MarkSubmitted(m_frameNumber);
 				OnWorldProbesSubmitted();
+				World::GetScene().OnVolumetricShadowSubmitted(
+					m_renderGraphState.VolumetricShadowRefresh() &&
+					m_renderGraphState.VolumetricFogActive());
+				World::GetScene().OnGIShadowSubmitted(m_renderGraphState.GIShadowRefresh());
 			}
 			else
 			{
@@ -1252,7 +1392,7 @@ void Renderer::TickVramUsage()
 	}
 }
 
-bool Renderer::ResolveResize(Extents2D liveExtent)
+bool Renderer::ResolveResize(Extents2D liveExtent, JobSystem& jobSystem)
 {
 	//RESIZE_TRACE("[Resize] enter phase={} reason={} coalesced={} live={}x{} draw={}x{} gen={}",
 	//	ResizeCoordinator::ToString(m_resize.GetPhase()),
@@ -1287,7 +1427,7 @@ bool Renderer::ResolveResize(Extents2D liveExtent)
 
 	m_resize.EnterApply();
 	RESIZE_TRACE("[Resize] apply begin -> {}x{}", liveExtent.Width(), liveExtent.Height());
-	UpdateDisplayExtent(liveExtent);
+	UpdateDisplayExtent(liveExtent, jobSystem);
 	RESIZE_TRACE("[Resize] extent applied, rebuilding contexts");
 	RebuildFrameContexts();
 	RESIZE_TRACE("[Resize] rebuild end");
@@ -1381,8 +1521,7 @@ void Renderer::ValidateExtentCoherence()
 		hdrScene.Width(), hdrScene.Height(), w, h);
 }
 
-
-void Renderer::UpdateDisplayExtent(Extents2D newWindowExtent)
+void Renderer::UpdateDisplayExtent(Extents2D newWindowExtent, JobSystem& jobSystem)
 {
 	SetRenderExtent(newWindowExtent);
 
@@ -1409,22 +1548,11 @@ void Renderer::UpdateDisplayExtent(Extents2D newWindowExtent)
 
 	m_rtRayListLayout.Update(width, height);
 	m_clusterBufferSizes.UpdateClusterBufferSizes(width, height);
+
 	m_renderGraph.SetRenderExtent(m_renderExtent);
 	m_renderGraph.SetDisplayExtent(m_displayExtent);
 
 	m_bindlessImageTable.UpdateRenderTargets({ width, height, 1u }, m_allocator);
-
-	{
-		auto cmdGfxPool = m_device->GetThreadCommandPool(JobSystem::RENDER_THREAD, QueueType::Graphics);
-
-		m_device->RecordDeferredCommand([&](VkCommandBuffer cmd)
-			{
-				m_bindlessImageTable.TransitionRenderTargetsFromUndefined(cmd);
-			}, cmdGfxPool, QueueType::Graphics);
-
-		m_device->SubmitDeferredCommands(QueueType::Graphics);
-		m_device->GetGraphicsQueue().WaitIdle();
-	}
 
 	m_nrdReflectContext.Resize(
 		m_allocator,
@@ -1434,7 +1562,84 @@ void Renderer::UpdateDisplayExtent(Extents2D newWindowExtent)
 		m_allocator,
 		m_renderExtent);
 
+	// Luminance device + readback buffers are extent sized
 	{
+		if (!m_luminanceMapped.empty())
+		{
+			vmaUnmapMemory(m_allocator.GetVma(), m_luminanceReadbackBuffer.m_allocation);
+			m_luminanceMapped = {};
+		}
+
+		m_globalAddressTable.ClearGPUAddressBuffer(
+			RD::Renderer_Buffer::Luminance,
+			m_allocator);
+
+		if (m_luminanceReadbackBuffer.IsValid())
+		{
+			m_allocator.FreeBuffer(m_luminanceReadbackBuffer);
+			m_luminanceReadbackBuffer.Reset();
+		}
+
+		ResetLuminanceValues();
+
+		m_globalAddressTable.AddGPUBufferToAddressTable(
+			RD::Renderer_Buffer::Luminance,
+			m_luminanceBufferSize,
+			m_allocator);
+
+		m_luminanceReadbackBuffer = m_allocator.AllocateBuffer({
+			m_luminanceBufferSize,
+			Vulkan_BufferUsage::READ_BACK,
+			HeapType::Readback
+			});
+
+		void* mappedData = nullptr;
+		const VkResult mapResult = vmaMapMemory(
+			m_allocator.GetVma(),
+			m_luminanceReadbackBuffer.m_allocation,
+			&mappedData);
+		ASSERT(mapResult == VK_SUCCESS);
+
+		m_luminanceMapped = std::span<glm::vec4>(
+			static_cast<glm::vec4*>(mappedData),
+			m_luminanceBufferSize / sizeof(glm::vec4));
+	}
+
+	const size_t addressTableBytes = m_globalAddressTable.GPU_ADDRESS_TABLE_SIZE_GPU_BYTES;
+	ASSERT(addressTableBytes <= 65536u && (addressTableBytes % 4u) == 0u,
+		"Global address table %zu bytes exceeds vkCmdUpdateBuffer limits.", addressTableBytes);
+
+	jobSystem.SubmitJob([&](ThreadContext& threadCtx) {
+		auto cmdGfxPool = m_device->GetThreadCommandPool(JobSystem::RENDER_THREAD, QueueType::Graphics);
+
+		m_device->RecordDeferredCommand([&](VkCommandBuffer cmd)
+			{
+				m_bindlessImageTable.TransitionRenderTargetsFromUndefined(cmd);
+
+				vkCmdUpdateBuffer(
+					cmd,
+					m_globalAddressTable.GetTableBuffer().m_buffer,
+					0u,
+					addressTableBytes,
+					m_globalAddressTable.GetAddrPtrTable().data());
+
+				VkMemoryBarrier2 tableBarrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+				tableBarrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+				tableBarrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+				tableBarrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+				tableBarrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_UNIFORM_READ_BIT;
+
+				VkDependencyInfo tableDependency{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+				tableDependency.memoryBarrierCount = 1u;
+				tableDependency.pMemoryBarriers = &tableBarrier;
+				vkCmdPipelineBarrier2(cmd, &tableDependency);
+
+			}, cmdGfxPool, QueueType::Graphics);
+
+		m_device->SubmitDeferredCommands(QueueType::Graphics);
+		});
+
+	jobSystem.SubmitJob([&](ThreadContext& threadCtx) {
 		auto cmdCompPool = m_device->GetThreadCommandPool(JobSystem::RENDER_THREAD, QueueType::Compute);
 
 		m_device->RecordDeferredCommand([&](VkCommandBuffer cmd)
@@ -1444,10 +1649,17 @@ void Renderer::UpdateDisplayExtent(Extents2D newWindowExtent)
 			}, cmdCompPool, QueueType::Compute);
 
 		m_device->SubmitDeferredCommands(QueueType::Compute);
-		m_device->GetComputeQueue().WaitIdle();
-	}
+		});
+
+	jobSystem.Wait();
+	m_device->GetGraphicsQueue().WaitIdle();
+	m_device->GetComputeQueue().WaitIdle();
 
 	m_renderGraph.InvalidateTrackedLayouts();
+
+	World::GetScene().InvalidateVolumetricShadow();
+
+	World::GetScene().InvalidateGIShadow();
 
 	m_renderGraph.NotifyLayout(
 		RD::Renderer_RenderTarget::AtmosphereTransmittance,
@@ -1557,7 +1769,7 @@ void Renderer::BarrierDynamicBuffers(FrameContext& frameCtx, VkCommandBuffer cmd
 
 	if (frameCtx.IsLuminanceResetNeeded())
 	{
-		BufferBarriers::TransferWriteToComputeWrite(
+		BufferBarriers::TransferWriteToComputeRead(
 			cmd,
 			m_globalAddressTable.GetGPUBuffer(RD::Renderer_Buffer::Luminance),
 			m_device->GetContext());
@@ -1749,11 +1961,12 @@ void Renderer::Cleanup()
 
 	m_allocator.FreeBuffer(m_atmosphereResources_UBO);
 
-	if (m_luminanceMapped)
+	if (!m_luminanceMapped.empty())
 	{
 		vmaUnmapMemory(m_allocator.GetVma(), m_luminanceReadbackBuffer.m_allocation);
-		m_luminanceMapped = nullptr;
+		m_luminanceMapped = {};
 	}
+
 	m_allocator.FreeBuffer(m_luminanceReadbackBuffer);
 
 	m_bindlessImageTable.Shutdown(m_device->GetContext().device, m_allocator);

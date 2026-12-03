@@ -15,8 +15,7 @@ layout(set = PUSH_SET, binding = PUSH_BINDING_READ_1) uniform usampler2D visBuff
 layout(set = PUSH_SET, binding = PUSH_BINDING_READ_2) uniform sampler2D  gbAlbedoRough;
 layout(set = PUSH_SET, binding = PUSH_BINDING_READ_3) uniform usampler2D gbNormalMaterial;
 layout(set = PUSH_SET, binding = PUSH_BINDING_READ_4) uniform sampler2D  depthTex;
-layout(set = PUSH_SET, binding = PUSH_BINDING_READ_5) uniform sampler2D  aoFinal;
-layout(set = PUSH_SET, binding = PUSH_BINDING_READ_6) uniform sampler2D  contactShadowMask;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_5) uniform sampler2D  contactShadowMask;
 
 layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1, rgba16f) writeonly uniform image2D outColor;
 
@@ -62,11 +61,11 @@ void main()
 				result = vec3(unpackGBufferMetal(texelFetch(gbNormalMaterial, px, 0).r));
 				break;
 
-			case DBG_SSAO:
-				result = temporalOn
-					? vec3(texture(aoFinal, uv).a)
-					: vec3(texelFetch(aoFinal, ivec2(uv * vec2(textureSize(aoFinal, 0))), 0).a);
-				break;
+//			case DBG_SSAO:
+//				result = temporalOn
+//					? vec3(texture(aoFinal, uv).a)
+//					: vec3(texelFetch(aoFinal, ivec2(uv * vec2(textureSize(aoFinal, 0))), 0).a);
+//				break;
 
 			case DBG_SS_SHADOWS:
 				result = vec3(texture(contactShadowMask, uv).r);

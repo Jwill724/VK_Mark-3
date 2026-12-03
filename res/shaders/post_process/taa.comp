@@ -5,23 +5,60 @@
 #include "../include/common.glsl"
 #include "../include/depth.glsl"
 
-const float TAA_HISTORY_SECONDS     = 0.35;
+const float TAA_HISTORY_SECONDS     = 0.6;
 const float TAA_HISTORY_SECONDS_OIT = 0.09;
-const float TAA_MIN_FRAMES          = 8.0;
+
+const float TAA_MIN_FRAMES          = 16.0;
 const float TAA_MAX_HISTORY         = 128.0;
 const float TAA_CLAMP_FRESH         = 1.0;
+
 const float TAA_OIT_MIN_WEIGHT      = 1e-4;
 const float TAA_REACTIVE_FRAMES     = 2.0;
-const float TAA_SHADING_MIN_FRAMES  = 1.0;
+const float TAA_SHADING_MIN_FRAMES  = 4.0;
 const float TAA_SHADING_EPS         = 0.02;
 const float TAA_SHADING_BIAS        = 0.015;
 const float TAA_SHADING_BIAS_VIS    = 0.06;
 const float TAA_SHADING_MIN_COVER   = 0.1;
-const float TAA_SHADING_DOWNSCALE   = 8.0;
+const float TAA_SHADING_DOWNSCALE   = 4.0;
+const float TAA_SHADING_PLANAR_START = 0.005;
+const float TAA_SHADING_PLANAR_END   = 0.02;
+const float TAA_SHADING_COVER_START  = 0.75;
+
 const float TAA_VIS_SCALE_RATIO     = 0.5;
 const float TAA_FLOOR_DARK          = 0.05;
-const float TAA_SPATIAL_FRAMES      = 8.0;
+
+const float TAA_MOTION_FRAME_SCALE  = 1.0;
+
+const float TAA_SPATIAL_FRAMES      = 4.0;
 const float TAA_SPATIAL_DEPTH_REL   = 0.02;
+
+const float TAA_MOTION_SPATIAL_PX   = 4.0;
+const float TAA_MOTION_SPATIAL_MAX  = 0.35;
+
+const float TAA_LOCK_FRAMES         = 12.0; // integer, max 15 (packed state)
+const float TAA_LOCK_SIMILAR_REL    = 0.1;
+const float TAA_LOCK_SIMILAR_ABS    = 0.01;
+const float TAA_LOCK_MIN_CONTRAST   = 0.08;
+const float TAA_LOCK_KILL_START     = 0.25;
+const float TAA_LOCK_KILL_END       = 0.5;
+const float TAA_LOCK_DEPTH_REL      = 0.05;
+const float TAA_LOCK_DEPTH_MAX      = 60000.0;
+
+const float TAA_HISTORY_DEPTH_REL   = 0.08;
+const float TAA_RECON_DEPTH_REL     = 0.03;
+const float TAA_RECON_SLOPE_SCALE   = 2.0;
+const float TAA_RECON_MIN_WEIGHT    = 0.1;
+
+const float TAA_INSTABILITY_THRESH  = 0.02;
+const float TAA_INSTABILITY_FRAMES  = 8.0;
+const float TAA_INSTABILITY_BYPASS  = 0.8;
+const float TAA_STATE_LEVELS        = 16.0;
+
+const float TAA_REFLECTION_WEIGHT_GAIN    = 10.0;
+const float TAA_REFLECTION_HISTORY_FRAMES = 8.0;
+const float TAA_REFLECTION_CLAMP_GAMMA    = 0.75;
+
+const float TAA_GLOBAL_CHANGE_FRAMES = 4.0;
 
 const int TAA_TILE       = 16;
 const int TAA_HALO       = 2;
@@ -31,17 +68,8 @@ const int TAA_THREADS    = TAA_TILE * TAA_TILE;
 
 layout(local_size_x = 16, local_size_y = 16) in;
 
-layout(set = PUSH_SET, binding = PUSH_BINDING_READ_1)  uniform sampler2D inColorCurrent;
-layout(set = PUSH_SET, binding = PUSH_BINDING_READ_2)  uniform sampler2D inColorHistory;
-layout(set = PUSH_SET, binding = PUSH_BINDING_READ_3)  uniform sampler2D inVelocity;
-layout(set = PUSH_SET, binding = PUSH_BINDING_READ_4)  uniform sampler2D inDepth;
-layout(set = PUSH_SET, binding = PUSH_BINDING_READ_5)  uniform sampler2D inPrevDepth;
-layout(set = PUSH_SET, binding = PUSH_BINDING_READ_6)  uniform sampler2D inTransparentReveal;
-layout(set = PUSH_SET, binding = PUSH_BINDING_READ_7)  uniform sampler2D inTransparentAccum;
-layout(set = PUSH_SET, binding = PUSH_BINDING_READ_8)  uniform sampler2D inTransparentVelocity;
-layout(set = PUSH_SET, binding = PUSH_BINDING_READ_9)  uniform sampler2D inShadingCurrent;
-layout(set = PUSH_SET, binding = PUSH_BINDING_READ_10) uniform sampler2D inShadingHistory;
 layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1) writeonly uniform image2D outColorResolved;
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_2, rgba16f) writeonly uniform image2D outLockState;
 
 layout(push_constant) uniform TAAPush {
 	float invDeltaTime;
@@ -51,12 +79,60 @@ layout(push_constant) uniform TAAPush {
 	float sigmaFloor;
 	float shadingResponse;
 	float shadingRejectScale;
+	float motionClampTighten;
+	float staticVelocityPx;
+	float staticBypassMax;
+	float cameraStatic;
+	float lockStrength;
+	float cameraTranslating;
+	float cameraForwardDelta;
+	float lightingChange;
 } pc;
 
 shared vec4  sColor[TAA_TILE_COUNT];
 shared float sViewZ[TAA_TILE_COUNT];
 shared float sWeightTight[9];
 shared float sWeightWide[25];
+
+struct TAAInputs
+{
+	uint colorCurrent;
+	uint colorHistory;
+	uint velocity;
+	uint depth;
+	uint prevDepth;
+	uint transparentReveal;
+	uint transparentAccum;
+	uint transparentVelocity;
+	uint shadingCurrent;
+	uint shadingHistory;
+	uint lockHistory;
+	uint reconstructedPrevDepth;
+	uint reflectionMotion;
+};
+
+// parity matches TemporalHistory::Get*Slots: odd frame reads B, writes A
+TAAInputs resolveInputs(SceneData scene)
+{
+	RenderTargetIDs targets = scene.renderTargetIDs;
+	bool oddFrame = (scene.temporal.x & 1u) != 0u;
+
+	TAAInputs inputs;
+	inputs.colorCurrent           = targets.hdrSceneID;
+	inputs.colorHistory           = oddFrame ? targets.colorHistoryBID : targets.colorHistoryAID;
+	inputs.velocity               = targets.velocityID;
+	inputs.depth                  = targets.depthResolvedID;
+	inputs.prevDepth              = targets.prevDepthResolvedID;
+	inputs.transparentReveal      = targets.transparentRevealageID;
+	inputs.transparentAccum       = targets.transparentAccumulationID;
+	inputs.transparentVelocity    = targets.transparentVelocityAccumID;
+	inputs.shadingCurrent         = oddFrame ? targets.shadingLowAID : targets.shadingLowBID;
+	inputs.shadingHistory         = oddFrame ? targets.shadingLowBID : targets.shadingLowAID;
+	inputs.lockHistory            = oddFrame ? targets.taaFastHistoryBID : targets.taaFastHistoryAID;
+	inputs.reconstructedPrevDepth = targets.taaReconstructedPrevDepthID;
+	inputs.reflectionMotion       = targets.reflectionMotionID;
+	return inputs;
+}
 
 vec3 sanitize(vec3 c)
 {
@@ -100,7 +176,7 @@ vec3 clipToBox(vec3 center, vec3 extent, vec3 history, out float overshoot)
 	return (overshoot > 1.0) ? center + offset / overshoot : history;
 }
 
-vec3 sampleHistory(vec2 uv, vec2 resolution)
+vec3 sampleHistory(uint historyID, vec2 uv, vec2 resolution)
 {
 	vec2 samplePos = uv * resolution;
 	vec2 texPos1   = floor(samplePos - 0.5) + 0.5;
@@ -118,13 +194,121 @@ vec3 sampleHistory(vec2 uv, vec2 resolution)
 	vec2 texPos12 = (texPos1 + w2 / w12) * invRes;
 
 	vec3 result = vec3(0.0);
-	result += texture(inColorHistory, vec2(texPos12.x, texPos0.y )).rgb * w12.x * w0.y;
-	result += texture(inColorHistory, vec2(texPos0.x,  texPos12.y)).rgb * w0.x  * w12.y;
-	result += texture(inColorHistory, vec2(texPos12.x, texPos12.y)).rgb * w12.x * w12.y;
-	result += texture(inColorHistory, vec2(texPos3.x,  texPos12.y)).rgb * w3.x  * w12.y;
-	result += texture(inColorHistory, vec2(texPos12.x, texPos3.y )).rgb * w12.x * w3.y;
+	result += textureLod(TEX2D(historyID), vec2(texPos12.x, texPos0.y ), 0.0).rgb * w12.x * w0.y;
+	result += textureLod(TEX2D(historyID), vec2(texPos0.x,  texPos12.y), 0.0).rgb * w0.x  * w12.y;
+	result += textureLod(TEX2D(historyID), vec2(texPos12.x, texPos12.y), 0.0).rgb * w12.x * w12.y;
+	result += textureLod(TEX2D(historyID), vec2(texPos3.x,  texPos12.y), 0.0).rgb * w3.x  * w12.y;
+	result += textureLod(TEX2D(historyID), vec2(texPos12.x, texPos3.y ), 0.0).rgb * w12.x * w3.y;
 
-	return max(result / (w12.x + w12.y - w12.x * w12.y), vec3(0.0));
+	vec3 cubic = result / (w12.x + w12.y - w12.x * w12.y);
+
+	// de-ring: keep the cubic inside the range of the 4 nearest history texels
+	vec4 gatherR = textureGather(TEX2D(historyID), uv, 0);
+	vec4 gatherG = textureGather(TEX2D(historyID), uv, 1);
+	vec4 gatherB = textureGather(TEX2D(historyID), uv, 2);
+
+	vec3 nearestMin = vec3(
+		min(min(gatherR.x, gatherR.y), min(gatherR.z, gatherR.w)),
+		min(min(gatherG.x, gatherG.y), min(gatherG.z, gatherG.w)),
+		min(min(gatherB.x, gatherB.y), min(gatherB.z, gatherB.w)));
+
+	vec3 nearestMax = vec3(
+		max(max(gatherR.x, gatherR.y), max(gatherR.z, gatherR.w)),
+		max(max(gatherG.x, gatherG.y), max(gatherG.z, gatherG.w)),
+		max(max(gatherB.x, gatherB.y), max(gatherB.z, gatherB.w)));
+
+	return clamp(cubic, nearestMin, nearestMax);
+}
+
+float expectedPreviousViewZ(uint depthID, ivec2 pixel, vec2 uv, SceneData scene)
+{
+	float rawDepth = texelFetch(TEX2D(depthID), pixel, 0).r;
+	vec3  worldPos = reconstructWorldPosFromDepth(uv, rawDepth, scene.invProj, scene.invView).pos;
+	return max(-(scene.prevView * vec4(worldPos, 1.0)).z, 1e-3);
+}
+
+// bilinear history fetch weighted by how well each texel's previous depth matches this pixel's surface,
+// so foreground and background never blend across an edge in the history footprint
+vec3 sampleHistoryDepthAware(TAAInputs inputs, vec2 historyUV, ivec2 resolution, float expectedPrevZ, float linMult, float linAdd, out float footprintEdge)
+{
+	vec2  samplePos = historyUV * vec2(resolution) - 0.5;
+	ivec2 basePx    = ivec2(floor(samplePos));
+	vec2  f         = samplePos - vec2(basePx);
+	ivec2 maxPx     = resolution - 1;
+
+	ivec2 texelPx[4] = ivec2[4](
+		clamp(basePx,               ivec2(0), maxPx),
+		clamp(basePx + ivec2(1, 0), ivec2(0), maxPx),
+		clamp(basePx + ivec2(0, 1), ivec2(0), maxPx),
+		clamp(basePx + ivec2(1, 1), ivec2(0), maxPx));
+
+	float bilinear[4] = float[4](
+		(1.0 - f.x) * (1.0 - f.y),
+		f.x         * (1.0 - f.y),
+		(1.0 - f.x) * f.y,
+		f.x         * f.y);
+
+	float tolerance = expectedPrevZ * TAA_HISTORY_DEPTH_REL;
+
+	vec3  colorSum  = vec3(0.0);
+	float weightSum = 0.0;
+	float minZ      = 1e30;
+	float maxZ      = 0.0;
+
+	for (int i = 0; i < 4; ++i)
+	{
+		float prevZ = screenToViewDepth(texelFetch(TEX2D(inputs.prevDepth), texelPx[i], 0).r, linMult, linAdd);
+		minZ = min(minZ, prevZ);
+		maxZ = max(maxZ, prevZ);
+
+		float depthError  = (prevZ - expectedPrevZ) / tolerance;
+		float depthWeight = exp(-depthError * depthError);
+		float weight      = bilinear[i] * depthWeight;
+
+		colorSum  += sanitize(texelFetch(TEX2D(inputs.colorHistory), texelPx[i], 0).rgb) * weight;
+		weightSum += weight;
+	}
+
+	footprintEdge = smoothstep(TAA_HISTORY_DEPTH_REL, TAA_HISTORY_DEPTH_REL * 2.0, (maxZ - minZ) / max(minZ, 1e-3));
+
+	return (weightSum > 1e-5) ? colorSum / weightSum : vec3(-1.0);
+}
+
+bool lumaSimilar(float lumaA, float lumaB)
+{
+	return abs(lumaA - lumaB) <= max(lumaA, lumaB) * TAA_LOCK_SIMILAR_REL + TAA_LOCK_SIMILAR_ABS;
+}
+
+// thin feature: no 2x2 quad containing the centre is uniform with it, and the centre has real contrast
+float thinFeature(int ci)
+{
+	float centre      = sColor[ci].x;
+	float maxContrast = 0.0;
+
+	for (int y = -1; y <= 1; ++y) {
+		for (int x = -1; x <= 1; ++x) {
+			maxContrast = max(maxContrast, abs(sColor[ci + y * TAA_TILE_WIDTH + x].x - centre));
+		}
+	}
+
+	if (maxContrast < TAA_LOCK_MIN_CONTRAST) return 0.0;
+
+	const ivec2 quadDirs[4] = ivec2[4](ivec2(-1, -1), ivec2(1, -1), ivec2(-1, 1), ivec2(1, 1));
+
+	for (int q = 0; q < 4; ++q)
+	{
+		ivec2 dir = quadDirs[q];
+
+		float lumaX  = sColor[ci + dir.x].x;
+		float lumaY  = sColor[ci + dir.y * TAA_TILE_WIDTH].x;
+		float lumaXY = sColor[ci + dir.y * TAA_TILE_WIDTH + dir.x].x;
+
+		if (lumaSimilar(centre, lumaX) && lumaSimilar(centre, lumaY) && lumaSimilar(centre, lumaXY)) {
+			return 0.0;
+		}
+	}
+
+	return 1.0;
 }
 
 struct TransparentTap
@@ -133,17 +317,17 @@ struct TransparentTap
 	float coverage;
 };
 
-TransparentTap sampleTransparent(ivec2 pixel)
+TransparentTap sampleTransparent(TAAInputs inputs, ivec2 pixel)
 {
 	TransparentTap t;
 	t.velocity = vec2(0.0);
 	t.coverage = 0.0;
 
-	float coverage = 1.0 - saturate(texelFetch(inTransparentReveal, pixel, 0).r);
+	float coverage = 1.0 - saturate(texelFetch(TEX2D(inputs.transparentReveal), pixel, 0).r);
 	if (coverage <= 1e-4) return t;
 
-	vec4 accum = texelFetch(inTransparentAccum, pixel, 0);
-	vec2 vel   = texelFetch(inTransparentVelocity, pixel, 0).rg;
+	vec4 accum = texelFetch(TEX2D(inputs.transparentAccum), pixel, 0);
+	vec2 vel   = texelFetch(TEX2D(inputs.transparentVelocity), pixel, 0).rg;
 
 	if (any(isnan(accum)) || any(isinf(accum)) ||
 		any(isnan(vel))   || any(isinf(vel))   ||
@@ -154,15 +338,26 @@ TransparentTap sampleTransparent(ivec2 pixel)
 	return t;
 }
 
-float depthRejection(vec2 historyUV, vec2 currViewRange, float linMult, float linAdd)
+float depthRejection(uint prevDepthID, vec2 historyUV, vec2 currViewRange, float linMult, float linAdd, out float prevNearOut)
 {
-	vec4 g = textureGather(inPrevDepth, historyUV, 0);
+	vec4 gatherTL = textureGatherOffset(TEX2D(prevDepthID), historyUV, ivec2(-1, -1), 0);
+	vec4 gatherTR = textureGatherOffset(TEX2D(prevDepthID), historyUV, ivec2( 1, -1), 0);
+	vec4 gatherBL = textureGatherOffset(TEX2D(prevDepthID), historyUV, ivec2(-1,  1), 0);
+	vec4 gatherBR = textureGatherOffset(TEX2D(prevDepthID), historyUV, ivec2( 1,  1), 0);
 
-	float prevNear = screenToViewDepth(max(max(g.x, g.y), max(g.z, g.w)), linMult, linAdd);
-	float prevFar  = screenToViewDepth(min(min(g.x, g.y), min(g.z, g.w)), linMult, linAdd);
+	vec4 rawMax4 = max(max(gatherTL, gatherTR), max(gatherBL, gatherBR));
+	vec4 rawMin4 = min(min(gatherTL, gatherTR), min(gatherBL, gatherBR));
+
+	float rawNearest  = max(max(rawMax4.x, rawMax4.y), max(rawMax4.z, rawMax4.w));
+	float rawFarthest = min(min(rawMin4.x, rawMin4.y), min(rawMin4.z, rawMin4.w));
+
+	float prevNear = screenToViewDepth(rawNearest,  linMult, linAdd);
+	float prevFar  = screenToViewDepth(rawFarthest, linMult, linAdd);
 
 	float currNear = currViewRange.x;
 	float currFar  = currViewRange.y;
+
+	prevNearOut = prevNear;
 
 	float gap       = max(prevNear - currFar, currNear - prevFar);
 	float tolerance = max(max(currFar - currNear, prevFar - prevNear), currNear * 0.02);
@@ -170,48 +365,131 @@ float depthRejection(vec2 historyUV, vec2 currViewRange, float linMult, float li
 	return saturate((gap / tolerance - 1.0) * pc.depthRejectScale);
 }
 
-float shadingRejection(vec2 uv, vec2 historyUV, vec2 uvScale, float histScale)
+// FSR 2 style depth clip: current depth was scattered into previous-frame space (nearest wins).
+// If a nearer current surface also maps to where this pixel came from, this pixel was hidden last frame.
+float reconstructedDisocclusion(TAAInputs inputs, ivec2 pixel, ivec2 resolution, float centreViewZ, float linMult, float linAdd, float requiredSeparation)
 {
-	vec3 sc = texture(inShadingCurrent, uv * uvScale).rgb;
-	if (sc.b < TAA_SHADING_MIN_COVER) return 0.0;
+	vec2  ownVelocity = texelFetch(TEX2D(inputs.velocity), pixel, 0).rg;
+	vec2  prevPos     = (vec2(pixel) + 0.5) - ownVelocity * vec2(resolution) - 0.5;
+	ivec2 basePx      = ivec2(floor(prevPos));
+	vec2  f           = prevPos - vec2(basePx);
 
-	vec2 curr = sc.rg / sc.b;
+	ivec2 tapOffsets[4] = ivec2[4](ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(1, 1));
+	float tapWeights[4] = float[4](
+		(1.0 - f.x) * (1.0 - f.y),
+		f.x         * (1.0 - f.y),
+		(1.0 - f.x) * f.y,
+		f.x         * f.y);
 
-	vec2 hUV = historyUV * uvScale;
-	vec4 gL  = textureGather(inShadingHistory, hUV, 0) * histScale;
-	vec4 gV  = textureGather(inShadingHistory, hUV, 1);
-	vec4 gC  = textureGather(inShadingHistory, hUV, 2);
-
-	vec2  lo      = vec2( 1e30);
-	vec2  hi      = vec2(-1e30);
-	float lumaSum = 0.0;
-	float count   = 0.0;
+	float clipSum   = 0.0;
+	float weightSum = 0.0;
 
 	for (int i = 0; i < 4; ++i)
 	{
-		if (gC[i] < TAA_SHADING_MIN_COVER) continue;
+		ivec2 tapPx = basePx + tapOffsets[i];
+		if (any(lessThan(tapPx, ivec2(0))) || any(greaterThanEqual(tapPx, resolution))) continue;
+		if (tapWeights[i] < TAA_RECON_MIN_WEIGHT) continue;
 
-		vec2 h = vec2(gL[i], gV[i]) / gC[i];
-		lo = min(lo, h);
-		hi = max(hi, h);
-		lumaSum += h.x;
-		count   += 1.0;
+		uint depthBits = texelFetch(TEXU2D(inputs.reconstructedPrevDepth), tapPx, 0).r;
+		if (depthBits == 0u) continue;
+
+		float nearestZ  = screenToViewDepth(uintBitsToFloat(depthBits), linMult, linAdd);
+		float depthDiff = centreViewZ - nearestZ;
+		float required  = requiredSeparation;
+
+		float tapClip = (depthDiff > required) ? 1.0 - pow(saturate(required / depthDiff), 2.0) : 0.0;
+
+		clipSum   += tapClip * tapWeights[i];
+		weightSum += tapWeights[i];
 	}
 
-	if (count == 0.0) return 0.0;
+	return (weightSum > 0.0) ? saturate(clipSum / weightSum) : 0.0;
+}
 
-	vec2 outside = max(max(lo - curr, curr - hi), vec2(0.0));
+// slope of this pixel's own surface: per axis the smaller one-sided difference, so an adjacent edge doesn't count
+float localDepthSlope(int ci)
+{
+	float centre = sViewZ[ci];
 
-	float lumaDelta  = outside.x / (curr.x + lumaSum / count + TAA_SHADING_EPS);
-	float lumaReject = saturate((lumaDelta - TAA_SHADING_BIAS)     * pc.shadingRejectScale);
-	float visReject  = saturate((outside.y - TAA_SHADING_BIAS_VIS) * pc.shadingRejectScale * TAA_VIS_SCALE_RATIO);
+	float slopeX = min(abs(sViewZ[ci - 1] - centre), abs(sViewZ[ci + 1] - centre));
+	float slopeY = min(abs(sViewZ[ci - TAA_TILE_WIDTH] - centre), abs(sViewZ[ci + TAA_TILE_WIDTH] - centre));
 
-	return max(lumaReject, visReject);
+	return max(slopeX, slopeY);
+}
+
+float shadingRejection(TAAInputs inputs, vec2 uv, vec2 historyUV, vec2 uvScale, float histScale, float staticness)
+{
+	vec3 currentSignal = textureLod(TEX2D(inputs.shadingCurrent), uv * uvScale, 0.0).rgb;
+	if (currentSignal.b < TAA_SHADING_MIN_COVER) return 0.0;
+
+	vec2  current       = currentSignal.rg / currentSignal.b;
+	float coverageTrust = smoothstep(TAA_SHADING_COVER_START, 1.0, currentSignal.b);
+
+	// direct: reprojected history at the same spot (exact when nothing moves)
+	vec3  historySignal = textureLod(TEX2D(inputs.shadingHistory), historyUV * uvScale, 0.0).rgb;
+	vec2  directDelta   = vec2(0.0);
+
+	if (historySignal.b >= TAA_SHADING_MIN_COVER)
+	{
+		vec2 history = vec2(historySignal.r * histScale, historySignal.g) / historySignal.b;
+		directDelta  = abs(current - history);
+		directDelta.x /= (current.x + history.x + TAA_SHADING_EPS);
+	}
+
+	// range: outside every neighbouring history block (tolerates content sliding across the block grid)
+	vec2 historyUVScaled = historyUV * uvScale;
+	vec4 gatherLuma  = textureGather(TEX2D(inputs.shadingHistory), historyUVScaled, 0) * histScale;
+	vec4 gatherVis   = textureGather(TEX2D(inputs.shadingHistory), historyUVScaled, 1);
+	vec4 gatherCover = textureGather(TEX2D(inputs.shadingHistory), historyUVScaled, 2);
+
+	vec2  rangeLow  = vec2( 1e30);
+	vec2  rangeHigh = vec2(-1e30);
+	float lumaSum   = 0.0;
+	float count     = 0.0;
+
+	for (int i = 0; i < 4; ++i)
+	{
+		if (gatherCover[i] < TAA_SHADING_MIN_COVER) continue;
+
+		vec2 neighbour = vec2(gatherLuma[i], gatherVis[i]) / gatherCover[i];
+		rangeLow  = min(rangeLow, neighbour);
+		rangeHigh = max(rangeHigh, neighbour);
+		lumaSum  += neighbour.x;
+		count    += 1.0;
+	}
+
+	vec2 rangeDelta = vec2(0.0);
+
+	if (count > 0.0)
+	{
+		rangeDelta    = max(max(rangeLow - current, current - rangeHigh), vec2(0.0));
+		rangeDelta.x /= (current.x + lumaSum / count + TAA_SHADING_EPS);
+	}
+
+	vec2 delta = mix(rangeDelta, directDelta, staticness);
+
+	float lumaReject = saturate((delta.x - TAA_SHADING_BIAS)     * pc.shadingRejectScale);
+	float visReject  = saturate((delta.y - TAA_SHADING_BIAS_VIS) * pc.shadingRejectScale * TAA_VIS_SCALE_RATIO);
+
+	return max(lumaReject, visReject) * coverageTrust;
+}
+
+// planar surfaces have linear 1/z in screen space; foliage and silhouettes don't
+float shadingSurfaceTrust(int ci)
+{
+	float centre = 1.0 / sViewZ[ci];
+	float curvX  = abs(1.0 / sViewZ[ci - 1] + 1.0 / sViewZ[ci + 1] - 2.0 * centre);
+	float curvY  = abs(1.0 / sViewZ[ci - TAA_TILE_WIDTH] + 1.0 / sViewZ[ci + TAA_TILE_WIDTH] - 2.0 * centre);
+
+	float curvature = max(curvX, curvY) / max(centre, 1e-7);
+
+	return 1.0 - smoothstep(TAA_SHADING_PLANAR_START, TAA_SHADING_PLANAR_END, curvature);
 }
 
 void main()
 {
-	SceneData scene = getSceneData();
+	SceneData scene  = getSceneData();
+	TAAInputs inputs = resolveInputs(scene);
 
 	const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
 	const ivec2 res   = ivec2(scene.renderExtentSize.xy);
@@ -222,7 +500,7 @@ void main()
 	const float histScale    = getPreExposureDelta();
 	const bool  historyValid = scene.temporal.y != 0u;
 
-	const vec2 shadingUVScale = outRes / (vec2(textureSize(inShadingCurrent, 0)) * TAA_SHADING_DOWNSCALE);
+	const vec2 shadingUVScale = outRes / (vec2(textureSize(TEX2D(inputs.shadingCurrent), 0)) * TAA_SHADING_DOWNSCALE);
 
 	const float linMult = scene.depthLinearizeMult;
 	const float linAdd  = scene.depthLinearizeAdd;
@@ -238,10 +516,10 @@ void main()
 		ivec2 local = ivec2(int(i) % TAA_TILE_WIDTH, int(i) / TAA_TILE_WIDTH);
 		ivec2 src   = clamp(tileBase + local, ivec2(0), res - 1);
 
-		vec4 c = texelFetch(inColorCurrent, src, 0);
+		vec4 c = texelFetch(TEX2D(inputs.colorCurrent), src, 0);
 
 		sColor[i] = vec4(toWorkingSpace(sanitize(c.rgb)), c.a);
-		sViewZ[i] = screenToViewDepth(texelFetch(inDepth, src, 0).r, linMult, linAdd);
+		sViewZ[i] = screenToViewDepth(texelFetch(TEX2D(inputs.depth), src, 0).r, linMult, linAdd);
 	}
 
 	if (tid < 9u)
@@ -279,17 +557,40 @@ void main()
 		}
 	}
 
-	vec2 velocity = texelFetch(inVelocity, nearestPx, 0).rg;
+	vec2 velocity = texelFetch(TEX2D(inputs.velocity), nearestPx, 0).rg;
 
-	TransparentTap trans = sampleTransparent(pixel);
+	TransparentTap trans = sampleTransparent(inputs, pixel);
 	velocity = mix(velocity, trans.velocity, trans.coverage);
 
-	vec2  historyUV = uv - velocity;
-	float motion    = saturate(length(velocity * outRes) * pc.invDeltaTime * pc.motionSpeedScale);
+	vec2  historyUV  = uv - velocity;
+	float velocityPx = length(velocity * outRes);
+	float motion     = saturate(velocityPx * pc.invDeltaTime * pc.motionSpeedScale);
+	float staticness = pc.cameraStatic * (1.0 - saturate(velocityPx / pc.staticVelocityPx));
+
+	vec4  reflectionMotion = texelFetch(TEX2D(inputs.reflectionMotion), pixel, 0);
+	float reflectionWeight = saturate(reflectionMotion.z * TAA_REFLECTION_WEIGHT_GAIN) * (1.0 - trans.coverage);
+	float reflectionMoving = reflectionWeight * saturate(pc.cameraTranslating);
+
+	vec2 colorHistoryUV = uv - mix(velocity, reflectionMotion.xy, reflectionWeight);
+
+	bool colorOffscreen =
+		any(lessThan(colorHistoryUV, vec2(0.0))) ||
+		any(greaterThan(colorHistoryUV, vec2(1.0)));
 
 	// 2. moments and tight filter
+	float neighbourMaxLuma = 0.0;
+
+	for (int y = -1; y <= 1; ++y) {
+		for (int x = -1; x <= 1; ++x) {
+			if (x == 0 && y == 0) continue;
+			neighbourMaxLuma = max(neighbourMaxLuma, sColor[ci + y * TAA_TILE_WIDTH + x].x);
+		}
+	}
+
 	vec3  m1 = vec3(0.0);
 	vec3  m2 = vec3(0.0);
+	vec3  neighbourMin = vec3( 1e30);
+	vec3  neighbourMax = vec3(-1e30);
 	vec3  tight  = vec3(0.0);
 	float tightW = 0.0;
 
@@ -300,6 +601,12 @@ void main()
 
 			m1 += c;
 			m2 += c * c;
+			neighbourMin = min(neighbourMin, c);
+			neighbourMax = max(neighbourMax, c);
+
+			if (x == 0 && y == 0 && c.x > neighbourMaxLuma) {
+				c *= neighbourMaxLuma / max(c.x, 1e-5);
+			}
 
 			tight  += c * w;
 			tightW += w;
@@ -311,31 +618,118 @@ void main()
 
 	bool offscreen = any(lessThan(historyUV, vec2(0.0))) || any(greaterThan(historyUV, vec2(1.0)));
 
-	float targetFrames = clamp(
+	float baseTargetFrames = clamp(
 		mix(TAA_HISTORY_SECONDS, TAA_HISTORY_SECONDS_OIT, trans.coverage) * pc.invDeltaTime,
 		TAA_MIN_FRAMES, TAA_MAX_HISTORY);
 
+	float targetFrames = mix(baseTargetFrames, TAA_MAX_HISTORY, staticness * (1.0 - trans.coverage));
+
+	float lockDetected = thinFeature(ci) * (1.0 - trans.coverage);
+
 	// 3. history length and rejection
-	float frames = 0.0;
+	float frames   = 0.0;
+	float lockKill = 1.0;
+	float shadingReject = 0.0;
+	float lockPrevFrames = 0.0;
+	float instabilityPrev = 0.0;
+	float lockPrevZ = 0.0;
+	float lumaN1 = sColor[ci].x;
+	float lumaN2 = sColor[ci].x;
+	float prevNearZ = 1e30;
+	float centreExpectedPrevZ = 0.0;
 
 	if (historyValid && !offscreen)
 	{
-		vec4 gathered = textureGather(inColorHistory, historyUV, 3);
-		frames = min(min(gathered.x, gathered.y), min(gathered.z, gathered.w)) * TAA_MAX_HISTORY;
+		vec4  gathered     = textureGather(TEX2D(inputs.colorHistory), historyUV, 3);
+		float gatheredMin  = min(min(gathered.x, gathered.y), min(gathered.z, gathered.w));
+		float centreFrames = texelFetch(TEX2D(inputs.colorHistory), pixel, 0).a;
 
-		float rejected      = max(motion, depthRejection(historyUV, vec2(viewZMin, viewZMax), linMult, linAdd));
-		float shadingReject = shadingRejection(uv, historyUV, shadingUVScale, histScale);
+		frames = mix(gatheredMin, centreFrames, staticness) * TAA_MAX_HISTORY;
 
-		float reactive       = sColor[ci].a;
-		float reactiveFrames = mix(targetFrames, TAA_REACTIVE_FRAMES,    reactive);
-		float shadingFrames  = mix(targetFrames, TAA_SHADING_MIN_FRAMES, shadingReject);
+		float skyViewZ   = linMult / linAdd;
+		bool  currAllSky = viewZMin >= skyViewZ * 0.999;
+		vec4  prevGather = textureGather(TEX2D(inputs.prevDepth), historyUV, 0);
+		bool  prevAllGeo = all(greaterThan(prevGather, vec4(0.0)));
 
-		frames = min(frames, min(reactiveFrames, shadingFrames)) * (1.0 - rejected);
+		float skyDisocclusion = (currAllSky && prevAllGeo) ? (1.0 - pc.cameraStatic) : 0.0;
+
+		// current depth range moved into previous view space so it's comparable with the previous depth
+		centreExpectedPrevZ = expectedPreviousViewZ(inputs.depth, pixel, uv, scene);
+
+		bool centreIsSky = sViewZ[ci] >= skyViewZ * 0.999
+		                || isnan(centreExpectedPrevZ)
+		                || isinf(centreExpectedPrevZ);
+
+		float prevDepthShift = centreIsSky ? 0.0 : centreExpectedPrevZ - sViewZ[ci];
+		vec2  prevViewRange  = vec2(viewZMin, viewZMax) + prevDepthShift;
+
+		float reconRequired     = max(sViewZ[ci] * TAA_RECON_DEPTH_REL, localDepthSlope(ci) * TAA_RECON_SLOPE_SCALE);
+		float reconDisocclusion = reconstructedDisocclusion(inputs, pixel, res, sViewZ[ci], linMult, linAdd, reconRequired);
+
+		float rejected = max(
+			max(depthRejection(inputs.prevDepth, historyUV, prevViewRange, linMult, linAdd, prevNearZ), skyDisocclusion),
+			reconDisocclusion);
+
+		ivec2 lockPx      = clamp(ivec2(historyUV * outRes), ivec2(0), res - 1);
+		vec4  stateTap    = texelFetch(TEX2D(inputs.lockHistory), lockPx, 0);
+		float packedState = floor(stateTap.r + 0.5);
+
+		lockPrevFrames  = floor(packedState / TAA_STATE_LEVELS);
+		instabilityPrev = (packedState - lockPrevFrames * TAA_STATE_LEVELS) / (TAA_STATE_LEVELS - 1.0);
+		lockPrevZ       = stateTap.g;
+
+		shadingReject = shadingRejection(inputs, uv, historyUV, shadingUVScale, histScale, staticness) * shadingSurfaceTrust(ci);
+
+		float reactive         = sColor[ci].a;
+		float reactiveFrames   = mix(targetFrames, TAA_REACTIVE_FRAMES,    reactive);
+		float shadingFrames    = mix(targetFrames, TAA_SHADING_MIN_FRAMES, shadingReject);
+		float motionFrames     = mix(targetFrames, targetFrames * TAA_MOTION_FRAME_SCALE, motion);
+		float globalFrames     = mix(targetFrames, TAA_GLOBAL_CHANGE_FRAMES, pc.lightingChange);
+		float reflectionFrames = mix(targetFrames, TAA_REFLECTION_HISTORY_FRAMES, reflectionMoving);
+
+		float cappedFrames = min(min(min(min(reactiveFrames, shadingFrames), motionFrames), globalFrames), reflectionFrames);
+
+		frames = min(frames, cappedFrames) * (1.0 - rejected);
+
+		lockKill = max(max(max(rejected, shadingReject), reactive), reflectionMoving);
+
+		if (rejected < 0.5)
+		{
+			lumaN1 = stateTap.b;
+			lumaN2 = stateTap.a;
+		}
 	}
+
+	// 3b. thin-feature lock: survives the jitter phases that miss the feature, dies on real change
+	// a lock only survives if its surface is still inside this pixel's 3x3 depth span
+	float lockExpectedZ = lockPrevZ - pc.cameraForwardDelta;
+	float lockOutside   = max(max(viewZMin - lockExpectedZ, lockExpectedZ - viewZMax), 0.0) / max(lockExpectedZ, 1e-3);
+	float lockDepthKeep = 1.0 - smoothstep(TAA_LOCK_DEPTH_REL, TAA_LOCK_DEPTH_REL * 2.0, lockOutside);
+
+	float lockKeep       = 1.0 - smoothstep(TAA_LOCK_KILL_START, TAA_LOCK_KILL_END, lockKill);
+	float lockKeepFrames = (lockKeep * lockDepthKeep > 0.5) ? max(lockPrevFrames - 1.0, 0.0) : 0.0;
+	float lockDecayed    = lockKeepFrames / TAA_LOCK_FRAMES;
+	float lockFrames     = (lockDetected > 0.0) ? TAA_LOCK_FRAMES : lockKeepFrames;
+	float lockViewZ      = min((lockDetected > 0.0) ? sViewZ[ci] : lockExpectedZ, TAA_LOCK_DEPTH_MAX);
+
+	// 3c. luma instability: the input flips direction frame to frame (jitter, noise), as opposed to changing
+	float lumaCurrent  = sColor[ci].x;
+	float deltaPrev    = lumaN1 - lumaN2;
+	float deltaCurrent = lumaCurrent - lumaN1;
+
+	bool  flipped = (deltaPrev * deltaCurrent < 0.0)
+	             && abs(deltaPrev)    > TAA_INSTABILITY_THRESH
+	             && abs(deltaCurrent) > TAA_INSTABILITY_THRESH;
+
+	float instability = flipped ? 1.0 : max(instabilityPrev - 1.0 / TAA_INSTABILITY_FRAMES, 0.0);
+	instability *= lockKeep;
 
 	// 4. spatial fallback only where confidence is low
 	vec3  current = tight / max(tightW, 1e-5);
 	float spatial = 1.0 - saturate(frames / TAA_SPATIAL_FRAMES);
+
+	float motionSpatial = saturate(velocityPx / TAA_MOTION_SPATIAL_PX) * TAA_MOTION_SPATIAL_MAX;
+	spatial = max(spatial, motionSpatial * (1.0 - staticness));
 
 	if (spatial > 0.0)
 	{
@@ -359,26 +753,66 @@ void main()
 	}
 
 	// 5. constrain
-	float trust = frames / targetFrames;
+	float trust       = saturate(frames / baseTargetFrames);
+	float staticTrust = min(staticness * trust, pc.staticBypassMax);
+
+	float lockContribution = lockDecayed * pc.lockStrength * saturate(frames / TAA_SPATIAL_FRAMES);
+	float instabilityContribution = instability * TAA_INSTABILITY_BYPASS * saturate(frames / TAA_SPATIAL_FRAMES);
+	float clampBypass = max(max(staticTrust * (1.0 - shadingReject), lockContribution), instabilityContribution)
+		* (1.0 - pc.lightingChange)
+		* (1.0 - reflectionMoving);
 
 	float t        = clamp(mean.x, 0.0, 1.0);
 	vec3  boxFloor = vec3(pc.sigmaFloor * max(t * (1.0 - t), TAA_FLOOR_DARK));
-	vec3  extent   = max(sigma * mix(TAA_CLAMP_FRESH, pc.clampGamma, trust), boxFloor);
+
+	float trustGamma  = mix(TAA_CLAMP_FRESH, pc.clampGamma, trust);
+	float motionGamma = max(trustGamma * mix(1.0, pc.motionClampTighten, motion), TAA_CLAMP_FRESH);
+
+	float reflectionGamma = mix(1.0, TAA_REFLECTION_CLAMP_GAMMA, reflectionMoving);
+
+	vec3 extent = max(sigma * motionGamma * reflectionGamma, boxFloor);
 
 	// 6. blend
 	vec3  history   = mean;
 	float overshoot = 0.0;
 
-	if (frames > 0.0)
+	if (frames > 0.0 && !colorOffscreen)
 	{
-		vec3 historyRaw = toWorkingSpace(sanitize(sampleHistory(historyUV, outRes)) * histScale);
-		history = clipToBox(mean, extent, historyRaw, overshoot);
+		vec3 historyLinear = sanitize(sampleHistory(inputs.colorHistory, colorHistoryUV, outRes));
+
+		if (pc.cameraStatic < 0.5)
+		{
+			float footprintEdge = 0.0;
+
+			vec3 historyEdge = sampleHistoryDepthAware(inputs, colorHistoryUV, res, centreExpectedPrevZ, linMult, linAdd, footprintEdge);
+
+			if (historyEdge.x >= 0.0)
+			{
+				historyLinear = mix(historyLinear, historyEdge, footprintEdge * (1.0 - reflectionWeight));
+			}
+		}
+
+		vec3 historyRaw     = toWorkingSpace(historyLinear * histScale);
+		vec3 historyClipped = clipToBox(mean, extent, historyRaw, overshoot);
+
+		historyClipped = mix(
+			historyClipped,
+			clamp(historyClipped, neighbourMin, neighbourMax),
+			reflectionMoving);
+
+		history = mix(historyClipped, historyRaw, clampBypass);
 	}
 
-	float blend = max(1.0 / (frames + 1.0), saturate((overshoot - 1.0) * pc.shadingResponse));
+	float overshootBoost = saturate((overshoot - 1.0) * pc.shadingResponse) * (1.0 - clampBypass);
+	float blend          = max(1.0 / (frames + 1.0), overshootBoost);
 
 	vec3 resolved = fromWorkingSpace(mix(history, current, blend));
 
 	imageStore(outColorResolved, pixel,
 		vec4(min(resolved, vec3(COLOR_HISTORY_MAX)), min(frames + 1.0, targetFrames) / TAA_MAX_HISTORY));
+
+	float instabilityQ = floor(instability * (TAA_STATE_LEVELS - 1.0) + 0.5);
+	float packedOut    = lockFrames * TAA_STATE_LEVELS + instabilityQ;
+
+	imageStore(outLockState, pixel, vec4(packedOut, lockViewZ, lumaCurrent, lumaN1));
 }

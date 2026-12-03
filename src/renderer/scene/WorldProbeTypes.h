@@ -12,7 +12,6 @@ inline constexpr uint32_t WORLD_PROBE_SCROLL_QUEUE = 0u;
 inline constexpr uint32_t WORLD_PROBE_FULL_QUEUE = 1u;
 inline constexpr uint32_t WORLD_PROBE_RELIGHT_QUEUE = 2u;
 inline constexpr uint32_t WORLD_PROBE_QUARTER_SCROLL = 1u;
-inline constexpr uint32_t WORLD_PROBE_SSGI_VALID = 2u;
 
 struct alignas(16) WorldProbeCascadeDesc
 {
@@ -55,7 +54,7 @@ struct alignas(16) WorldProbeTraceSummary
 };
 struct alignas(16) WorldProbePush
 {
-	glm::uvec4 update{ 0u }; // phase/queue, explicit reset, SSGI valid, reserved
+	glm::uvec4 update{ 0u }; // phase/queue, explicit reset, reserved, frame
 };
 struct alignas(16) WorldProbeDebugPush
 {
@@ -141,11 +140,14 @@ inline constexpr size_t GetWorldProbeVisibilityBytes() noexcept
 {
 	return size_t(1280u) * 800u * 2u;
 }
+inline constexpr size_t GetWorldProbeRadianceBytes() noexcept
+{
+	return size_t(1280u) * 800u * 8u;
+}
 
 struct WorldProbeSettings
 {
 	bool enabled = true;
-	bool injectSSGI = true;
 	bool pauseUpdates = false;
 	bool freezeClipmaps = false;
 	bool followCamera = true;
@@ -153,7 +155,7 @@ struct WorldProbeSettings
 	bool quarterResolutionScrollIn = true;
 	glm::vec3 anchor{ 0.0f };
 	glm::vec3 centerBias{ 0.0f };
-	float baseSpacing = 3.0f;
+	float baseSpacing = 2.0f;
 	float spacingMultiplier = 2.0f;
 	float viewForwardBias = 0.5f;
 	float scrollHysteresis = 0.5f;
@@ -171,10 +173,6 @@ struct WorldProbeSettings
 	float relocationReturnStep = 0.1f;
 	float relocationCellMargin = 0.01f;
 	float relocationMoveEpsilon = 0.01f;
-	float bounceUpdateRate = 0.25f;
-	float confidenceHalfLife = 4.0f;
-	float minSampleConfidence = 0.25f;
-	float injectionRadius = 6.0f;
 	bool debugDraw = false;
 	bool debugShowInactive = true;
 	uint32_t debugMode = 0u;
@@ -183,18 +181,8 @@ struct WorldProbeSettings
 	float debugMaxDistance = 80.0f;
 	float debugIntensity = 1.0f;
 
-	bool reconstructDirectFallback = true;
-	bool reconstructDebugView = false;
 	bool cacheFog = true;
 	bool cacheTransparency = true;
-};
-
-struct alignas(16) WorldProbeReconstructPush
-{
-	uint32_t directFallback = 1u;
-	uint32_t debugView = 0u;
-	uint32_t pad0 = 0u;
-	uint32_t pad1 = 0u;
 };
 
 struct alignas(16) WorldProbeCachePush
@@ -213,6 +201,12 @@ struct WorldProbeCascadeRuntimeState
 	bool hasBase = false;
 };
 
+struct WorldProbeLightingSweep
+{
+	uint32_t lastSkyRevision = 0u;
+	uint32_t framesRemaining = 0u;
+};
+
 struct WorldProbeRuntimeState
 {
 	std::array<WorldProbeCascadeRuntimeState, RendererDefinitions::WORLD_PROBE_CASCADE_COUNT> cascades{};
@@ -227,8 +221,73 @@ struct WorldProbeRuntimeState
 	bool wasEnabled = false;
 	bool framePrepared = false;
 	std::array<glm::vec4, 11> skyInputs{};
+	// Sun state at the last sky revision bump; motion is measured against it, not frame to frame.
+	glm::vec3 sunReferenceDirection{ 0.0f, 1.0f, 0.0f };
+	glm::vec4 sunReferenceColor{ 0.0f };
+	WorldProbeLightingSweep lightingSweep{};
 	static bool SameProbeVector(const glm::vec4& a, const glm::vec4& b) noexcept
 	{
 		return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
 	}
 };
+
+struct alignas(16) WPTracePush
+{
+	RTShadowParams shadow{};
+	glm::uvec4 update{ 0u };
+	uint32_t brdfID = UINT32_MAX;
+	uint32_t maxLights = 4u;
+	float    probeFeedback = 0.9f;
+	float    hitMipBias = 3.0f;
+};
+
+struct alignas(16) RTGIPush
+{
+	glm::vec2 halfResSize{ 0.0f };
+	glm::vec2 halfResTexel{ 0.0f };
+
+	RTShadowParams shadow{};
+
+	float    maxRayT = 50.0f;
+	float    probeFeedback = 0.9f;
+	float    hitMipBias = 2.0f;
+	uint32_t hilbertLutID = UINT32_MAX;
+
+	uint32_t brdfID = UINT32_MAX;
+	uint32_t maxLights = 4u;        // RIS light candidates per hit
+	uint32_t flags = 7u;            // bit0 radiance cache, bit1 temporal, bit2 spatial, bit3 validation, bit4 screen trace
+	float    nearFieldScale = 3.0f;
+};
+
+struct alignas(16) RTGISpatialPush
+{
+	glm::vec2 halfResSize{ 0.0f };
+	glm::vec2 halfResTexel{ 0.0f };
+
+	float rayTMin = 0.0f;
+	float rayBias = 0.0f;
+	float normalBias = 0.0f;
+	float spatialRadius = 12.0f;  // half-res pixels
+
+	uint32_t hilbertLutID = 0u;
+	uint32_t neighborCount = 5u;
+	uint32_t flags = 7u;
+	uint32_t pad0 = 0u;
+};
+
+static_assert(offsetof(WPTracePush, update) == 80);
+static_assert(offsetof(WPTracePush, brdfID) == 96);
+static_assert(offsetof(WPTracePush, probeFeedback) == 104);
+static_assert(offsetof(WPTracePush, hitMipBias) == 108);
+static_assert(sizeof(WPTracePush) == 112);
+
+static_assert(offsetof(RTGIPush, shadow) == 16);
+static_assert(offsetof(RTGIPush, maxRayT) == 96);
+static_assert(offsetof(RTGIPush, brdfID) == 112);
+static_assert(offsetof(RTGIPush, nearFieldScale) == 124);
+static_assert(sizeof(RTGIPush) == 128);
+
+static_assert(offsetof(RTGISpatialPush, halfResTexel) == 8);
+static_assert(offsetof(RTGISpatialPush, rayTMin) == 16);
+static_assert(offsetof(RTGISpatialPush, hilbertLutID) == 32);
+static_assert(sizeof(RTGISpatialPush) == 48);

@@ -19,29 +19,48 @@ layout(push_constant) uniform AtmosphereSky
 void main()
 {
 	ivec2 cell = ivec2(gl_GlobalInvocationID.xy);
-	ivec2 extent = imageSize(outSkyView);
-	if (any(greaterThanEqual(cell, extent))) return;
+	ivec2 fullExtent = imageSize(outSkyView);
+	if (any(greaterThanEqual(cell, fullExtent))) return;
+
+	ivec2 sliceExtent = ivec2(fullExtent.x / ATM_SKY_VIEW_SLICES, fullExtent.y);
+	int slice = min(cell.x / sliceExtent.x, ATM_SKY_VIEW_SLICES - 1);
+	ivec2 sliceCell = ivec2(cell.x - slice * sliceExtent.x, cell.y);
 
 	SceneData scene = getSceneData();
-	vec3 sunDir = normalize(scene.sunlightDirection.xyz);
-	vec3 solarE = max(scene.sunlightColor.rgb * scene.sunlightColor.a * pc.sun.y, vec3(0.0));
+
+	vec3 lightDir;
+	vec3 lightIlluminance;
+	atmosphereCelestialLight(scene, slice, pc.sun.y, lightDir, lightIlluminance);
+
+	if (max(lightIlluminance.r, max(lightIlluminance.g, lightIlluminance.b)) <= 0.0)
+	{
+		imageStore(outSkyView, cell, vec4(0.0, 0.0, 0.0, 1.0));
+		return;
+	}
+
 	float h;
 	vec3 up;
 	atmosphereCamera(pc.parameters, scene.cameraPos.xyz, pc.placement, h, up);
+
 	vec3 dir;
 	bool hitsGround;
-	atmosphereSkyViewDecode(pc.parameters, h, cell, extent, up, sunDir, dir, hitsGround);
+	atmosphereSkyViewDecode(pc.parameters, h, sliceCell, sliceExtent, up, lightDir, dir, hitsGround);
+
+	vec3 groundSkylight = slice == ATM_SKY_SLICE_SUN
+		? atmosphereGroundSkylight(up)
+		: vec3(0.0);
+
 	vec3 sky = integrateAtmosphereSky(
 		pc.parameters,
 		h,
 		up,
 		dir,
-		sunDir,
-		solarE,
+		lightDir,
+		lightIlluminance,
 		pc.scattering.x,
 		pc.scattering.y,
 		atmosphereGroundAlbedo(),
-		atmosphereGroundSkylight(up),
+		groundSkylight,
 		pc.options.x,
 		hitsGround);
 

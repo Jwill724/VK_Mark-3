@@ -1,0 +1,114 @@
+#version 460
+
+#extension GL_GOOGLE_include_directive : require
+#extension GL_ARB_separate_shader_objects : require
+
+#include "../include/common.glsl"
+#include "../include/receiver_mask.glsl"
+
+// One workgroup per cascade. Dilates the raw receiver marks by the cascade's filter reach
+// (PCF/PCSS kernel + normal offset, in cells), then builds the max pyramid queried by the
+// shadow task shader. Workgroup 0 stamps the frame so stale masks are never trusted.
+
+layout(local_size_x = 256) in;
+
+void groupSync()
+{
+	memoryBarrierBuffer();
+	barrier();
+}
+
+int dilationCells(ShadowCSM csm, uint cascade)
+{
+	float tileTexels    = csm.atlasUV[cascade].x / max(csm.params.z, 1e-9);
+	float texelsPerCell = max(tileTexels / float(RECEIVER_MASK_RES), 1e-3);
+
+	float filterTexels = max(
+		csm.maxPcssFilterRadiusTexels[cascade] * csm.pcss.z,
+		csm.maxPcfFilterRadiusTexels[cascade]);
+
+	// normal offset reprojects receivers by up to the filter radius (or the contact offset)
+	float offsetTexels = max(csm.pcssBias.x, filterTexels);
+	float reachTexels  = filterTexels + offsetTexels + 1.0;
+
+	return clamp(int(ceil(reachTexels / texelsPerCell)), 1, int(RECEIVER_MASK_MAX_DILATION));
+}
+
+void main()
+{
+	uint cascade = gl_WorkGroupID.x;
+	uint tid     = gl_LocalInvocationIndex;
+
+	ShadowCSM csm = getShadowCSM();
+	ShadowReceiverMaskBuildBuffer mask = getShadowReceiverMaskBuildBuffer();
+
+	uint cascadeCount = min(uint(csm.params.y), MAX_CASCADES);
+
+	if (cascade < cascadeCount)
+	{
+		const int res  = int(RECEIVER_MASK_RES);
+		const int last = res - 1;
+
+		int  dilation  = dilationCells(csm, cascade);
+		uint rawBase   = receiverMaskRawBase(cascade);
+		uint level0    = receiverMaskLevelBase(cascade, 0u);
+
+		// --- separable max dilation: raw -> level0 (x), level0 -> raw (y), raw -> level0 ---
+		for (uint cell = tid; cell < RECEIVER_MASK_RAW_CELLS; cell += 256u)
+		{
+			int x = int(cell % RECEIVER_MASK_RES);
+			int y = int(cell / RECEIVER_MASK_RES);
+
+			uint widest = 0u;
+			for (int dx = max(x - dilation, 0); dx <= min(x + dilation, last); ++dx)
+				widest = max(widest, mask.cells[rawBase + uint(y * res + dx)]);
+
+			mask.cells[level0 + cell] = widest;
+		}
+		groupSync();
+
+		for (uint cell = tid; cell < RECEIVER_MASK_RAW_CELLS; cell += 256u)
+		{
+			int x = int(cell % RECEIVER_MASK_RES);
+			int y = int(cell / RECEIVER_MASK_RES);
+
+			uint widest = 0u;
+			for (int dy = max(y - dilation, 0); dy <= min(y + dilation, last); ++dy)
+				widest = max(widest, mask.cells[level0 + uint(dy * res + x)]);
+
+			mask.cells[rawBase + cell] = widest;
+		}
+		groupSync();
+
+		for (uint cell = tid; cell < RECEIVER_MASK_RAW_CELLS; cell += 256u)
+			mask.cells[level0 + cell] = mask.cells[rawBase + cell];
+		groupSync();
+
+		// --- max pyramid ---
+		for (uint level = 1u; level < RECEIVER_MASK_LEVELS; ++level)
+		{
+			uint dstRes  = RECEIVER_MASK_RES >> level;
+			uint srcRes  = dstRes * 2u;
+			uint srcBase = receiverMaskLevelBase(cascade, level - 1u);
+			uint dstBase = receiverMaskLevelBase(cascade, level);
+
+			for (uint cell = tid; cell < dstRes * dstRes; cell += 256u)
+			{
+				uint x = cell % dstRes;
+				uint y = cell / dstRes;
+
+				uint srcIdx = srcBase + (y * 2u) * srcRes + x * 2u;
+
+				uint widest = max(
+					max(mask.cells[srcIdx],          mask.cells[srcIdx + 1u]),
+					max(mask.cells[srcIdx + srcRes], mask.cells[srcIdx + srcRes + 1u]));
+
+				mask.cells[dstBase + cell] = widest;
+			}
+			groupSync();
+		}
+	}
+
+	if (cascade == 0u && tid == 0u)
+		mask.header[0] = receiverMaskStamp(getSceneData().temporal.x);
+}

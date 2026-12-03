@@ -10,7 +10,7 @@
 #include "renderer/backend/Device.h"
 #include "renderer/backend/Swapchain.h"
 #include "renderer/backend/Queue.h"
-#include "ShaderEditorPanel.h"
+#include "ShaderEditorPanel.h"=
 #include "../core/Environment.h"
 #include "renderer/scene/LightingSystem.h"
 #include "renderer/scene/WorldProbeTypes.h"
@@ -527,12 +527,16 @@ namespace
 		ImGui::BeginDisabled(!temporalOn);
 		ImGui::SeparatorText("Temporal");
 
-		ImGui::SliderFloat("Clamp Gamma", &taaSettings.clampGamma, 0.0f, 10.0f);
+		ImGui::SliderFloat("Clamp Gamma", &taaSettings.clampGamma, 0.0f, 30.0f);
 		ImGui::SliderFloat("Depth Reject Scale", &taaSettings.depthRejectScale, 0.0f, 10.0f);
 		ImGui::SliderFloat("Motion Speed Scale", &taaSettings.motionSpeedScale, 0.0001f, 0.02f, "%.4f");
 		ImGui::SliderFloat("Sigma Floor", &taaSettings.sigmaFloor, 0.001f, 0.03f, "%.3f");
-		ImGui::SliderFloat("Shading Response", &taaSettings.shadingResponse, 1.0f, 4.0f, "%.2f");
-		ImGui::SliderFloat("Shading Reject Scale", &taaSettings.shadingRejectScale, 1.0f, 25.0f);
+		ImGui::SliderFloat("Shading Response", &taaSettings.shadingResponse, 1.0f, 10.0f, "%.2f");
+		ImGui::SliderFloat("Shading Reject Scale", &taaSettings.shadingRejectScale, 0.0f, 10.0f, "%.2f");
+		ImGui::SliderFloat("Motion Clamp Tighten", &taaSettings.motionClampTighten, 0.1f, 1.0f, "%.2f");
+		ImGui::SliderFloat("Static Velocity Px", &taaSettings.staticVelocityPx, 0.01f, 0.5f, "%.2f");
+		ImGui::SliderFloat("Static Bypass Max", &taaSettings.staticBypassMax, 0.0f, 1.0f, "%.2f");
+		ImGui::SliderFloat("Lock Strength", &taaSettings.lockStrength, 0.0f, 1.0f, "%.2f");
 
 		ImGui::EndDisabled();
 
@@ -722,12 +726,11 @@ namespace
 		ImGui::SliderFloat(
 			"Angular Radius##sun",
 			&sky.sunAngularRadiusDeg,
-			0.05f, 2.0f,
+			0.05f, 4.0f,
 			"%.4f deg",
 			ImGuiSliderFlags_AlwaysClamp);
 
 		ImGui::SetItemTooltip(
-			"0.2666 degrees is the default. "
 			"Disc radiance adjusts with area to preserve illuminance.");
 
 		if (ImGui::TreeNode("Solar Scale##sun"))
@@ -774,24 +777,82 @@ namespace
 	{
 		(void)ui;
 
-		auto& flashlight = LightingSystem::_flashlightSettings;
-		auto& flashlightReal = LightingSystem::_mainFlashLight;
+		auto& settings = LightingSystem::_flashlightSettings;
+		auto& flashlight = LightingSystem::_mainFlashLight;
 
-		ImGui::SliderFloat("Lag Strength", &flashlightReal.m_lagStrength, 10.0, 100.0f);
-		ImGui::SliderFloat("Sway Strength", &flashlightReal.m_swayStrength, 0.001f, 0.1f, "%.3f");
-		ImGui::SliderFloat("Source Radius##light", &flashlight.sourceRadius, 0.02, 0.3f);
-		ImGui::SliderFloat("Lumens##light", &flashlight.lumens, 50.0f, 3000.0f, "%.0f lm");
-		//ImGui::SliderFloat("light radius##light", &flashlight.radius, 5, 100.0f);
-		//ImGui::SliderFloat("light outer degree##light", &flashlight.outerDeg, 10.0f, 40.0f);
-		//ImGui::SliderFloat("light inner degree##light", &flashlight.innerDeg, 10.0f, 40.0f);
-		//ImGui::SliderFloat("Offset R##light", &flashlight.offsetRight, -0.2f, 0.2f, "%.2f");
-		//ImGui::SliderFloat("Offset D##light", &flashlight.offsetDown, -0.2f, 0.2f, "%.2f");
-		//ImGui::SliderFloat("Offset L##light", &flashlight.offsetFwd, -0.2f, 0.2f, "%.2f");
-		//ImGui::SliderFloat("fov y scale##light", &flashlight.fovYScale, 0.1f, 5.0f);
+		ImGui::SliderFloat(
+			"Lag Strength", &flashlight.m_lagStrength,
+			10.0f, 100.0f
+		);
 
-		//ImGui::SliderFloat("near projection##light", &flashlight.nearProj, 0.1f, 3.0f);
-		//ImGui::SliderFloat("shadow bias##light", &flashlight.shadowBias, 0.0001f, 1.5f, "%.4f");
-		//ImGui::SliderFloat("radius texels##light", &flashlight.radiusTexels, 1.0f, 4.0f);
+		ImGui::SliderFloat(
+			"Sway Strength", &flashlight.m_swayStrength,
+			0.001f, 0.1f, "%.3f"
+		);
+
+		ImGui::SliderFloat(
+			"Source Radius##light", &settings.sourceRadius,
+			0.0f, 0.2f, "%.3f"
+		);
+
+		ImGui::SliderFloat(
+			"Lumens##light", &settings.lumens,
+			50.0f, 5000.0f, "%.0f lm"
+		);
+
+		ImGui::SliderFloat(
+			"Light Range##light", &settings.radius,
+			5.0f, 100.0f, "%.1f"
+		);
+
+		ImGui::SliderFloat(
+			"Outer Half Angle##light", &settings.outerDeg,
+			1.0f, 85.0f, "%.1f deg"
+		);
+
+		settings.innerDeg = glm::clamp(
+			settings.innerDeg, 0.0f, settings.outerDeg - 0.1f
+		);
+
+		ImGui::SliderFloat(
+			"Inner Half Angle##light", &settings.innerDeg,
+			0.0f, settings.outerDeg - 0.1f, "%.1f deg"
+		);
+
+		ImGui::SliderFloat(
+			"Offset Right##light", &settings.offsetRight,
+			-0.2f, 0.2f, "%.3f"
+		);
+
+		ImGui::SliderFloat(
+			"Offset Up/Down##light", &settings.offsetDown,
+			-0.2f, 0.2f, "%.3f"
+		);
+
+		ImGui::SliderFloat(
+			"Offset Forward##light", &settings.offsetFwd,
+			-0.2f, 0.2f, "%.3f"
+		);
+
+		const float maxNear = glm::min(3.0f, settings.radius * 0.5f);
+
+		settings.nearProj = glm::clamp(
+			settings.nearProj, 0.001f, maxNear
+		);
+
+		ImGui::SliderFloat(
+			"Shadow Near Plane##light", &settings.nearProj,
+			0.001f, maxNear, "%.3f"
+		);
+
+		ImGui::SliderFloat(
+			"Shadow Far Scale##light", &settings.farProjScale,
+			1.0f, 3.0f, "%.2f"
+		);
+
+		ImGui::Text(
+			"Shadow FOV: %.1f deg", settings.outerDeg * 2.0f
+		);
 	}
 
 
@@ -864,7 +925,7 @@ namespace
 			ImGui::SliderInt(
 				"Shadow Far##rt",
 				&shadowFar,
-				500,
+				150,
 				1500);
 
 			if (shadowFar != static_cast<int>(shadowControl.shadowFar))
@@ -919,7 +980,7 @@ namespace
 					12.0f,
 					"%.1f");
 
-				ImGui::DragFloat3(
+				ImGui::DragFloat4(
 					"Max Radius (texels)##rt",
 					&shadowControl.pcssMaxRadiusTexels.x,
 					0.1f,
@@ -950,9 +1011,9 @@ namespace
 			ImGui::SliderFloat(
 				"Surface Thickness##rt",
 				&contactShadowSettings.surfaceThickness,
-				0.001f,
+				0.0001f,
 				0.02f,
-				"%.3f");
+				"%.4f");
 
 			ImGui::SliderFloat(
 				"Bilinear Threshold##rt",
@@ -975,140 +1036,209 @@ namespace
 		}
 	}
 
-	static void groupSSGI(UIContext& ui)
+	static constexpr uint32_t kRTGIFlagRadianceCache = 1u;
+	static constexpr uint32_t kRTGIFlagTemporal = 2u;
+	static constexpr uint32_t kRTGIFlagSpatial = 4u;
+	static constexpr uint32_t kRTGIFlagTemporalValidation = 8u;
+	static constexpr uint32_t kRTGIFlagScreenTrace = 16u;
+
+	static bool s_rtgiDisabled = false;
+
+	static bool isRTGIOn(const RD::RenderToggles& dbg)
+	{
+		return dbg.giMode == static_cast<uint32_t>(RD::GIMethod::RTGI);
+	}
+
+	static void enforceGIMode(RD::RenderToggles& dbg)
+	{
+		dbg.giMode = static_cast<uint32_t>(s_rtgiDisabled ? RD::GIMethod::OFF : RD::GIMethod::RTGI);
+	}
+
+	static void groupRTGI(UIContext& ui)
 	{
 		RD::RenderToggles& dbg = *ui.dbg;
 		Profiler& profiler = *ui.profiler;
 
-		const char* giModes[] = { "Off", "VBAO", "VBGI" };
-		UIWidgets::comboU32("GI Method", &dbg.giMode, giModes, IM_ARRAYSIZE(giModes));
-		if (dbg.giMode == static_cast<uint32_t>(RD::GIMethod::OFF)) return;
-
-		auto& s = profiler.ssgiSettings;
-
-		ImGui::SeparatorText("Trace");
-		ImGui::SliderFloat("Effect Radius##ssgi", &s.effectRadius, 0.5f, 25.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::SliderFloat("Radius Multiplier##ssgi", &s.radiusMultiplier, 0.5f, 3.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::SliderFloat("Falloff Range##ssgi", &s.effectFalloffRange, 0.01f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::SliderFloat("Sample Distribution Power##ssgi", &s.sampleDistributionPower, 1.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-
-		ImGui::SeparatorText("Spatial Denoise");
-		ImGui::SliderFloat("Blur Beta##ssgi", &s.denoiseBlurBeta, 0.1f, 2.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::SliderFloat("Upsample Depth Sigma##ssgi", &s.upsampleDepthSigma, 32.0f, 1024.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
-
-		ImGui::SeparatorText("AO Temporal");
-		ImGui::SliderFloat("History Weight##ao", &s.aoHistoryWeight, 0.0f, 0.99f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::SliderFloat("Depth Tolerance##ao", &s.aoDepthTolerance,
-			0.001f, 0.1f, "%.3f", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
-		ImGui::SliderFloat("Normal Threshold##ao", &s.aoNormalThreshold, 0.0f, 0.9999f, "%.4f", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::SliderFloat("Max History Samples##ao", &s.aoMaxHistorySamples, 1.0f, 128.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::SliderFloat("Initial Variance##ao", &s.aoInitialVariance,
-			0.000001f, 0.0625f, "%.6f", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
-
-		if (ImGui::TreeNode("Reconstruction Confidence##ao"))
+		if (!isRTGIOn(dbg))
 		{
-			ImGui::SliderFloat("Minimum Observation##ao", &s.aoMinObservation,
-				0.001f, 0.5f, "%.3f", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat("Neighborhood Confidence##ao", &s.aoNeighborConfidence,
-				s.aoMinObservation, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat("Clipping Confidence##ao", &s.aoClipConfidence,
-				s.aoMinObservation, 0.99f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat("History Footprint Support##ao", &s.aoHistoryFootprintMinSupport,
-				0.01f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::TreePop();
+			ImGui::TextColored(Style::WARN, "RTGI disabled (Debug > Global Illumination).");
+			return;
 		}
 
-		if (ImGui::TreeNode("Clipping and Response##ao"))
-		{
-			ImGui::SliderFloat("Clip Sigma Multiplier##ao", &s.aoClipSigma, 0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat("Maximum Clip Sigma##ao", &s.aoClipMaxSigma,
-				0.001f, 0.25f, "%.3f", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat("Minimum Clip Margin##ao", &s.aoClipMargin, 0.0f, 0.1f, "%.4f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat("Reactive Threshold##ao", &s.aoReactiveThreshold,
-				0.001f, 0.25f, "%.3f", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
-			ImGui::TreePop();
-		}
-
-		if (ImGui::TreeNode("Missing Observations##ao"))
-		{
-			ImGui::SliderFloat("Hold Frames##ao", &s.aoMissingHoldFrames, 0.0f, 32.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
-			s.aoMissingMaxFrames = std::max(s.aoMissingMaxFrames, s.aoMissingHoldFrames + 1.0f);
-			ImGui::SliderFloat("Expiry Frames##ao", &s.aoMissingMaxFrames,
-				s.aoMissingHoldFrames + 1.0f, 64.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat("Missing History Age Retention##ao", &s.aoMissingAgeDecay,
-				0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::TreePop();
-		}
-
-		ImGui::TextDisabled("AO history: %s", s.aoHistoryValid != 0u ? "Available" : "Reset / unavailable");
-		ImGui::TextDisabled("Noise index: %u", static_cast<unsigned int>(s.noiseIndex));
-
-		if (dbg.giMode != static_cast<uint32_t>(RD::GIMethod::VBGI)) return;
 		auto& t = profiler.forwardPush;
-		ImGui::SeparatorText("Indirect");
-		ImGui::SliderFloat("GI Intensity##ssgi", &t.giIntensity, 0.0f, 25.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::SeparatorText("GI Temporal");
-		ImGui::SliderFloat("Current Frame Weight##gi", &s.giTemporalAlpha, 0.02f, 0.5f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::SliderFloat("Depth Tolerance##gi", &s.giReprojTolerance, 0.02f, 0.3f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::SliderFloat("Firefly Clamp##ssgi", &s.giClampMax,
-			0.5f, 32.0f, "%.2f", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+		auto& trace = profiler.rtgiPush;
+		auto& spatial = profiler.rtgiSpatialPush;
+		auto& probeTrace = profiler.wpTracePush;
+
+		ImGui::SliderFloat("GI Intensity##gi", &t.giIntensity, 0.0f, 25.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SetItemTooltip("RTGI is in physical units. Anything other than 1.0 is a global scale on indirect light.");
+
+		if (t.giIntensity != 1.0f)
+		{
+			ImGui::SameLine();
+			if (ImGui::SmallButton("Physical##gi")) t.giIntensity = 1.0f;
+			ImGui::TextColored(Style::WARN, "Non-physical GI scale: dark areas are lifted %.2fx", t.giIntensity);
+		}
+
+		UI::separatorText("Presets (A/B)");
+
+		if (ImGui::Button("Reference##rtgi")) trace.flags = 0u;
+		ImGui::SetItemTooltip("Full-length rays, no radiance cache, no reuse. Ground truth for the probe path.");
+		ImGui::SameLine();
+		if (ImGui::Button("Cache Only##rtgi")) trace.flags = kRTGIFlagRadianceCache;
+		ImGui::SetItemTooltip("Near-field ray + radiance cache, 1 spp, no ReSTIR.");
+		ImGui::SameLine();
+		if (ImGui::Button("Full ReSTIR##rtgi")) trace.flags = kRTGIFlagRadianceCache | kRTGIFlagTemporal | kRTGIFlagSpatial;
+
+		if (ImGui::Button("Single Bounce##rtgi"))
+		{
+			trace.probeFeedback = 0.0f;
+			probeTrace.probeFeedback = 0.0f;
+		}
+		ImGui::SetItemTooltip("Zero probe irradiance at every hit: sky + one bounce of direct light only.");
+		ImGui::SameLine();
+		if (ImGui::Button("Infinite Bounce##rtgi"))
+		{
+			trace.probeFeedback = 1.0f;
+			probeTrace.probeFeedback = 1.0f;
+		}
+
+		UI::separatorText("Pipeline");
+
+		ImGui::CheckboxFlags("Radiance Cache##rtgi", &trace.flags, kRTGIFlagRadianceCache);
+		ImGui::SetItemTooltip("Terminate near-field misses in the probe radiance atlas. Off traces every ray to Max Ray T.");
+		ImGui::CheckboxFlags("Temporal Reuse##rtgi", &trace.flags, kRTGIFlagTemporal);
+		ImGui::CheckboxFlags("Spatial Reuse##rtgi", &trace.flags, kRTGIFlagSpatial);
+		ImGui::CheckboxFlags("Temporal Validation##rtgi", &trace.flags, kRTGIFlagTemporalValidation);
+		ImGui::CheckboxFlags("Screen Trace##rtgi", &trace.flags, kRTGIFlagScreenTrace);
+		ImGui::SetItemTooltip("Short screen-space march before the near-field ray. Confident hits reuse last frame's diffuse radiance; misses fall back to RT from the original origin.");
+
+		UI::separatorText("Trace");
+
+		ImGui::DragFloat("Max Ray T##rtgi", &trace.maxRayT, 0.5f, 1.0f, 1000.0f, "%.1f m", ImGuiSliderFlags_AlwaysClamp);
+
+		{
+			UI::DisabledScope disabled((trace.flags & kRTGIFlagRadianceCache) == 0u);
+			ImGui::SliderFloat("Near Field Scale##rtgi", &trace.nearFieldScale, 0.5f, 8.0f, "%.2f x spacing", ImGuiSliderFlags_AlwaysClamp);
+			ImGui::SetItemTooltip("Explicit ray length before the radiance cache takes over.");
+		}
+
+		ImGui::SliderFloat("Hit Mip Bias##rtgi", &trace.hitMipBias, 0.0f, 6.0f, "%.2f");
+
+		if (ImGui::TreeNode("Ray Offsets##rtgi"))
+		{
+			rtShadowParamsUI(trace.shadow, "rtgi", 1500.0f);
+			ImGui::TreePop();
+		}
+
+		UI::separatorText("Hit Shading");
+
+		ImGui::SliderFloat("Probe Feedback##rtgi", &trace.probeFeedback, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SetItemTooltip("Probe irradiance added at per-pixel hits (second bounce onward).");
+		UIWidgets::sliderU32("Light Candidates##rtgi", &trace.maxLights, 0u, 16u);
+		ImGui::SetItemTooltip("RIS candidates per hit for local lights. 0 disables local lights in GI.");
+
+		UI::separatorText("Probe Hit Shading");
+
+		ImGui::SliderFloat("Probe Feedback##wpt", &probeTrace.probeFeedback, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SetItemTooltip("Recursive bounce inside the probe cache. Values below 1 shorten the bounce chain.");
+		UIWidgets::sliderU32("Light Candidates##wpt", &probeTrace.maxLights, 0u, 8u);
+		ImGui::SliderFloat("Hit Mip Bias##wpt", &probeTrace.hitMipBias, 0.0f, 6.0f, "%.2f");
+
+		UI::separatorText("Spatial Reuse");
+
+		{
+			UI::DisabledScope disabled((trace.flags & kRTGIFlagSpatial) == 0u);
+			UIWidgets::sliderU32("Neighbors##rtgi", &spatial.neighborCount, 0u, 8u);
+			ImGui::SliderFloat("Radius##rtgi", &spatial.spatialRadius, 2.0f, 32.0f, "%.1f px", ImGuiSliderFlags_AlwaysClamp);
+			ImGui::SetItemTooltip("Half-resolution pixels. At most one visibility ray per pixel regardless of count.");
+		}
+
+		const ImVec2 extent = ImVec2(trace.halfResSize.x, trace.halfResSize.y);
+		const double reservoirMiB = double(extent.x) * double(extent.y) * 64.0 / (1024.0 * 1024.0);
+
+		UI::MetricTable table("RTGIState");
+		if (table)
+		{
+			UI::metric("Trace extent", fmt::format("{:.0f} x {:.0f}", extent.x, extent.y));
+			UI::metric("Reservoirs", fmt::format("{:.1f} MiB", reservoirMiB));
+			UI::metric("Mode", trace.flags == 0u ? "Reference" :
+				trace.flags == kRTGIFlagRadianceCache ? "Cache only" : "ReSTIR",
+				trace.flags == 0u ? Style::WARN : Style::MUTED);
+		}
 	}
 
 	static void groupWorldProbes(UIContext& ui)
 	{
 		auto& s = ui.profiler->worldProbeSettings;
 		const WorldProbeHeader& h = ui.renderer->GetWorldProbeHeader();
-		ImGui::SeparatorText("Probe Shading");
-		ImGui::Checkbox("Reconstruction Direct Fallback##wp", &s.reconstructDirectFallback);
-		ImGui::Checkbox("Reconstruction Debug Colors##wp", &s.reconstructDebugView);
-		ImGui::SetItemTooltip("Inspect the reconstruction target directly: red=fallback, green=coverage, blue=compatible zero coverage. Diagnostic colors replace lighting.");
-		ImGui::Checkbox("Fog Probe Cache##wp", &s.cacheFog);
-		ImGui::Checkbox("Transparent Probe Cache##wp", &s.cacheTransparency);
-		ImGui::SetItemTooltip("Off means zero cached probe lighting for the cached transparent shader, not automatic direct sampling.");
+		const bool rtgiOn = isRTGIOn(*ui.dbg);
 
 		ImGui::SeparatorText("System");
 		ImGui::Checkbox("Enable World Probes##wp", &s.enabled);
-		ImGui::Checkbox("Inject SSGI Bounce##wp", &s.injectSSGI);
+		if (rtgiOn && !s.enabled) ImGui::TextColored(Style::WARN, "RTGI loses its radiance cache and hit irradiance.");
 		ImGui::Checkbox("Pause Regular Updates##wp", &s.pauseUpdates);
-		ImGui::SetItemTooltip("Pauses both regular round robins and confidence decay. Newly scrolled-in and reset probes still initialize.");
+		ImGui::SetItemTooltip("Pauses the regular full and relight round robins. Newly scrolled-in and reset probes still initialize.");
 		ImGui::Checkbox("Freeze Clipmaps##wp", &s.freezeClipmaps);
 		ImGui::SetItemTooltip("Holds the resident windows in place. Regular lighting and geometry updates continue.");
+		ImGui::Checkbox("Fog Probe Cache##wp", &s.cacheFog);
+		ImGui::Checkbox("Transparent Probe Cache##wp", &s.cacheTransparency);
+		ImGui::SetItemTooltip("Off means zero cached probe lighting for transparents, not automatic direct sampling.");
+
+		ImGui::Text("Sky revision %u | Geometry revision %u", h.revisions.z, h.revisions.w);
+		ImGui::SetItemTooltip("Sky revision advances on atmosphere edits and when the sun moves past ~1 degree or its color changes past 5%%. "
+			"Each advance drops sky and bounce history and starts a full-trace sweep. It should not move while only the camera moves.");
+
 		ImGui::SeparatorText("Clipmap");
 		ImGui::Checkbox("Follow Camera##wp", &s.followCamera);
 		if (!s.followCamera) ImGui::DragFloat3("Anchor##wp", &s.anchor.x, 0.5f);
 		ImGui::DragFloat3("Center Bias##wp", &s.centerBias.x, 0.1f);
 		ImGui::DragFloat("Base Spacing##wp", &s.baseSpacing, 0.1f, 0.1f, 100.0f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::SetItemTooltip("Changing base spacing resets all five cascades.");
-		ImGui::BeginDisabled();
-		ImGui::DragFloat("Spacing Multiplier##wp", &s.spacingMultiplier, 0.1f, 2.0f, 2.0f, "%.1f");
-		ImGui::EndDisabled();
-		ImGui::SetItemTooltip("The production preset fixes the multiplier at 2.");
+		ImGui::SetItemTooltip("Changing base spacing resets all five cascades. Also scales the RTGI near-field length.");
 		ImGui::SliderFloat("View Forward Bias##wp", &s.viewForwardBias, 0.0f, 1.0f, "%.2f");
 		ImGui::SliderFloat("Scroll Hysteresis##wp", &s.scrollHysteresis, 0.0f, 4.0f, "%.2f cells");
 		ImGui::SliderFloat("Cascade Edge Fade##wp", &s.cascadeEdgeFade, 0.01f, 3.0f, "%.2f cells");
-		for (uint32_t c = 0u; c < 5u; ++c)
+
+		if (ImGui::TreeNode("Cascades##wp"))
 		{
-			const auto& d = h.cascades[c];
-			const float spacing = d.originSpacing.w;
-			ImGui::Text("C%u: %.2f m | 16 x 8 x 16 | 2048 probes", c, spacing);
-			ImGui::Text("  Base %d, %d, %d | Footprint %.1f x %.1f x %.1f m",
-				d.baseCell.x, d.baseCell.y, d.baseCell.z, spacing * 16.0f, spacing * 8.0f, spacing * 16.0f);
-			ImGui::Text("  Full %u + %u | Relight %u + %u", d.schedule.x, d.schedule.y, d.schedule.z, d.schedule.w);
+			for (uint32_t c = 0u; c < 5u; ++c)
+			{
+				const auto& d = h.cascades[c];
+				const float spacing = d.originSpacing.w;
+				ImGui::Text("C%u: %.2f m | 16 x 8 x 16 | 2048 probes", c, spacing);
+				ImGui::Text("  Base %d, %d, %d | Footprint %.1f x %.1f x %.1f m",
+					d.baseCell.x, d.baseCell.y, d.baseCell.z, spacing * 16.0f, spacing * 8.0f, spacing * 16.0f);
+				ImGui::Text("  Full %u + %u | Relight %u + %u", d.schedule.x, d.schedule.y, d.schedule.z, d.schedule.w);
+				ImGui::Text("  RTGI near field %.1f m", spacing * ui.profiler->rtgiPush.nearFieldScale);
+			}
+			ImGui::TreePop();
 		}
+
 		const double mib = 1.0 / (1024.0 * 1024.0);
-		const size_t probes = GetWorldProbeBufferBytes(RD::WORLD_PROBE_COUNT);
-		const size_t atlas = GetWorldProbeVisibilityBytes();
-		const size_t schedule = GetWorldProbeScheduleBytes();
-		const size_t summary = GetWorldProbeSummaryBytes();
-		ImGui::Text("Probes %.3f MiB | RG8 atlas %.3f MiB", probes * mib, atlas * mib);
-		ImGui::Text("Schedule %.3f MiB | Summaries %.3f MiB", schedule * mib, summary * mib);
-		ImGui::Text("Total %.3f MiB + %u bytes per frame", (probes + atlas + schedule + summary) * mib, unsigned(sizeof(WorldProbeFrameInfo)));
+		constexpr size_t probes = GetWorldProbeBufferBytes(RD::WORLD_PROBE_COUNT);
+		constexpr size_t visibility = GetWorldProbeVisibilityBytes();
+		constexpr size_t radiance = GetWorldProbeRadianceBytes();
+		constexpr size_t schedule = GetWorldProbeScheduleBytes();
+		constexpr size_t summary = GetWorldProbeSummaryBytes();
+		{
+			UI::MetricTable table("WorldProbeMemory");
+			if (table)
+			{
+				UI::metric("Probes", fmt::format("{:.3f} MiB", probes * mib));
+				UI::metric("Visibility atlas (RG8)", fmt::format("{:.3f} MiB", visibility * mib));
+				UI::metric("Radiance atlas (RGBA16F)", fmt::format("{:.3f} MiB", radiance * mib));
+				UI::metric("Schedule + summaries", fmt::format("{:.3f} MiB", (schedule + summary) * mib));
+				UI::metric("Total", fmt::format("{:.3f} MiB + {} Bytes / frame",
+					(probes + visibility + radiance + schedule + summary) * mib, unsigned(sizeof(WorldProbeFrameInfo))));
+			}
+		}
 
 		ImGui::SeparatorText("Scheduling");
 		int budget = int(s.probesPerFrame);
 		if (ImGui::SliderInt("Probes Per Frame##wp", &budget, 0, int(RD::WORLD_PROBE_COUNT)))
 			s.probesPerFrame = uint32_t(std::clamp(budget, 0, int(RD::WORLD_PROBE_COUNT)));
 		ImGui::SliderFloat("Full Update Ratio##wp", &s.fullUpdateRatio, 0.0f, 1.0f, "%.3f");
+		ImGui::SetItemTooltip("Full traces are the only update that refreshes hit (bounce) radiance. Relight only refreshes sky texels.");
 		ImGui::SliderFloat("Cascade Priority Falloff##wp", &s.cascadePriorityFalloff, 0.01f, 1.0f, "%.2f");
 		ImGui::Checkbox("Quarter Resolution Scroll In##wp", &s.quarterResolutionScrollIn);
 		ImGui::SetItemTooltip("16 unique geometry rays per new probe. Turning this off initializes new probes with 64 rays.");
@@ -1117,35 +1247,35 @@ namespace
 		ImGui::Text("Regular windows: %u full, %u relight", fullBudget, relightBudget);
 		ImGui::Text("Geometry rays <= %u + scroll work", fullBudget * 64u);
 		ImGui::Text("Scroll maximum: %u geometry rays", RD::WORLD_PROBE_COUNT * (s.quarterResolutionScrollIn ? 16u : 64u));
-		ImGui::TextDisabled("Fresh slots and overlapping windows reduce regular queue counts.");
-		ImGui::TextDisabled("SSGI injection can add up to 64 segment rays per queued probe.");
+		if (fullBudget > 0u)
+			ImGui::Text("Full refresh period ~%.0f frames per probe", float(RD::WORLD_PROBE_COUNT) / float(fullBudget));
 
 		ImGui::SeparatorText("Visibility");
 		ImGui::DragFloat("Trace Distance##wp", &s.maxTraceDistance, 10.0f, 1.0f, 100000.0f, "%.1f m", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::DragFloat("Ray Bias##wp", &s.traceBias, 0.001f, 0.0001f, s.baseSpacing * 0.25f, "%.4f m", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SliderFloat("RG8 Variance Floor##wp", &s.visibilityVariance, 0.000001f, 0.1f, "%.6f", ImGuiSliderFlags_Logarithmic);
-		ImGui::SetItemTooltip("Normalized squared-distance variance. Increasing it can increase light leaking.");
+		ImGui::SetItemTooltip("Normalized squared-distance variance. Increasing it increases light leaking through walls, into hit irradiance and the radiance cache.");
 		ImGui::SliderFloat("Visibility Exponent##wp", &s.visibilityExponent, 1.0f, 128.0f, "%.1f");
-		ImGui::SliderFloat("Sky History Weight##wp", &s.skyHistoryWeight, 0.0f, 0.99f, "%.3f");
+		ImGui::SliderFloat("History Weight##wp", &s.skyHistoryWeight, 0.0f, 0.99f, "%.3f");
+		ImGui::SetItemTooltip("Per-trace history weight of the sky lobes, bounce lobes and radiance atlas. "
+			"Sky and bounce history are dropped when the sky revision changes.");
+
 		ImGui::SeparatorText("Relocation");
 		ImGui::Checkbox("Relocate Probes##wp", &s.relocation);
 		ImGui::DragFloat("Minimum Frontface Distance##wp", &s.minFrontfaceDistance, 0.01f, 0.001f, 100.0f, "%.3f m", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SliderFloat("Backface Threshold##wp", &s.backfaceThreshold, 0.0f, 1.0f, "%.2f");
-		ImGui::SetItemTooltip("Inside when ratio >= threshold. At 0.25: 16/64 full rays or 4/16 quarter rays.");
+		ImGui::SetItemTooltip("Inside when the single-sided backface ratio >= threshold. At 0.25: 16/64 full rays or 4/16 quarter rays. "
+			"Double-sided geometry never counts as backface.");
 		ImGui::SliderFloat("Return Step##wp", &s.relocationReturnStep, 0.0f, 0.49f, "%.3f x spacing");
 		ImGui::SliderFloat("Cell Margin##wp", &s.relocationCellMargin, 0.001f, 0.49f, "%.3f x spacing");
 		ImGui::DragFloat("Move Epsilon##wp", &s.relocationMoveEpsilon, 0.001f, 0.00001f, s.baseSpacing * 0.1f, "%.4f m", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::SeparatorText("Bounce Cache");
-		ImGui::DragFloat("Injection Radius##wp", &s.injectionRadius, 0.1f, 0.1f, 10000.0f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::SliderFloat("Bounce Update Rate##wp", &s.bounceUpdateRate, 0.001f, 1.0f, "%.3f");
-		ImGui::DragFloat("Confidence Half-Life##wp", &s.confidenceHalfLife, 0.1f, 0.05f, 120.0f, "%.2f s", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::SliderFloat("Minimum Sample Confidence##wp", &s.minSampleConfidence, 0.0f, 1.0f, "%.3f");
+
 		ImGui::SeparatorText("Debug");
 		ImGui::Checkbox("Draw Probes##wp", &s.debugDraw);
 		const char* cascades[] = { "All", "Cascade 0", "Cascade 1", "Cascade 2", "Cascade 3", "Cascade 4" };
 		int cascade = s.debugCascade + 1;
 		if (ImGui::Combo("Cascade##wp", &cascade, cascades, IM_ARRAYSIZE(cascades))) s.debugCascade = cascade - 1;
-		const char* modes[] = { "Irradiance", "Sky Visibility", "Bounce Confidence", "Distance", "State", "Cascade", "Schedule Class" };
+		const char* modes[] = { "Irradiance", "Sky Visibility", "Bounce", "Distance", "State", "Cascade", "Schedule Class" };
 		int mode = int(s.debugMode);
 		if (ImGui::Combo("View##wp", &mode, modes, IM_ARRAYSIZE(modes))) s.debugMode = uint32_t(mode);
 		ImGui::Checkbox("Show Inactive##wp", &s.debugShowInactive);
@@ -1169,7 +1299,6 @@ namespace
 			ui.renderer->RequestWorldProbeReset();
 		}
 	}
-
 
 	static void groupReflections(UIContext& ui)
 	{
@@ -1197,8 +1326,8 @@ namespace
 
 		ImGui::SliderFloat("Shadow Skip Threshold##rtr", &rs.shadowSkipThreshold, 0.001f, 0.01f, "%.3f");
 
-		//ImGui::SeparatorText("Shadow Rays");
-		//rtShadowParamsUI(rs.shadow, "rtr", 500.0f);
+		ImGui::SeparatorText("Shadow Rays");
+		rtShadowParamsUI(rs.shadow, "rtr", 500.0f);
 
 		ImGui::SeparatorText("Resolve");
 		ImGui::SliderFloat("Roughness Fade##rtr", &rs.roughnessFadeStart, 0.0f, 1.0f);
@@ -1219,10 +1348,12 @@ namespace
 
 		UI::separatorText("Medium");
 
-		ImGui::SliderFloat("Density##vol", &fog.density, 0.0f, 0.001f, "%.6f");
-		ImGui::SliderFloat("Scattering##vol", &fog.scatteringStrength, 0.0f, 10.0f);
-		ImGui::SliderFloat("Extinction##vol", &fog.extinction, 0.0f, 1.0f);
-		ImGui::SetItemTooltip("Absorption rate. Scales density into the extinction coefficient.");
+		ImGui::SliderFloat("Density##vol", &fog.extinction, 0.0f, 0.05f, "%.5f");
+		ImGui::SetItemTooltip("Extinction in 1/m at height 0. Transmittance over d meters is exp(-density * d).");
+		ImGui::SliderFloat("Albedo##vol", &fog.albedo, 0.0f, 1.0f, "%.2f");
+		ImGui::SetItemTooltip("Scattering / extinction. 1 = no absorption.");
+		ImGui::SliderFloat("Ambient Scale##vol", &fog.ambientScale, 0.0f, 1.0f, "%.2f");
+		ImGui::SetItemTooltip("Probe ambient in-scatter. Lower it to let direct light carry the volume.");
 		ImGui::SliderFloat("Asymmetry Factor##vol", &fog.asymmetryFactor, 0.0f, 0.95f, "%.2f");
 		ImGui::SetItemTooltip("HG phase g. Higher values push scattering forward, tightening godrays.");
 		ImGui::SliderFloat("Height Falloff##vol", &fog.heightFalloff, 0.0f, 0.1f, "%.3f");
@@ -1231,6 +1362,8 @@ namespace
 
 		ImGui::SliderFloat("Light Intensity##vol", &fog.localLightIntensity, 0.0f, 4.0f, "%.2f");
 		ImGui::SetItemTooltip("Contribution of clustered local lights to the fog volume. 0 skips the cluster walk entirely.");
+		UIWidgets::toggleU32("RT Local Light Shadows##vol", &fog.localLightShadows);
+		ImGui::SetItemTooltip("One stochastic shadow ray per lit froxel, resolved by froxel history.");
 
 		UI::separatorText("Volume");
 
@@ -1264,6 +1397,32 @@ namespace
 					(sliceRatio > 1.15f) ? Style::WARN : Style::MUTED);
 			}
 		}
+
+		UI::separatorText("Volumetric Shadow");
+
+		auto& shadowControl = World::GetScene().GetShadowControls();
+
+		ImGui::SliderFloat("Refresh Interval##volsm", &shadowControl.volShadowRefreshIntervalMs, 0.0f, 100.0f, "%.1f ms");
+		ImGui::SetItemTooltip("Time between forced redraws. 0 redraws every frame. Camera, sun or range changes still force a redraw.");
+
+		ImGui::SliderFloat(
+			"Max Distance##volsm",
+			&shadowControl.volShadowDistance,
+			8.0f,
+			fog.froxelClips.y,
+			"%.0f m");
+		ImGui::SetItemTooltip("Range covered by the volumetric shadow map. Froxels past it fall back to the CSM.");
+
+		//{
+		//	const auto& volShadowInfo = World::GetScene().GetVolumetricShadowInfo();
+
+		//	UI::MetricTable table("VolShadow");
+		//	if (table)
+		//	{
+		//		UI::metric("Texel", fmt::format("{:.1f} cm", volShadowInfo.params.y * 100.0f));
+		//		UI::metric("State", dbg.volShadowRefresh != 0u ? "Refreshed" : "Cached");
+		//	}
+		//}
 
 		UI::separatorText("Temporal");
 
@@ -1369,6 +1528,115 @@ namespace
 		SanitizeAtmosphere(p);
 	}
 
+	static void groupCelestial(UIContext& ui)
+	{
+		Profiler& profiler = *ui.profiler;
+		auto& celestial = profiler.celestialSettings;
+		auto& sky = profiler.atmosphereSkySettings;
+		const auto& scene = World::GetScene().GetSceneData();
+
+		const ImGuiColorEditFlags colorFlags =
+			ImGuiColorEditFlags_HDR |
+			ImGuiColorEditFlags_Float |
+			ImGuiColorEditFlags_DisplayRGB |
+			ImGuiColorEditFlags_InputRGB;
+
+		UI::separatorText("Time & Place");
+
+		ImGui::SliderFloat("Time of Day##cel", &celestial.timeOfDayHours, 0.0f, 24.0f, "%.2f h", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SliderFloat("Day Cycle Speed##cel", &celestial.dayCycleHoursPerSecond, 0.0f, 1.0f, "%.3f h/s");
+		ImGui::SliderFloat("Latitude##cel", &celestial.latitudeDegrees, -89.0f, 89.0f, "%.1f deg", ImGuiSliderFlags_AlwaysClamp);
+
+		ImGui::SliderFloat("Sun Declination##cel", &celestial.sunDeclinationDegrees, -23.44f, 23.44f, "%.2f deg", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SetItemTooltip("Season. +23.44 = northern summer solstice, 0 = equinox, -23.44 = northern winter solstice.");
+
+		static float northHeadingDeg = 0.0f;
+		{
+			const glm::vec3 north = glm::vec3(celestial.northDirection.x, 0.0f, celestial.northDirection.z);
+
+			if (glm::dot(north, north) > 1e-8f)
+			{
+				northHeadingDeg = glm::degrees(std::atan2(north.x, -north.z));
+				if (northHeadingDeg < 0.0f)
+					northHeadingDeg += 360.0f;
+			}
+		}
+
+		if (ImGui::SliderFloat("North Heading##cel", &northHeadingDeg, 0.0f, 360.0f, "%.1f deg", ImGuiSliderFlags_AlwaysClamp))
+		{
+			const float heading = glm::radians(northHeadingDeg);
+			celestial.northDirection = glm::vec3(std::sin(heading), 0.0f, -std::cos(heading));
+		}
+		ImGui::SetItemTooltip("Rotates the whole sky around world Y. 0 = north along -Z. Sets where the sun rises and sets.");
+
+		ImGui::SliderFloat("Lunar Elongation##cel", &celestial.lunarElongationDegrees, 0.0f, 360.0f, "%.1f deg", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SetItemTooltip("0 = new moon, 90 = first quarter, 180 = full moon, 270 = last quarter.");
+
+		UI::separatorText("Sun");
+
+		ImGui::ColorEdit3("Sun Tint##cel", glm::value_ptr(celestial.sunTint), colorFlags);
+		ImGui::SetItemTooltip("Linear RGB. Normalized to unit luminance; intensity is Sun Illuminance.");
+
+		ImGui::SliderFloat("Sun Illuminance##cel", &celestial.sunIlluminanceLux, 1.0f, 150000.0f, "%.0f lux", ImGuiSliderFlags_Logarithmic);
+
+		ImGui::SliderFloat("Angular Radius##cel", &sky.sunAngularRadiusDeg, 0.05f, 4.0f, "%.4f deg", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SetItemTooltip("Disc radiance adjusts with area to preserve illuminance.");
+
+		if (ImGui::TreeNode("Solar Scale##cel"))
+		{
+			ImGui::DragFloat("Multiplier##cel", &sky.solarIntensityScale, 0.01f, 0.0f, 100.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+			ImGui::SetItemTooltip("Atmosphere-side multiplier. Also scales the moon when it is the primary light; keep at 1.");
+			ImGui::TreePop();
+		}
+
+		UI::separatorText("Moon");
+
+		ImGui::SliderFloat("Moon Disc Exposure##cel", &celestial.moonDiscExposureTarget, 0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SetItemTooltip("Visual only. Pre-exposed brightness of the full-moon disc so crater detail survives the tonemap. 0 = physical (clips white at night).");
+
+		ImGui::ColorEdit3("Moon Tint##cel", glm::value_ptr(celestial.moonTint), colorFlags);
+		ImGui::SliderFloat("Full Moon Illuminance##cel", &celestial.fullMoonIlluminanceLux, 0.01f, 2.0f, "%.3f lux", ImGuiSliderFlags_Logarithmic);
+
+		ImGui::SliderFloat("Handoff Elevation##cel", &celestial.handoffElevationDegrees, -6.0f, 0.0f, "%.1f deg");
+		ImGui::SetItemTooltip("Sun elevation where the shadow-casting light swaps to the moon. Keep below 0 so direct sun is already gone.");
+
+		ImGui::SliderFloat("Moon Fade Range##cel", &celestial.moonFadeRangeDegrees, 0.5f, 12.0f, "%.1f deg");
+
+		UI::separatorText("Night Sky");
+
+		ImGui::SliderFloat("Star Brightness##cel", &celestial.starBrightness, 0.0f, 10.0f, "%.2f");
+		ImGui::SliderFloat("Star Magnitude Limit##cel", &celestial.starMagnitudeLimit, 3.0f, 8.0f, "%.1f");
+		ImGui::SliderFloat("Airglow##cel", &celestial.airglowRadiance, 0.00001f, 0.005f, "%.5f nits", ImGuiSliderFlags_Logarithmic);
+
+		UI::separatorText("State");
+
+		auto elevationDeg = [](const glm::vec4& direction)
+			{
+				return glm::degrees(std::asin(glm::clamp(direction.y, -1.0f, 1.0f)));
+			};
+
+		auto azimuthDeg = [](const glm::vec4& direction)
+			{
+				float azimuth = glm::degrees(std::atan2(direction.z, direction.x));
+				return azimuth < 0.0f ? azimuth + 360.0f : azimuth;
+			};
+
+		const bool moonIsPrimary =
+			glm::dot(glm::vec3(scene.sunlightDirection), glm::vec3(scene.celestialSunDirection)) < 0.9999f;
+
+		UI::MetricTable table("CelestialState");
+		if (table)
+		{
+			UI::metric("Sun", fmt::format("az {:.1f}  el {:.1f}",
+				azimuthDeg(scene.celestialSunDirection), elevationDeg(scene.celestialSunDirection)));
+			UI::metric("Moon", fmt::format("az {:.1f}  el {:.1f}",
+				azimuthDeg(scene.moonDirection), elevationDeg(scene.moonDirection)));
+			UI::metric("Primary light", moonIsPrimary ? "Moon" : "Sun",
+				moonIsPrimary ? Style::ACCENT : Style::MUTED);
+			UI::metric("Primary illuminance", fmt::format("{:.4g} lux", scene.sunlightColor.w));
+		}
+	}
+
 	static void groupToneMapping(UIContext& ui)
 	{
 		Profiler& profiler = *ui.profiler;
@@ -1390,6 +1658,17 @@ namespace
 		ImGui::SliderFloat("Compensation##tm", &luma.exposureCompensation, -3.0f, 3.0f, "%.2f");
 		ImGui::SliderFloat("Min EV100##tm", &luma.minEV100, -8.0f, 10.0f, "%.1f");
 		ImGui::SliderFloat("Max EV100##tm", &luma.maxEV100, 8.0f, 20.0f, "%.1f");
+
+		UI::separatorText("Night Adaptation");
+
+		ImGui::SliderFloat("Night Compensation##tm", &luma.nightCompensation, 0.0f, 4.0f, "%.2f EV");
+		ImGui::SetItemTooltip("Stops of darkening applied at or below Night EV100. Positive darkens.");
+
+		ImGui::SliderFloat("Night EV100##tm", &luma.nightEV100, -8.0f, 4.0f, "%.1f");
+		ImGui::SliderFloat("Day EV100##tm", &luma.dayEV100, 0.0f, 12.0f, "%.1f");
+
+		ImGui::SliderFloat("Purkinje Shift##tm", &profiler.debugToggles.purkinjeStrength, 0.0f, 1.0f, "%.2f");
+		ImGui::SetItemTooltip("Rod-vision blue shift at low absolute luminance.");
 	}
 
 	static void groupBloom(UIContext& ui)
@@ -1444,6 +1723,51 @@ namespace
 		UI::separatorText("Source");
 		ImGui::SliderFloat("Intensity##lf", &lf.brightIntensity, 0.0f, 4.0f, "%.2f", kClamp);
 
+		ImGui::SliderFloat("Source Min Luminance##lf", &lf.sourceMinLuminance, 0.0f, 1.0e8f, "%.0f nits", kLog);
+		ImGui::SetItemTooltip("Absolute luminance the primary light's disc must exceed to flare. 0 disables the gate.");
+
+		ImGui::SliderFloat("Source Knee##lf", &lf.sourceLuminanceKnee, 0.05f, 4.0f, "%.2f", kClamp);
+		ImGui::SetItemTooltip("Flare reaches full strength at Min Luminance * (1 + Knee).");
+
+		ImGui::SliderFloat("Disc Coverage Max##lf", &lf.discCoverageMax, 0.02f, 0.6f, "%.3f", kLog);
+		ImGui::SetItemTooltip("Caps the on-screen disc radius estimate. Raise for narrow FOV or large discs; lower if bright sky inflates it.");
+
+		{
+			const auto& scene = World::GetScene().GetSceneData();
+
+			const float sunSin = std::sin(std::max(scene.atmosphereSun.x, 1e-5f));
+			const float sunDiscNits =
+				scene.celestialSunColor.w * scene.atmosphereSun.y /
+				(glm::pi<float>() * sunSin * sunSin);
+
+			const float moonSin = std::sin(std::max(scene.moonDirection.w, 1e-5f));
+			const float moonDiscNits =
+				scene.nightSky.x /
+				(glm::pi<float>() * moonSin * moonSin);
+
+			const bool sunPasses = lf.sourceMinLuminance <= 0.0f || sunDiscNits > lf.sourceMinLuminance;
+			const bool moonPasses = lf.sourceMinLuminance <= 0.0f || moonDiscNits > lf.sourceMinLuminance;
+
+			UI::MetricTable table("FlareSources");
+			if (table)
+			{
+				UI::metric("Sun disc", fmt::format("{:.3g} nits", sunDiscNits), sunPasses ? Style::GOOD : Style::BAD);
+				UI::metric("Moon disc", fmt::format("{:.3g} nits", moonDiscNits), moonPasses ? Style::WARN : Style::MUTED);
+			}
+
+			ImGui::TextDisabled("Before atmospheric transmittance; low sun is dimmer.");
+		}
+
+		UI::separatorText("Source Glow");
+
+		ImGui::SliderFloat("Glow Strength##lfglow", &lf.glowStrength, 0.0f, 4.0f, "%.2f", kClamp);
+		ImGui::SliderFloat("Inner Radius##lfglow", &lf.glowInnerRadius, 0.001f, 0.1f, "%.4f", kLog);
+		ImGui::SetItemTooltip("Exponential skirt measured from the disc rim. Bridges the disc into the rays.");
+		ImGui::SliderFloat("Inner Weight##lfglow", &lf.glowInnerWeight, 0.0f, 2.0f, "%.2f", kClamp);
+		ImGui::SliderFloat("Outer Radius##lfglow", &lf.glowOuterRadius, 0.01f, 0.5f, "%.3f", kLog);
+		ImGui::SetItemTooltip("Long 1/(1+x^2) veiling glare. Overlaps with bloom; keep weight low if bloom is strong.");
+		ImGui::SliderFloat("Outer Weight##lfglow", &lf.glowOuterWeight, 0.0f, 0.5f, "%.3f", kClamp);
+
 		UI::separatorText("Halo");
 
 		ImGui::SliderFloat("Inner Radius##lf", &lf.ringInnerRadius, 0.0f, 0.45f, "%.4f", kClamp);
@@ -1461,7 +1785,6 @@ namespace
 		ImGui::SliderFloat("Ghost Strength##lf", &lf.ghostStrength, 0.0f, 0.35f, "%.3f", kLog);
 		ImGui::SliderFloat("Ghost Spacing##lf", &lf.ghostSpacing, 0.4f, 1.8f, "%.2f", kClamp);
 
-
 		UI::separatorText("Starburst");
 
 		int blades = static_cast<int>(lf.starburstBlades + 0.5f);
@@ -1473,11 +1796,25 @@ namespace
 		ImGui::SliderFloat("Burst Width##lf", &lf.starburstWidth, 0.005f, 0.25f, "%.3f", kLog);
 		ImGui::SliderFloat("Burst Rotation##lf", &lf.starburstRotation, -4.0f, 4.0f, "%.2f", kClamp);
 
+		ImGui::SliderFloat("Rim Start##lf", &lf.starRimStart, 0.0f, 2.0f, "%.2f", kClamp);
+		ImGui::SetItemTooltip("Disc radii where rays begin fading in. Below 1 pushes rays into the disc.");
+		ImGui::SliderFloat("Rim End##lf", &lf.starRimEnd, 0.05f, 3.0f, "%.2f", kClamp);
+		lf.starRimEnd = std::max(lf.starRimEnd, lf.starRimStart + 0.05f);
+
 		UI::separatorText("Anamorphic Streak");
 
 		ImGui::SliderFloat("Streak Strength##lf", &lf.streakStrength, 0.0f, 1.0f, "%.2f", kClamp);
 		ImGui::SliderFloat("Streak Width##lf", &lf.streakWidth, 0.002f, 0.08f, "%.4f", kLog);
 		ImGui::SliderFloat("Streak Length##lf", &lf.streakLength, 0.02f, 0.60f, "%.3f", kLog);
+
+		ImGui::SliderFloat("Tail Weight##lf", &lf.streakTailWeight, 0.0f, 1.0f, "%.2f", kClamp);
+		ImGui::SliderFloat("Tail Decay##lf", &lf.streakTailDecay, 0.02f, 1.0f, "%.3f", kLog);
+		ImGui::SetItemTooltip("Tail falloff relative to the core. Lower is longer.");
+
+		ImGui::SliderFloat("Disc Width##lf", &lf.streakDiscWidth, 0.0f, 2.0f, "%.2f", kClamp);
+		ImGui::SetItemTooltip("Streak core thickness as a fraction of disc radius. 0 keeps a hairline through the disc.");
+		ImGui::SliderFloat("Disc Taper##lf", &lf.streakDiscTaper, 0.5f, 16.0f, "%.2f", kLog);
+		ImGui::SetItemTooltip("Disc radii over which the core thins back to Streak Width.");
 
 		UI::separatorText("Occlusion");
 
@@ -1492,6 +1829,13 @@ namespace
 		RD::RenderToggles& dbg = *ui.dbg;
 
 		UIWidgets::toggleU32("Disable Occlusion Culling##rt", &dbg.disableOcclusionCull);
+	}
+
+	static void groupGIDebug(UIContext& ui)
+	{
+		ImGui::Checkbox("Disable RTGI##gidbg", &s_rtgiDisabled);
+		ImGui::SetItemTooltip("Falls back to probe sky diffuse only, with no indirect bounce.");
+		enforceGIMode(*ui.dbg);
 	}
 
 	static void groupDebugDraw(UIContext& ui)
@@ -1562,26 +1906,26 @@ namespace
 	// between categories is a cut and paste of that row.
 	// -------------------------------------------------------------------------
 	static const ControlGroup RENDER_GROUPS[] = {
-		{ "Panels",                  &groupPanels,         false },
+		{ "Panels",                    &groupPanels,         false },
 		{ "Execution / Async Compute", &groupAsyncCompute, false },
 		{ "Anti-Aliasing & Sharpness", &groupAntiAliasing,  true  },
-		{ "Transparency",            &groupTransparency,   false },
+		{ "Transparency",              &groupTransparency,   false },
 	};
 
 	static const ControlGroup SKY_WEATHER_GROUPS[] = {
-		{ "Sun",                    &groupSun,             true  },
-		{ "Sky Scattering",         &groupAtmosphereSky,   false },
+		{ "Sun & Moon",             &groupCelestial,       true  },
 		{ "Shadows",                &groupShadows,         false },
 		{ "Volumetric Fog",         &groupVolumetrics,     false },
+		{ "Sky Scattering",         &groupAtmosphereSky,   false },
 		{ "Atmospheric Medium",     &groupAtmosphere,      false },
 	};
 
 	static const ControlGroup LIGHTING_GROUPS[] = {
-		{ "Global Illumination & Occlusion", &groupSSGI,        false },
-		{ "World Probes",                    &groupWorldProbes, true  },
-		{ "Reflections",                     &groupReflections, false },
-		{ "Local Lights",                    &groupLocalLights, false },
-		{ "Flashlight",                      &groupFlashlight,  false }
+		{ "Ray-Traced GI", &groupRTGI,        true  },
+		{ "World Probes",  &groupWorldProbes, true  },
+		{ "Reflections",   &groupReflections, false },
+		{ "Local Lights",  &groupLocalLights, false },
+		{ "Flashlight",    &groupFlashlight,  false },
 	};
 
 	static const ControlGroup POSTFX_GROUPS[] = {
@@ -1593,9 +1937,10 @@ namespace
 	};
 
 	static const ControlGroup DEBUG_GROUPS[] = {
-		{ "Culling",                &groupCullingDebug, true  },
-		{ "Debug Draw",             &groupDebugDraw,    false },
-		{ "Shading Overlay",        &groupDebugViews,   false },
+		{ "Culling",             &groupCullingDebug, true  },
+		{ "Global Illumination", &groupGIDebug,      false },
+		{ "Debug Draw",          &groupDebugDraw,    false },
+		{ "Shading Overlay",     &groupDebugViews,   false },
 	};
 
 	struct SettingsCategoryEntry
@@ -1763,9 +2108,9 @@ namespace
 		const auto& allPassStats = profiler.GetAllPassStats();
 		for (const PassTimingStats& s : allPassStats)
 		{
-			if (!s.activeLastFrame) continue;
+			if (!PassRecentlyActive(s)) continue;
 
-			const float gpu = passGpuMs(s);
+			const float gpu = passGpuMs(s) * s.activeRatio.Get();
 			//const float cpu = s.cpuMsAverage.IsInitialized() ? s.cpuMsAverage.Get() : 0.0f;
 
 			if (s.asyncQueueLastFrame)
@@ -2039,7 +2384,7 @@ namespace
 		for (uint32_t passIndex = 0; passIndex < static_cast<uint32_t>(allPassStats.size()); ++passIndex)
 		{
 			const PassTimingStats& passStats = allPassStats[passIndex];
-			if (!passStats.activeLastFrame) continue;
+			if (!PassRecentlyActive(passStats)) continue;
 
 			order[activeCount++] = passIndex;
 			maxGpuMs = std::max(maxGpuMs, passGpuMs(passStats));
@@ -2327,6 +2672,8 @@ void Editor::RenderImgui(Renderer& renderer)
 	ui.stats = &renderer.GetFrameStats();
 	ui.dbg = &renderer.GetRenderToggles();
 	ui.renderer = &renderer;
+
+	enforceGIMode(*ui.dbg);
 
 	getPanelRegistry().draw(ui);
 

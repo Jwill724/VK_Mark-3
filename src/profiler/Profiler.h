@@ -7,6 +7,7 @@
 #include "renderer/rendergraph/RenderGraphSchedule.h"
 #include "renderer/scene/AtmosphereTypes.h"
 #include "renderer/scene/WorldProbeTypes.h"
+#include "renderer/scene/Celestial.h"
 
 #include <array>
 #include <mutex>
@@ -158,6 +159,9 @@ public:
 
 	// TODO: Should generalize this better.
 	SSGIPush            ssgiSettings{};
+	RTGIPush            rtgiPush{};
+	RTGISpatialPush     rtgiSpatialPush{};
+	WPTracePush         wpTracePush{};
 	TAAPush             taaSettings{};
 	FroxelPush          froxelSettings{};
 	CompositePush       compositePush{};
@@ -175,7 +179,8 @@ public:
 	CASPush             casSettings{};
 	AtmosphereSettings  atmosphereSettings{};
 	AtmosphereSkySettings atmosphereSkySettings{};
-	WorldProbeSettings worldProbeSettings{};
+	CelestialSettings    celestialSettings{};
+	WorldProbeSettings   worldProbeSettings{};
 
 	GPUStats            gpuStats;
 

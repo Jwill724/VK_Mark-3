@@ -3,13 +3,14 @@
 
 #include "world_probe.glsl"
 
-// Normal-independent spatial gather for the optional transparent cache.
+// Normal-independent spatial gather for the spatial cache.
 // Unlike exact surface sampling, no geometric-normal front weighting is used.
 // All six lobes share one probe neighborhood and one set of visibility fetches.
+
 struct WPCoefficients
 {
 	vec4 sky[6];       // RGB sky, A sky visibility
-	vec3 bounce[6];    // confidence has already attenuated RGB
+	vec3 bounce[6];
 	float coverage;
 };
 
@@ -57,8 +58,7 @@ WPCoefficients wpGatherCascadeCoefficients(uint cascade, vec3 position)
 		for (uint a = 0u; a < 6u; ++a)
 		{
 			r.sky[a] += b.probes[id].sky[a] * w;
-			vec4 bounce = b.probes[id].bounce[a];
-			r.bounce[a] += bounce.rgb * (w * clamp(bounce.a, 0.0, 1.0));
+			r.bounce[a] += b.probes[id].bounce[a].rgb * w;
 		}
 		sum += w;
 	}

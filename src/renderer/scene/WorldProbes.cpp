@@ -5,13 +5,53 @@
 #include "World.h"
 #include "Scene.h"
 
+// Sun motion below these thresholds keeps probe history; past them it restarts like an atmosphere
+// edit. Exact comparison bumped the sky revision on every frame of a moving sun, which dropped all
+// sky and bounce history continuously and pinned the budget in sweep mode.
+static constexpr float  WORLD_PROBE_SUN_REVISION_COSINE = 0.99985f; // about 1 degree
+static constexpr float  WORLD_PROBE_SUN_REVISION_COLOR_DELTA = 0.05f;
+static constexpr size_t WORLD_PROBE_SKY_INPUT_SUN_COLOR = 8u;
+static constexpr size_t WORLD_PROBE_SKY_INPUT_SUN_DIRECTION = 9u;
+
+struct WorldProbeBudget
+{
+	float fullUpdateRatio;
+	float cascadePriorityFalloff;
+};
+
+// A sky revision change (sun moved, atmosphere edited) restarts a sweep: every probe gets a
+// full trace with flat cascade priority. Relight never refreshes sunlit hit texels, and far
+// cascades otherwise see a full trace only every few hundred frames.
+static WorldProbeBudget ResolveWorldProbeBudget(
+	const WorldProbeSettings& settings,
+	uint32_t skyRevision,
+	bool updatesActive,
+	WorldProbeLightingSweep& sweep)
+{
+	if (skyRevision != sweep.lastSkyRevision)
+	{
+		sweep.lastSkyRevision = skyRevision;
+		sweep.framesRemaining =
+			(RD::WORLD_PROBE_COUNT + settings.probesPerFrame - 1u) /
+			std::max(settings.probesPerFrame, 1u);
+	}
+
+	if (sweep.framesRemaining == 0u)
+		return { settings.fullUpdateRatio, settings.cascadePriorityFalloff };
+
+	if (updatesActive)
+		--sweep.framesRemaining;
+
+	return { 1.0f, 1.0f };
+}
+
 void Renderer::RequestWorldProbeReset() noexcept
 {
 	++m_worldProbesState.epoch;
 	++m_worldProbesState.resetRequested;
 }
 
-void Renderer::UpdateWorldProbes(bool geometryDirty, bool ssgiValid, float deltaSeconds)
+void Renderer::UpdateWorldProbes(bool geometryDirty)
 {
 	auto& s = m_profiler.worldProbeSettings;
 	auto& state = m_worldProbesState;
@@ -37,29 +77,72 @@ void Renderer::UpdateWorldProbes(bool geometryDirty, bool ssgiValid, float delta
 	s.relocationReturnStep = std::clamp(s.relocationReturnStep, 0.0f, 0.49f);
 	s.relocationCellMargin = std::clamp(s.relocationCellMargin, 0.001f, 0.49f);
 	s.relocationMoveEpsilon = std::clamp(s.relocationMoveEpsilon, 0.00001f, 0.1f * s.baseSpacing);
-	s.bounceUpdateRate = std::clamp(s.bounceUpdateRate, 0.001f, 1.0f);
-	s.confidenceHalfLife = std::clamp(s.confidenceHalfLife, 0.05f, 120.0f);
-	s.minSampleConfidence = std::clamp(s.minSampleConfidence, 0.0f, 1.0f);
-	s.injectionRadius = std::clamp(s.injectionRadius, 0.1f, 10000.0f);
 	s.debugMode = std::min(s.debugMode, 6u);
 	s.debugCascade = std::clamp(s.debugCascade, -1, 4);
 
 	WorldProbeHeader h{};
 	h.layoutInfo = glm::uvec4(5u, s.enabled ? RD::WORLD_PROBE_COUNT : 0u, 64u, 16u);
-	h.gather = glm::vec4(s.injectionRadius, s.pauseUpdates ? 0.0f : std::max(deltaSeconds, 0.0f),
+	// gather.xy and blend.yzw are unused since SSGI injection and bounce confidence were removed.
+	h.gather = glm::vec4(0.0f, 0.0f,
 		std::clamp(sky.mieAlbedo, 0.0f, 1.0f), std::clamp(sky.mieG, -0.95f, 0.95f));
-	h.blend = glm::vec4(s.skyHistoryWeight, s.bounceUpdateRate, s.confidenceHalfLife, s.minSampleConfidence);
+	h.blend = glm::vec4(s.skyHistoryWeight, 0.0f, 0.0f, 0.0f);
 	h.relocation0 = glm::vec4(s.minFrontfaceDistance, s.backfaceThreshold, s.relocationReturnStep, s.relocation ? 1.0f : 0.0f);
 	h.relocation1 = glm::vec4(s.relocationCellMargin, s.relocationMoveEpsilon, s.visibilityVariance, s.visibilityExponent);
 	h.atlas = glm::uvec4(1280u, 800u, 10u, 128u);
+
+	const std::array<glm::vec4, 11> skyInputs = {
+		scene.atmosphereRayleigh, scene.atmosphereMie, scene.atmosphereAbsorption,
+		scene.atmosphereGeometry, scene.atmospherePlacement, scene.atmosphereScattering,
+		scene.atmosphereSun, scene.atmosphereGround, scene.sunlightColor,
+		scene.sunlightDirection, glm::vec4(scene.atmosphereIntegration)
+	};
+	const glm::vec3 sunDirection = glm::normalize(glm::vec3(scene.sunlightDirection));
+	const glm::vec4 sunColor = scene.sunlightColor;
+
+	if (!state.hasSettings)
+	{
+		state.sunReferenceDirection = sunDirection;
+		state.sunReferenceColor = sunColor;
+	}
+	else
+	{
+		bool skyChanged = h.gather.z != old.gather.z || h.gather.w != old.gather.w;
+
+		for (size_t i = 0; i < skyInputs.size(); ++i)
+		{
+			if (i == WORLD_PROBE_SKY_INPUT_SUN_COLOR || i == WORLD_PROBE_SKY_INPUT_SUN_DIRECTION)
+				continue;
+
+			skyChanged |= !WorldProbeRuntimeState::SameProbeVector(skyInputs[i], state.skyInputs[i]);
+		}
+
+		const float sunCosine = glm::dot(sunDirection, state.sunReferenceDirection);
+		const float sunColorDelta =
+			glm::length(sunColor - state.sunReferenceColor) /
+			std::max(glm::length(state.sunReferenceColor), 1e-3f);
+
+		skyChanged |=
+			sunCosine < WORLD_PROBE_SUN_REVISION_COSINE ||
+			sunColorDelta > WORLD_PROBE_SUN_REVISION_COLOR_DELTA;
+
+		if (skyChanged)
+		{
+			++state.skyRevision;
+			state.sunReferenceDirection = sunDirection;
+			state.sunReferenceColor = sunColor;
+		}
+	}
+
 	const uint32_t regular = s.enabled && !s.pauseUpdates ? s.probesPerFrame : 0u;
+	const WorldProbeBudget budget = ResolveWorldProbeBudget(
+		s, state.skyRevision, regular != 0u, state.lightingSweep);
+
 	const uint32_t full = regular == 0u ? 0u : std::clamp(
-		uint32_t(std::round(float(regular) * s.fullUpdateRatio)), 1u, regular);
-	const auto fullCounts = DistributeWorldProbeBudget(full, s.cascadePriorityFalloff);
-	const auto relightCounts = DistributeWorldProbeBudget(regular - full, s.cascadePriorityFalloff);
-	h.schedule = glm::uvec4(regular, uint32_t(std::round(s.fullUpdateRatio * 65535.0f)), RD::WORLD_PROBE_COUNT,
-		(s.quarterResolutionScrollIn ? WORLD_PROBE_QUARTER_SCROLL : 0u) |
-		(s.enabled && s.injectSSGI && ssgiValid ? WORLD_PROBE_SSGI_VALID : 0u));
+		uint32_t(std::round(float(regular) * budget.fullUpdateRatio)), 1u, regular);
+	const auto fullCounts = DistributeWorldProbeBudget(full, budget.cascadePriorityFalloff);
+	const auto relightCounts = DistributeWorldProbeBudget(regular - full, budget.cascadePriorityFalloff);
+	h.schedule = glm::uvec4(regular, uint32_t(std::round(budget.fullUpdateRatio * 65535.0f)), RD::WORLD_PROBE_COUNT,
+		s.quarterResolutionScrollIn ? WORLD_PROBE_QUARTER_SCROLL : 0u);
 
 	const bool spacingChanged = state.hasSettings && old.cascades[0].originSpacing.w != s.baseSpacing;
 	if (state.hasSettings && (spacingChanged || (s.enabled && !state.wasEnabled) ||
@@ -106,18 +189,8 @@ void Renderer::UpdateWorldProbes(bool geometryDirty, bool ssgiValid, float delta
 		}
 	}
 
-	const std::array<glm::vec4, 11> skyInputs = {
-		scene.atmosphereRayleigh, scene.atmosphereMie, scene.atmosphereAbsorption,
-		scene.atmosphereGeometry, scene.atmospherePlacement, scene.atmosphereScattering,
-		scene.atmosphereSun, scene.atmosphereGround, scene.sunlightColor,
-		scene.sunlightDirection, glm::vec4(scene.atmosphereIntegration)
-	};
 	if (state.hasSettings)
 	{
-		bool skyChanged = h.gather.z != old.gather.z || h.gather.w != old.gather.w;
-		for (size_t i = 0; i < skyInputs.size(); ++i)
-			skyChanged |= !WorldProbeRuntimeState::SameProbeVector(skyInputs[i], state.skyInputs[i]);
-		if (skyChanged) ++state.skyRevision;
 		geometryDirty |= !WorldProbeRuntimeState::SameProbeVector(h.relocation0, old.relocation0) ||
 			h.relocation1.x != old.relocation1.x || h.relocation1.y != old.relocation1.y ||
 			h.cascades[0].trace.x != old.cascades[0].trace.x;
@@ -130,8 +203,7 @@ void Renderer::UpdateWorldProbes(bool geometryDirty, bool ssgiValid, float delta
 	m_worldProbesHeader = h;
 	m_worldProbesPush.update = glm::uvec4(0u,
 		s.enabled && state.resetRequested != state.resetSubmitted ? 1u : 0u,
-		(h.schedule.w & WORLD_PROBE_SSGI_VALID) != 0u ? 1u : 0u, m_frameNumber);
-	m_renderGraphState.SetWorldProbeSSGIValid(m_worldProbesPush.update.z != 0u);
+		0u, m_frameNumber);
 
 	// This frame's fence has been waited before UpdateRendererContext. The mapped
 	// upload allocation belongs to this FrameContext and remains alive until cleanup.

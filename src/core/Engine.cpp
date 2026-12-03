@@ -70,7 +70,7 @@ void Engine::Run()
 		if (_mainWindow.ConsumeResizeFlag())
 			_renderer.RequestResize(ResizeReason::WindowEvent);
 
-		if (!_renderer.ResolveResize(_mainWindow.GetExtent()))
+		if (!_renderer.ResolveResize(_mainWindow.GetExtent(), _jobSystem))
 		{
 			glfwWaitEventsTimeout(0.1);
 			continue;
@@ -99,6 +99,11 @@ void Engine::Run()
 			io.WantTextInput = false;
 		}
 
+
+		// -----------------
+		// Rendering begins
+		// -----------------
+
 		if (_renderer.PrepareFrame())
 		{
 			_renderer.EndFrameTimer();
@@ -120,6 +125,11 @@ void Engine::Run()
 		}
 
 		_renderer.EndFrameTimer();
+
+
+		// -----------------
+		// Rendering ends
+		// -----------------
 	}
 
 	Cleanup();

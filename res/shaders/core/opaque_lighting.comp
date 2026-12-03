@@ -11,9 +11,20 @@
 #include "../include/depth.glsl"
 #include "../include/shadow.glsl"
 #include "../include/lighting.glsl"
-#include "../include/world_probe_resolve.glsl"
 #include "../include/barycentric.glsl"
 #include "../include/visbuffer.glsl"
+#include "../include/gi_shadow.glsl"
+
+// 0 off, 1 visibility, 2 tiles, 3 compare
+const uint GI_SHADOW_DEBUG_MODE = GI_SHADOW_DEBUG_OFF;
+
+const vec3  REFLECT_HIT_DIST_PARAMS        = vec3(3.0, 0.1, 20.0);
+const float REFLECT_MOTION_INFINITE_NORM   = 0.99;
+const float REFLECT_MOTION_INFINITE_DIST   = 10000.0;
+
+#ifndef SSS_FIRST_FAR_CASCADE
+#define SSS_FIRST_FAR_CASCADE 1u
+#endif
 
 #define TILE_DIM 16u
 
@@ -23,8 +34,9 @@ const float SHADING_DEMOD_F0 = 0.04;
 layout(local_size_x = TILE_DIM, local_size_y = TILE_DIM) in;
 
 layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1, rgba16f) uniform image2D hdrColor;
-layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_2) writeonly uniform image2D diffuseRadianceHalf;
-layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_3) writeonly uniform image2D shadingSignalHalf;
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_2) writeonly uniform image2D shadingSignalHalf;
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_3) writeonly uniform image2D diffuseRadianceHalf;
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_4) writeonly uniform image2D reflectionMotion;
 
 layout(push_constant) uniform TileShadePush
 {
@@ -53,67 +65,30 @@ shared uint sSliceMax;
 shared vec4 sDiffuseRadiance[WG_THREADS];
 shared vec2 sShadingSignal[WG_THREADS];
 
-vec4 SampleReflectionBilateralTargets(
+
+vec4 SampleHalfResBilateral(
 	SceneData scene,
+	uint halfResTargetID,
 	vec2 uv,
-	vec2 reflectHalfTexel,
-	float centerViewZ)
-{
-	vec2 hp = uv / reflectHalfTexel - 0.5;
-	ivec2 base = ivec2(floor(hp));
-	vec2 f = hp - vec2(base);
+	vec2 halfTexel,
+	float centerViewZ);
 
-	float bw[4] = float[4](
-		(1.0 - f.x) * (1.0 - f.y),
-		f.x * (1.0 - f.y),
-		(1.0 - f.x) * f.y,
-		f.x * f.y);
+void SampleHalfResBilateralPair(
+	SceneData scene,
+	uint halfResTargetA,
+	uint halfResTargetB,
+	vec2 uv,
+	vec2 halfTexel,
+	float centerViewZ,
+	out vec4 outA,
+	out vec4 outB);
 
-	ivec2 off[4] = ivec2[4](
-		ivec2(0, 0),
-		ivec2(1, 0),
-		ivec2(0, 1),
-		ivec2(1, 1));
+float evaluateFlashlightVisibility(
+	LocalLight light, SceneData scene,
+	vec3 worldPos, vec3 geometricNormalWS,
+	float NdotL, mat2 shadowHash);
 
-	// reflectHalfTexel is 1 / reflection target extent.
-	// Preserve the existing reflection bounds calculation.
-	ivec2 halfExtent = max(
-		ivec2(floor(vec2(1.0) / reflectHalfTexel + 0.5)),
-		ivec2(1));
-	ivec2 halfMax = halfExtent - 1;
-
-	vec2 vpSize = scene.renderExtentSize.xy;
-
-	vec4 sum = vec4(0.0);
-	float wsum = 0.0;
-
-	for (int i = 0; i < 4; ++i)
-	{
-		ivec2 h = clamp(base + off[i], ivec2(0), halfMax);
-		vec2 huv = (vec2(h) + 0.5) * reflectHalfTexel;
-		ivec2 full = clamp(
-			ivec2(huv * vpSize),
-			ivec2(0),
-			ivec2(vpSize) - 1);
-
-		float rawDepth = SampleTextureFetch(scene.renderTargetIDs.depthResolvedID, full, 0).r;
-		float z = screenToViewDepth(
-			rawDepth,
-			scene.depthLinearizeMult,
-			scene.depthLinearizeAdd);
-
-		float w = bw[i] * exp(
-			-abs(z - centerViewZ) /
-			max(centerViewZ * 0.02, 1e-4));
-
-		sum += SampleTextureFetch(scene.renderTargetIDs.rtReflectDenoisedID, h, 0) * w;
-		wsum += w;
-	}
-
-	return wsum > 1e-5
-		? sum / wsum
-		: SampleTextureFetch(scene.renderTargetIDs.rtReflectDenoisedID, clamp(base, ivec2(0), halfMax), 0);
-}
+vec3 reflectExpandRadiance(vec3 compressed, float exponent);
 
 void main()
 {
@@ -208,9 +183,7 @@ void main()
 	uint myWord = (tid < LIGHT_MASK_WORDS) ? sLightMask[tid] : 0u;
 
 	if (tid < LIGHT_MASK_WORDS)
-	{
 		sWordBase[tid] = bitCount(myWord);
-	}
 	barrier();
 
 	for (uint stride = 1u; stride < LIGHT_MASK_WORDS; stride <<= 1u)
@@ -233,16 +206,15 @@ void main()
 			uint bit = uint(findLSB(word));
 			word &= word - 1u;
 			if (slot < MAX_TILE_LIGHTS)
-			{
 				sTileLights[slot] = (tid << 5u) | bit;
-			}
 			++slot;
 		}
 	}
 	barrier();
 
-	vec3 diffuseRadiance = vec3(0.0);
-	vec2 shadingSignal   = vec2(0.0);
+	vec3 diffuseRadiance     = vec3(0.0);
+	vec2 shadingSignal       = vec2(0.0);
+	vec4 reflectionMotionOut = vec4(0.0);
 
 	if (inBounds && !isSky)
 	{
@@ -272,76 +244,46 @@ void main()
 		vec3 sunColor = atmosphereSunAtWorld(worldPos);
 		vec3 L = normalize(scene.sunlightDirection.xyz);
 
-		float aoTerm = 1.0;
-		vec3 bentWS = N;
-		float bentConf = 0.0;
+		// ------------------------------------------------------------- RTGI
+		vec4 rtgiSh0;
+		vec4 rtgiSh1;
 
-		if (debug.giMode != OFF)
-		{
-			vec4 bentAo = SampleTextureFetch(
-				scene.renderTargetIDs.bentNormalAOID,
-				ivec2(gid),
-				0);
-
-			aoTerm = clamp(bentAo.a, 0.0, 1.0);
-
-			if (debug.giMode == VBGI)
-			{
-				bentWS = normalize(bentAo.rgb * 2.0 - 1.0);
-				bentConf = 1.0 - aoTerm;
-			}
-}
-
-		vec3 irradianceN = (bentConf > 0.0)
-			? normalize(mix(N, bentWS, bentConf))
-			: N;
-
-		WPLighting wp = sampleWorldProbesResolved(
+		SampleHalfResBilateralPair(
+			scene,
+			scene.renderTargetIDs.rtgiDenoisedID,
+			scene.renderTargetIDs.rtgiDenoisedSh1ID,
 			screenspace_uv,
-			worldPos,
-			irradianceN,
-			geometricNormalWS);
+			pc.halfTexel,
+			viewDepth,
+			rtgiSh0,
+			rtgiSh1);
 
-		float probeCoverage = wp.valid
-			? saturate(wp.coverage)
-			: 0.0;
+		// Half-res SG resolved against full-res normal-mapped N.
+		NRD_SG rtgiSg     = REBLUR_BackEnd_UnpackSh(rtgiSh0, rtgiSh1.xyz);
+		vec3 rtgiRadiance = NRD_SG_ResolveDiffuse(rtgiSg, N, opaqueSurface.V, rough) * invPreExposure;
 
-		// The cache stores E/pi. Keep your existing irradiance variable in E units.
-		// Zero is the fallback here: unsupported regions receive no probe sky light.
-		vec3 irradiance = wp.sky * (PI * probeCoverage);
-
-		// Probe sky already includes traced sky occlusion.
-		// Apply the screen-space AO term, without multiplying sky visibility again.
-		vec3 diffuseOcclusion = MultiBounceAO(aoTerm, opaqueSurface.diffuseAlbedo);
-
+		// ------------------------------------------------------- Rough specular
+		// Lobes past the RT reflection cutoff take their incident light from the RTGI signal
+		// resolved along R: occluded per pixel and consistent with the diffuse, unlike the
+		// unoccluded prefiltered atmosphere scaled by a low-frequency visibility.
 		vec3 R = reflect(-opaqueSurface.V, N);
 
-		float skyVis = saturate(wp.skyVisibility) * probeCoverage;
-		// Geometric hemisphere restriction.
 		float horizon = saturate(1.0 + dot(R, geometricNormalWS));
-		skyVis *= horizon * horizon;
 
-		float specAO = SpecAO_Conservative(aoTerm, opaqueSurface.NdotV, rough);
-		if (bentConf > 0.0)
-		{
-			float bentSpecAO = bentConeVisibility(bentWS, R, aoTerm);
-			specAO = mix(specAO, min(specAO, bentSpecAO), bentConf * (1.0 - rough));
-		}
+		vec3 roughSpecularIncident =
+			NRD_SG_ResolveDiffuse(rtgiSg, R, opaqueSurface.V, rough) *
+			(invPreExposure * pc.giIntensity * horizon * horizon);
 
-		specAO *= mix(1.0, skyVis, 1.0 - rough);
-
+		// ------------------------------------------------------------- Sun
 		float contactShadows = 1.0;
-		if (DBG(enableSSS))
+		if (DBG(enableSSS) && DBG(enableShadows))
 		{
-			contactShadows = SampleTexture(scene.renderTargetIDs.ssContactShadowsID, screenspace_uv).r;
+			bool rtSun = (debug.sunShadowFilter == SUN_SHADOW_FILTER_RT_SOFT);
+			if (!rtSun || viewDepth > 50.0)
+				contactShadows = SampleTexture(scene.renderTargetIDs.ssContactShadowsID, screenspace_uv).r;
 		}
 
-		vec2 fragCoord = vec2(gid) + 0.5;
-		mat2  shadowHash        = createHashTemporal(fragCoord, scene.temporal.x);
-		float shadowPhase       = createPhaseTemporal(fragCoord, scene.temporal.x);
-		float shadowPhaseStable = createPhase(fragCoord);
-		float shadowJitter      = temporalInterleavedGradientNoise(
-			fragCoord + 37.0, int(scene.temporal.x), 1.0);
+		mat2 shadowHash = createHashTemporal(vec2(gid) + 0.5, scene.temporal.x);
 
 		float shadow = 1.0;
 		if (DBG(enableShadows))
@@ -354,28 +296,21 @@ void main()
 			else if (!DBG(csmAtlasCached))
 			{
 				shadow = sampleSunShadowCSM(
-					worldPos,
-					geometricNormalWS,
-					L,
-					viewDepth,
-					vec2(gid) + 0.5,
-					debug.sunShadowFilter,
-					false);
+					worldPos, geometricNormalWS, L, viewDepth,
+					vec2(gid) + 0.5, debug.sunShadowFilter, false);
 			}
 		}
 
 		LightSample sun = evaluateDirectional(opaqueSurface, L, sunColor);
 
-		float microVisSun = MicroShadowVisibility(max(sun.NdotL, sun.transNdotL), aoTerm);
-
-		float sunMask     = shadow * microVisSun * contactShadows;
+		float sunMask     = shadow * contactShadows;
 		vec3  sunDiffuse  = sun.diffuse * sunMask;
 		vec3  sunSpecular = sun.specular * sunMask;
 
+		// ---------------------------------------------------- Local lights
 		LightBuffer lightBuf = getLightBuffer();
-		vec3 localLightColor = vec3(0.0);
-		vec3 localDiffuse    = vec3(0.0);
-		vec3 localSpecular   = vec3(0.0);
+		vec3 localDiffuse     = vec3(0.0);
+		vec3 localSpecular    = vec3(0.0);
 		vec3 reactiveRadiance = vec3(0.0);
 
 		for (uint i = 0u; i < tileLightCount; ++i)
@@ -385,125 +320,121 @@ void main()
 			const bool isFlashLight    = (light.flags & LIGHT_FLAG_FLASHLIGHT) != 0u;
 			const bool isFlashLightOff = (light.flags & LIGHT_FLAG_FLASHLIGHT_OFF) != 0u;
 
-			bool maskOnly = ((light.flags & LIGHT_FLAG_MASK_ONLY) != 0u)
-						 || (isFlashLight && isFlashLightOff);
-
+			bool maskOnly = ((light.flags & LIGHT_FLAG_MASK_ONLY) != 0u) || (isFlashLight && isFlashLightOff);
 			if (maskOnly && light.changeRate <= 0.0) continue;
 
 			LightSample ls = evaluateLocalLight(light, opaqueSurface, scene.cameraPos.xyz);
 			if (ls.NdotL <= 0.0 && ls.transNdotL <= 0.0) continue;
 
-			float atten = MicroShadowVisibility(max(ls.NdotL, ls.transNdotL), aoTerm);
+			float atten = 1.0;
 
 			if (isFlashLight && (light.flags & LIGHT_FLAG_CASTS_SPOT_SHADOW) != 0u)
-			{
-				vec3  toLight = light.position - worldPos;
-				float distL   = length(toLight);
-				vec3  Lf      = toLight / max(distL, 1e-6);
+				atten *= evaluateFlashlightVisibility(light, scene, worldPos, geometricNormalWS, ls.NdotL, shadowHash);
 
-				vec3  Nf = (dot(geometricNormalWS, Lf) < 0.0) ? -geometricNormalWS : geometricNormalWS;
-
-				float worldTexel = spotWorldTexel(distL, light.outerCos, FLASHLIGHT_TEXEL_SIZE);
-				vec3  biasPos    = worldPos + computeNormalOffset(Nf, Lf, worldTexel * FLASHLIGHT_OFFSET_TEXELS);
-
-				vec2  flashUV;
-				float flashZ;
-				projectToLightSpace(biasPos, scene.flashlightVP, flashUV, flashZ);
-
-				bool inUV = all(greaterThanEqual(flashUV, vec2(0.0)))
-						 && all(lessThanEqual(flashUV, vec2(1.0)));
-
-				if (inUV && flashZ >= 0.0 && flashZ <= 1.0)
-				{
-					float angleScale = 1.0 - saturate(ls.NdotL);
-					float bias = MIN_SHADOW_BIAS * (0.25 + angleScale * 0.65);
-					atten *= PCFPoissonLow(shadowHash, scene.renderTargetIDs.flashlightShadowMapID,
-										   flashUV, flashZ, bias, FLASHLIGHT_TEXEL_SIZE);
-				}
-
-				atten *= inUV ? pow(SampleTexture(pc.flashlightCookieTexID, flashUV).r, 2.0) : 0.0;
-			}
-
-			vec3 contribution = (ls.diffuse + ls.specular) * atten;
+			vec3 d = ls.diffuse * atten;
+			vec3 s = ls.specular * atten;
 
 			if (!maskOnly)
 			{
-				localLightColor += contribution;
-				localDiffuse    += ls.diffuse * atten;
-				localSpecular   += ls.specular * atten;
+				localDiffuse  += d;
+				localSpecular += s;
 			}
 
-			reactiveRadiance += contribution * light.changeRate;
+			reactiveRadiance += (d + s) * light.changeRate;
 		}
 
-		bool giOn =
-			(debug.giMode == VBGI) &&
-			(scene.temporal.y == 1u);
+		// --------------------------------------------------------- Ambient
+		vec3 giRadiance = rtgiRadiance * pc.giIntensity;
 
-		vec3 giRadiance = vec3(0.0);
+		vec4  rtSpec       = vec4(0.0);
+		float reflectNormHitDist = 1.0;
 
-		if (debug.giMode == VBGI)
+		if (DBG(enableRTReflections))
 		{
-			vec3 cachedGI = wp.bounce * probeCoverage;
+			vec4 packed = SampleHalfResBilateral(
+				scene, scene.renderTargetIDs.rtReflectDenoisedID,
+				screenspace_uv, pc.halfTexel, viewDepth);
 
-			vec3 localGI = vec3(0.0);
-			float localConfidence = 0.0;
-
-			if (giOn)
-			{
-				vec4 gi = SampleTextureFetch(scene.renderTargetIDs.indirectSSGIID, ivec2(gid), 0);
-
-				localGI = gi.rgb * invPreExposure;
-				localConfidence = saturate(gi.a);
-			}
-
-			giRadiance = mix(
-				cachedGI,
-				localGI,
-				localConfidence) * pc.giIntensity;
+			vec4 spec = REBLUR_BackEnd_UnpackRadianceAndNormHitDist(packed);
+			float fade = 1.0 - smoothstep(pc.reflectRoughFade, pc.reflectRoughCutoff, opaqueSurface.rough);
+			rtSpec = vec4(reflectExpandRadiance(spec.rgb, RT_REFLECT_DENOISE_COMPRESSION) * invPreExposure, fade);
+			reflectNormHitDist = spec.w;
 		}
 
 		vec3 ambientDiffuse;
 		vec3 ambientSpecular;
-		float giSpecBlend = giOn ? saturate((rough - 0.5) * 2.0) : 0.0;
 
-		vec4 rtSpec = vec4(0.0);
-		if (DBG(enableRTReflections))
+		// RTGI carries sky diffuse, so the separate probe irradiance input stays zero.
+		// Zero sky visibility disables the atmosphere fallback; the rough lobe is added from RTGI below.
+		evaluateAmbient(ambientDiffuse, ambientSpecular, opaqueSurface,
+			vec3(0.0), giRadiance, 0.0, rtSpec);
+
+		vec3 specularMaterial =
+			(opaqueSurface.F0 * opaqueSurface.brdf.x + opaqueSurface.brdf.y) *
+			opaqueSurface.multiScatter;
+
+		ambientSpecular += roughSpecularIncident * specularMaterial * (1.0 - saturate(rtSpec.a));
+
+		// --------------------------------------------------------- Compose
+		vec3 direct = sunDiffuse + sunSpecular * (1.0 - rtSpec.a);
+		vec3 color  = emissive + direct + localDiffuse + localSpecular + ambientDiffuse + ambientSpecular;
+
+		if (rtSpec.a > 0.0)
 		{
-			vec4 packed = SampleReflectionBilateralTargets(
-				scene, screenspace_uv, pc.halfTexel, viewDepth);
+			float viewDistance = distance(scene.cameraPos.xyz, worldPos);
+			vec3  viewDirection = (worldPos - scene.cameraPos.xyz) / max(viewDistance, 1e-6);
 
-			vec4 spec = REBLUR_BackEnd_UnpackRadianceAndNormHitDist(packed);
-			spec.rgb *= invPreExposure;
+			float reflectHitDist = reflectNormHitDist >= REFLECT_MOTION_INFINITE_NORM
+				? REFLECT_MOTION_INFINITE_DIST
+				: REBLUR_GetHitDist(reflectNormHitDist, viewDepth, REFLECT_HIT_DIST_PARAMS, opaqueSurface.rough);
 
-			float fade = 1.0 - smoothstep(
-				pc.reflectRoughFade, pc.reflectRoughCutoff, opaqueSurface.rough);
+			vec3 virtualPosition = scene.cameraPos.xyz + viewDirection * (viewDistance + reflectHitDist);
 
-			rtSpec = vec4(spec.rgb, fade);
+			vec4 currentClip  = scene.viewProjUnjittered * vec4(virtualPosition, 1.0);
+			vec4 previousClip = scene.prevViewProjUnjittered * vec4(virtualPosition, 1.0);
+
+			if (currentClip.w > 0.0 && previousClip.w > 0.0)
+			{
+				vec2 virtualVelocity = GetPrevUV(currentClip) - GetPrevUV(previousClip);
+
+				float specularShare = saturate(
+					luminance(ambientSpecular) / max(luminance(color), 1e-5)) * rtSpec.a;
+
+				reflectionMotionOut = vec4(virtualVelocity, specularShare, 0.0);
+			}
 		}
 
-		evaluateAmbient(ambientDiffuse, ambientSpecular, opaqueSurface,
-						irradiance, giRadiance, diffuseOcclusion, specAO, giSpecBlend,
-						skyVis, rtSpec);
+		if (GI_SHADOW_DEBUG_MODE != GI_SHADOW_DEBUG_OFF)
+		{
+			vec3 facingNormal = giShadowFacingNormal(geometricNormalWS, worldPos - scene.cameraPos.xyz);
 
-		vec3 sunSpecKept = sunSpecular * (1.0 - rtSpec.a);
-		vec3 direct      = sunDiffuse + sunSpecKept;
-
-		vec3 color = emissive + direct + localLightColor + ambientDiffuse + ambientSpecular;
+			color = giShadowDebugColor(
+				GI_SHADOW_DEBUG_MODE,
+				worldPos,
+				facingNormal,
+				L,
+				shadow) * invPreExposure;
+		}
 
 		float reactive = saturate(luminance(reactiveRadiance) / luminance(color + reactiveRadiance));
 
 		imageStore(hdrColor, ivec2(gid), vec4(sanitizeHDR(color * preExposure, COLOR_HISTORY_MAX), reactive));
 
 		vec3 demod = max(albedo * (1.0 - metal) + vec3(SHADING_DEMOD_F0), vec3(1e-3));
-		shadingSignal = vec2(
-			luminance((sunDiffuse + localDiffuse) / demod) * preExposure,
-			sunMask);
+		shadingSignal = vec2(luminance((sunDiffuse + localDiffuse) / demod) * preExposure, sunMask);
 
-		vec3 skySource = opaqueSurface.kD * opaqueSurface.diffuseAlbedo * irradiance * (1.0 / PI) * diffuseOcclusion;
-		diffuseRadiance = (sunDiffuse + localDiffuse + skySource) * preExposure;
-		diffuseRadiance = min(diffuseRadiance, vec3(RESOLVE_TARGET_MAX));
+		// Radiance the RTGI screen trace reads back at a hit: must match what an RT hit returns
+		// (direct + emissive + fed-back indirect), or screen-traced pixels lose their bounce.
+		vec3 screenHitRadiance =
+			sunDiffuse +
+			localDiffuse +
+			emissive +
+			ambientDiffuse * pc.bounceFeedback;
+
+		diffuseRadiance = min(screenHitRadiance * preExposure, vec3(RESOLVE_TARGET_MAX));
 	}
+
+	if (inBounds) imageStore(reflectionMotion, ivec2(gid), reflectionMotionOut);
 
 	sDiffuseRadiance[tid] = vec4(diffuseRadiance, (inBounds && !isSky) ? 1.0 : 0.0);
 	sShadingSignal[tid]   = shadingSignal;
@@ -516,19 +447,252 @@ void main()
 
 		if (all(lessThan(halfPix, halfExtent)))
 		{
-			vec4 q = sDiffuseRadiance[tid]
-				   + sDiffuseRadiance[tid + 1u]
-				   + sDiffuseRadiance[tid + TILE_DIM]
-				   + sDiffuseRadiance[tid + TILE_DIM + 1u];
+			vec4 coverage = sDiffuseRadiance[tid]
+						  + sDiffuseRadiance[tid + 1u]
+						  + sDiffuseRadiance[tid + TILE_DIM]
+						  + sDiffuseRadiance[tid + TILE_DIM + 1u];
 
 			vec2 s = sShadingSignal[tid]
 				   + sShadingSignal[tid + 1u]
 				   + sShadingSignal[tid + TILE_DIM]
 				   + sShadingSignal[tid + TILE_DIM + 1u];
 
-			vec3 avg = (q.w > 0.0) ? q.rgb / q.w : vec3(0.0);
+			vec3 avg = (coverage.w > 0.0) ? coverage.rgb / coverage.w : vec3(0.0);
 			imageStore(diffuseRadianceHalf, halfPix, vec4(avg, 0.0));
-			imageStore(shadingSignalHalf, halfPix, vec4(s * 0.25, q.w * 0.25, 0.0));
+			imageStore(shadingSignalHalf, halfPix, vec4(s * 0.25, coverage.w * 0.25, 0.0));
 		}
 	}
+}
+
+vec4 SampleHalfResBilateral(
+	SceneData scene,
+	uint halfResTargetID,
+	vec2 uv,
+	vec2 halfTexel,
+	float centerViewZ)
+{
+	vec2 hp = uv / halfTexel - 0.5;
+	ivec2 base = ivec2(floor(hp));
+	vec2 f = hp - vec2(base);
+
+	float bw[4] = float[4](
+		(1.0 - f.x) * (1.0 - f.y),
+		f.x * (1.0 - f.y),
+		(1.0 - f.x) * f.y,
+		f.x * f.y);
+
+	ivec2 off[4] = ivec2[4](
+		ivec2(0, 0),
+		ivec2(1, 0),
+		ivec2(0, 1),
+		ivec2(1, 1));
+
+	ivec2 halfExtent = max(
+		ivec2(floor(vec2(1.0) / halfTexel + 0.5)),
+		ivec2(1));
+	ivec2 halfMax = halfExtent - 1;
+
+	vec2 vpSize = scene.renderExtentSize.xy;
+
+	vec4 sum = vec4(0.0);
+	float wsum = 0.0;
+
+	for (int i = 0; i < 4; ++i)
+	{
+		ivec2 h = clamp(base + off[i], ivec2(0), halfMax);
+		vec2 huv = (vec2(h) + 0.5) * halfTexel;
+		ivec2 full = clamp(
+			ivec2(huv * vpSize),
+			ivec2(0),
+			ivec2(vpSize) - 1);
+
+		float rawDepth = SampleTextureFetch(scene.renderTargetIDs.depthResolvedID, full, 0).r;
+		float z = screenToViewDepth(
+			rawDepth,
+			scene.depthLinearizeMult,
+			scene.depthLinearizeAdd);
+
+		float w = bw[i] * exp(
+			-abs(z - centerViewZ) /
+			max(centerViewZ * 0.02, 1e-4));
+
+		sum += SampleTextureFetch(halfResTargetID, h, 0) * w;
+		wsum += w;
+	}
+
+	return wsum > 1e-5
+		? sum / wsum
+		: SampleTextureFetch(halfResTargetID, clamp(base, ivec2(0), halfMax), 0);
+}
+
+// Same weights as SampleHalfResBilateral, depth taps shared across both targets.
+void SampleHalfResBilateralPair(
+	SceneData scene,
+	uint halfResTargetA,
+	uint halfResTargetB,
+	vec2 uv,
+	vec2 halfTexel,
+	float centerViewZ,
+	out vec4 outA,
+	out vec4 outB)
+{
+	vec2 hp = uv / halfTexel - 0.5;
+	ivec2 base = ivec2(floor(hp));
+	vec2 f = hp - vec2(base);
+
+	float bw[4] = float[4](
+		(1.0 - f.x) * (1.0 - f.y),
+		f.x * (1.0 - f.y),
+		(1.0 - f.x) * f.y,
+		f.x * f.y);
+
+	ivec2 off[4] = ivec2[4](
+		ivec2(0, 0),
+		ivec2(1, 0),
+		ivec2(0, 1),
+		ivec2(1, 1));
+
+	ivec2 halfExtent = max(
+		ivec2(floor(vec2(1.0) / halfTexel + 0.5)),
+		ivec2(1));
+	ivec2 halfMax = halfExtent - 1;
+
+	vec2 vpSize = scene.renderExtentSize.xy;
+
+	vec4 sumA = vec4(0.0);
+	vec4 sumB = vec4(0.0);
+	float wsum = 0.0;
+
+	for (int i = 0; i < 4; ++i)
+	{
+		ivec2 h = clamp(base + off[i], ivec2(0), halfMax);
+		vec2 huv = (vec2(h) + 0.5) * halfTexel;
+		ivec2 full = clamp(
+			ivec2(huv * vpSize),
+			ivec2(0),
+			ivec2(vpSize) - 1);
+
+		float rawDepth = SampleTextureFetch(scene.renderTargetIDs.depthResolvedID, full, 0).r;
+		float z = screenToViewDepth(
+			rawDepth,
+			scene.depthLinearizeMult,
+			scene.depthLinearizeAdd);
+
+		float w = bw[i] * exp(
+			-abs(z - centerViewZ) /
+			max(centerViewZ * 0.02, 1e-4));
+
+		sumA += SampleTextureFetch(halfResTargetA, h, 0) * w;
+		sumB += SampleTextureFetch(halfResTargetB, h, 0) * w;
+		wsum += w;
+	}
+
+	if (wsum > 1e-5)
+	{
+		outA = sumA / wsum;
+		outB = sumB / wsum;
+		return;
+	}
+
+	ivec2 nearest = clamp(base, ivec2(0), halfMax);
+	outA = SampleTextureFetch(halfResTargetA, nearest, 0);
+	outB = SampleTextureFetch(halfResTargetB, nearest, 0);
+}
+
+float evaluateFlashlightVisibility(
+	LocalLight light, SceneData scene,
+	vec3 worldPos, vec3 geometricNormalWS,
+	float NdotL, mat2 shadowHash)
+{
+	// Reject positions behind the light before perspective division.
+	vec4 cookieClip = scene.flashlightVP * vec4(worldPos, 1.0);
+
+	if (cookieClip.w <= 1e-6) return 0.0;
+
+	// Cookie coordinates come from the actual surface position.
+	vec2 cookieUV;
+	float cookieZ;
+
+	projectToLightSpace(
+		worldPos, scene.flashlightVP,
+		cookieUV, cookieZ
+	);
+
+	bool cookieInBounds =
+		all(greaterThanEqual(cookieUV, vec2(0.0))) &&
+		all(lessThanEqual(cookieUV, vec2(1.0)));
+
+	if (!cookieInBounds) return 0.0;
+
+	float cookie = max(
+		SampleTexture(pc.flashlightCookieTexID, cookieUV).r,
+		0.0
+	);
+
+	if (cookie <= 0.0) return 0.0;
+
+	// Outside shadow depth coverage, retain the cookie.
+	// Geometry before the shadow near plane cannot be shadowed
+	// correctly by this map; keep the near plane small.
+	if (cookieZ < 0.0 || cookieZ > 1.0) return cookie;
+
+	vec3 toLight = light.position - worldPos;
+
+	float lightDistance = length(toLight);
+	vec3 L = toLight / max(lightDistance, 1e-6);
+
+	vec3 shadowNormal = dot(geometricNormalWS, L) < 0.0
+		? -geometricNormalWS
+		: geometricNormalWS;
+
+	float worldTexel = spotWorldTexel(
+		lightDistance, light.outerCos,
+		FLASHLIGHT_TEXEL_SIZE
+	);
+
+	vec3 biasPos = worldPos + computeNormalOffset(
+		shadowNormal, L,
+		worldTexel * FLASHLIGHT_OFFSET_TEXELS
+	);
+
+	vec4 shadowClip = scene.flashlightVP * vec4(biasPos, 1.0);
+
+	if (shadowClip.w <= 1e-6) return cookie;
+
+	// Only shadow sampling uses the normal-biased position.
+	vec2 shadowUV;
+	float shadowZ;
+
+	projectToLightSpace(
+		biasPos, scene.flashlightVP,
+		shadowUV, shadowZ
+	);
+
+	bool shadowInBounds =
+		all(greaterThanEqual(shadowUV, vec2(0.0))) &&
+		all(lessThanEqual(shadowUV, vec2(1.0))) &&
+		shadowZ >= 0.0 &&
+		shadowZ <= 1.0;
+
+	if (!shadowInBounds) return cookie;
+
+	float angleScale = 1.0 - saturate(NdotL);
+
+	float bias = MIN_SHADOW_BIAS *
+		(0.25 + angleScale * 0.65);
+
+	float visibility = PCFPoissonLow(
+		shadowHash,
+		scene.renderTargetIDs.flashlightShadowMapID,
+		shadowUV, shadowZ,
+		bias, FLASHLIGHT_TEXEL_SIZE
+	);
+
+	return cookie * visibility;
+}
+
+vec3 reflectExpandRadiance(vec3 compressed, float exponent)
+{
+	float maxComponent = max(max(compressed.r, compressed.g), max(compressed.b, 1e-7));
+	return compressed * pow(maxComponent, 1.0 / exponent - 1.0);
 }

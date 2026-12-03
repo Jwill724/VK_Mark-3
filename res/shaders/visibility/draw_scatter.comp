@@ -63,6 +63,7 @@ void main()
 	InstanceInput instance = getInstanceInputBuffer().instanceInputs[vis.instanceID];
 
 	// Primary surface stream.
+
 	if ((vis.visMask & VIS_PRIMARY_OPAQUE) != 0u)
 	{
 		routeVisibleToStream(
@@ -89,6 +90,7 @@ void main()
 	}
 
 	// Flashlight shadow.
+
 	if ((vis.visMask & VIS_FLASHLIGHT) != 0u)
 	{
 		routeVisibleToStream(
@@ -99,6 +101,7 @@ void main()
 	}
 
 	// Surface CSM.
+
 	for (uint c = 0u; c < MAX_CASCADES; ++c)
 	{
 		if ((vis.visMask & (VIS_CSM0 << c)) == 0u) continue;
@@ -110,11 +113,36 @@ void main()
 			instance);
 	}
 
-	// Volumetric shadow.
+	// Surface CSM, alpha-tested casters.
+
+	for (uint c = 0u; c < MASKED_CSM_CASCADE_COUNT; ++c)
+	{
+		if ((vis.visMask & (VIS_CSM0_MASKED << c)) == 0u) continue;
+
+		routeVisibleToStream(
+			VIS_SLOT_CSM0_MASKED + c,
+			visibleID,
+			vis,
+			instance);
+	}
+
+	// Volumetric shadow, opaque casters.
+
 	if ((vis.visMask & VIS_VOLUMETRIC) != 0u)
 	{
 		routeVisibleToStream(
 			VIS_SLOT_VOLUMETRIC,
+			visibleID,
+			vis,
+			instance);
+	}
+
+	// Volumetric shadow, alpha-tested casters.
+
+	if ((vis.visMask & VIS_VOLUMETRIC_MASKED) != 0u)
+	{
+		routeVisibleToStream(
+			VIS_SLOT_VOLUMETRIC_MASKED,
 			visibleID,
 			vis,
 			instance);

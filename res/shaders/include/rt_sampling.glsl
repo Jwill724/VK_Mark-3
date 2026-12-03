@@ -11,6 +11,7 @@ const float TAN_SUN_ANGULAR_RADIUS = 0.004650033;
 
 const ivec2 RT_NOISE_OFFSET_SHADOW     = ivec2(0, 0);
 const ivec2 RT_NOISE_OFFSET_REFLECTION = ivec2(23, 41);
+const ivec2 RT_NOISE_OFFSET_GI         = ivec2(71, 113);
 
 vec2 rtNoise(ivec2 px, uint hilbertLutID, uint frameNumber, ivec2 passOffset)
 {

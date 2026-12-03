@@ -18,7 +18,7 @@ void RegisterTAAPass(RenderGraph& graph)
 {
 	graph.AddPass(
 		"TAA",
-		{ RP::ShadingSignalReduce, RP::TAA },
+		{ RP::TAADepthClear, RP::TAADepthReconstruct, RP::ShadingSignalReduce, RP::TAA },
 		[&](RenderPassBuilder& builder)
 		{
 			builder
@@ -28,8 +28,8 @@ void RegisterTAAPass(RenderGraph& graph)
 					[](const RenderPassExecutionContext& ctx)
 					{
 						return ctx.frameState->TemporalActive() &&
-							   ctx.frameState->InstancesActive() &&
-							   ctx.frameState->IsTemporalValid();
+							ctx.frameState->InstancesActive() &&
+							ctx.frameState->IsTemporalValid();
 					})
 
 				.ReadResource(
@@ -53,6 +53,10 @@ void RegisterTAAPass(RenderGraph& graph)
 					RD::ImageAccess::ComputeRead)
 
 				.ReadResource(
+					RD::Renderer_RenderTarget::ReflectionMotion,
+					RD::ImageAccess::ComputeRead)
+
+				.ReadResource(
 					RD::Renderer_RenderTarget::TransparentAccumulation,
 					RD::ImageAccess::ComputeRead)
 
@@ -70,6 +74,15 @@ void RegisterTAAPass(RenderGraph& graph)
 				.HistoryResource(SHADING_LOW_RESOLVED_A, SHADING_LOW_RESOLVED_B,
 					RD::ImageAccess::ComputeRead, RD::ImageAccess::ComputeRead, true, true)
 
+				// lock / luma-instability state (still stored in the former fast-history targets)
+				.HistoryResource(TAA_FAST_RESOLVED_A, TAA_FAST_RESOLVED_B,
+					RD::ImageAccess::ComputeRead, RD::ImageAccess::ComputeRead, true, true)
+
+				.InternalResource(
+					RD::Renderer_RenderTarget::TAAReconstructedPrevDepth,
+					RD::ImageAccess::ComputeWrite,
+					RD::ImageAccess::ComputeRead)
+
 				.SetRecord(
 					[&graph](RenderPassExecutionContext& ctx, RenderPassDesc& pass)
 					{
@@ -78,40 +91,73 @@ void RegisterTAAPass(RenderGraph& graph)
 
 						VkCommandBuffer cmd = ctx.commandBuffer;
 
-						const auto colorSlots = TemporalHistory::GetColorHistorySlots(ctx.frameState->GetTemporalIndex());
-						const auto& colorHistory = ctx.imageTable->GetRenderTarget(colorSlots.read);
-						const auto& colorCurrent = ctx.imageTable->GetRenderTarget(colorSlots.write);
+						const auto temporalIndex = ctx.frameState->GetTemporalIndex();
 
-						const auto shadingLowSlots = TemporalHistory::GetShadingLowSlots(ctx.frameState->GetTemporalIndex());
-						const auto& shadingLowHistory = ctx.imageTable->GetRenderTarget(shadingLowSlots.read);
+						const auto colorSlots = TemporalHistory::GetColorHistorySlots(temporalIndex);
+						const auto shadingLowSlots = TemporalHistory::GetShadingLowSlots(temporalIndex);
+						const auto lockSlots = TemporalHistory::GetTAAFastHistorySlots(temporalIndex);
+
+						const auto& colorCurrent = ctx.imageTable->GetRenderTarget(colorSlots.write);
 						const auto& shadingLowCurrent = ctx.imageTable->GetRenderTarget(shadingLowSlots.write);
+						const auto& lockCurrent = ctx.imageTable->GetRenderTarget(lockSlots.write);
 
 						const auto& depthResolved = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::DepthResolved);
-						const auto& prevDepthResolved = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::PrevDepthResolved);
 						const auto& velocity = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::Velocity);
-						const auto& hdrScene = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::HDRScene);
 						const auto& shadingSignalHalf = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::ShadingSignalHalf);
-						const auto& transparentRevealage = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::TransparentRevealage);
-						const auto& transparentAccum = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::TransparentAccumulation);
-						const auto& transparentVelocityAccum = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::TransparentVelocityAccum);
-						const auto taaHistorySampler = ctx.imageTable->GetSampler(RD::Renderer_Sampler::TaaHistory);
+						const auto& reconPrevDepth = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::TAAReconstructedPrevDepth);
 						const auto nearestClampSampler = ctx.imageTable->GetSampler(RD::Renderer_Sampler::NearestClamp);
 
 						const auto& luminanceBuf = ctx.bufferTable->GetGPUBuffer(RD::Renderer_Buffer::Luminance);
 
 						const auto& drawExtent = graph.GetRenderExtent();
 
+						pass.scope = ComputeScope{ { drawExtent }, WORKGROUP_16x16 };
+						auto& pso = std::get<ComputeScope>(pass.scope);
+
+						// =============================
+						// Reconstructed previous depth
+						// =============================
+
+						pso.BindWriteImage(
+							pass.pushWriter,
+							RD::PUSH_BINDING_WRITE_1,
+							reconPrevDepth);
+
+						pso.DispatchComputePass(cmd, ctx.Pipe(RP::TAADepthClear), pass.pushWriter);
+						I::TransitionLayout(cmd, reconPrevDepth, RD::ImageAccess::ComputeWrite, RD::ImageAccess::Write);
+
+						pso.BindReadImage(
+							pass.pushWriter,
+							RD::PUSH_BINDING_READ_1,
+							depthResolved,
+							nearestClampSampler,
+							UINT32_MAX,
+							RD::ImageAccess::DepthRead);
+
+						pso.BindReadImage(
+							pass.pushWriter,
+							RD::PUSH_BINDING_READ_2,
+							velocity,
+							nearestClampSampler);
+
+						pso.BindWriteImage(
+							pass.pushWriter,
+							RD::PUSH_BINDING_WRITE_1,
+							reconPrevDepth);
+
+						pso.DispatchComputePass(cmd, ctx.Pipe(RP::TAADepthReconstruct), pass.pushWriter);
+						I::TransitionLayout(cmd, reconPrevDepth, RD::ImageAccess::Write, RD::ImageAccess::ComputeRead);
+
 						// ======================
 						// Shading signal reduce
 						// ======================
 
-						const Extents2D eighthExtent = {
-							(drawExtent.Width() + 7u) / 8u,
-							(drawExtent.Height() + 7u) / 8u };
+						const Extents2D quarterExtent = {
+							(drawExtent.Width() + 3u) / 4u,
+							(drawExtent.Height() + 3u) / 4u };
 
-						pass.scope = ComputeScope{ { eighthExtent }, WORKGROUP_8x8 };
-
-						auto& pso = std::get<ComputeScope>(pass.scope);
+						pso.UpdateExtent(quarterExtent);
+						pso.UpdateWorkgroups(WORKGROUP_8x8);
 
 						pso.BindReadImage(
 							pass.pushWriter,
@@ -137,78 +183,22 @@ void RegisterTAAPass(RenderGraph& graph)
 						pso.UpdateExtent(drawExtent);
 						pso.UpdateWorkgroups(WORKGROUP_16x16);
 
-						pso.BindReadImage(
-							pass.pushWriter,
-							RD::PUSH_BINDING_READ_1,
-							hdrScene,
-							nearestClampSampler);
-
-						pso.BindReadImage(
-							pass.pushWriter,
-							RD::PUSH_BINDING_READ_2,
-							colorHistory,
-							taaHistorySampler);
-
-						pso.BindReadImage(
-							pass.pushWriter,
-							RD::PUSH_BINDING_READ_3,
-							velocity,
-							nearestClampSampler);
-
-						pso.BindReadImage(
-							pass.pushWriter,
-							RD::PUSH_BINDING_READ_4,
-							depthResolved,
-							nearestClampSampler,
-							UINT32_MAX,
-							RD::ImageAccess::DepthRead);
-						pso.BindReadImage(
-							pass.pushWriter,
-							RD::PUSH_BINDING_READ_5,
-							prevDepthResolved,
-							nearestClampSampler,
-							UINT32_MAX,
-							RD::ImageAccess::DepthRead);
-
-						pso.BindReadImage(
-							pass.pushWriter,
-							RD::PUSH_BINDING_READ_6,
-							transparentRevealage,
-							nearestClampSampler);
-
-						pso.BindReadImage(
-							pass.pushWriter,
-							RD::PUSH_BINDING_READ_7,
-							transparentAccum,
-							nearestClampSampler);
-
-						pso.BindReadImage(
-							pass.pushWriter,
-							RD::PUSH_BINDING_READ_8,
-							transparentVelocityAccum,
-							nearestClampSampler);
-
-						pso.BindReadImage(
-							pass.pushWriter,
-							RD::PUSH_BINDING_READ_9,
-							shadingLowCurrent,
-							taaHistorySampler);
-
-						pso.BindReadImage(
-							pass.pushWriter,
-							RD::PUSH_BINDING_READ_10,
-							shadingLowHistory,
-							taaHistorySampler);
-
 						pso.BindWriteImage(
 							pass.pushWriter,
 							RD::PUSH_BINDING_WRITE_1,
 							colorCurrent);
 
+						pso.BindWriteImage(
+							pass.pushWriter,
+							RD::PUSH_BINDING_WRITE_2,
+							lockCurrent);
+
 						I::TransitionLayout(cmd, colorCurrent, RD::ImageAccess::ComputeRead, RD::ImageAccess::ComputeWrite);
+						I::TransitionLayout(cmd, lockCurrent, RD::ImageAccess::ComputeRead, RD::ImageAccess::ComputeWrite);
 						pso.DispatchComputePass(cmd, ctx.Pipe(RP::TAA), pass.pushWriter);
 						I::TransitionLayout(cmd, colorCurrent, RD::ImageAccess::ComputeWrite, RD::ImageAccess::ComputeRead);
+						I::TransitionLayout(cmd, lockCurrent, RD::ImageAccess::ComputeWrite, RD::ImageAccess::ComputeRead);
 						B::ComputeReadToWrite(cmd, luminanceBuf);
 					});
-				});
+		});
 }

@@ -4,6 +4,7 @@
 #extension GL_GOOGLE_include_directive : require
 
 #include "rt_geometry.glsl"
+#include "nrd_common.glsl"
 #include "rt_sampling.glsl"
 
 struct RTVisibility

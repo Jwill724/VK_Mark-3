@@ -67,7 +67,7 @@ struct AtmosphereSkySettings
 	float worldToKm = 0.001f;
 	float mieAlbedo = 0.9f;
 	float mieG = 0.8f;
-	float sunAngularRadiusDeg = 0.2666f;
+	float sunAngularRadiusDeg = 1.5f;
 	float solarIntensityScale = 1.0f;
 	uint32_t viewSamples = 64u;
 	glm::vec4 ground{ 0.15f, 0.15f, 0.15f, 0.0f };

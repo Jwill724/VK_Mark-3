@@ -36,13 +36,21 @@ void main()
 	InstanceInput inst = getInstanceInputBuffer().instanceInputs[visInstanceID(payload.packedID)];
 	mat4 model         = getInstanceTransform(inst);
 
-	bool twoSided = (inst.flags & (DOUBLE_SIDED | IS_TREE)) != 0u;
+	//bool twoSided = (inst.flags & (DOUBLE_SIDED | IS_TREE)) != 0u;
+	bool twoSided =
+		(inst.flags & (DOUBLE_SIDED | IS_TREE)) != 0u ||
+		isVolumetricSlot(pc.slot);
 
 	for (uint i = gl_LocalInvocationIndex; i < vc; i += TASK_GROUP_SIZE)
 	{
 		uint vtxIdx = getMeshletVertsBuffer().verts[ml.vertexOffset + i] + payload.vertexOffset;
 		vec3 posOS  = getVertexBuffer().vertices[vtxIdx].position;
 		vec4 clip   = pc.viewproj * (model * vec4(posOS, 1.0));
+
+//		if (isVolumetricSlot(pc.slot))
+//		{
+//			clip.z = max(clip.z, 0.0);
+//		}
 
 		gl_MeshVerticesEXT[i].gl_Position = clip;
 		sClip[i] = clip;

@@ -37,6 +37,7 @@ RTInstancesBuffer getRTInstancesBuffer() {
 	return RTInstancesBuffer(getABTFrameAddress(ABT_RTInstances));
 }
 
+// ray counts equal to screen pixel counts
 layout(buffer_reference, scalar) buffer RTRayListBuffer {
 	uint counts[RT_RAY_SLOT_COUNT];
 	uint payload[];

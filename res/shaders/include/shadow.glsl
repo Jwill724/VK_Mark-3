@@ -26,6 +26,7 @@ const int PCSS_SEARCH_TAPS     = 12;
 const int PCSS_FILTER_TAPS_MIN = 6;
 const int PCSS_FILTER_TAPS_MAX = 24;
 
+const float GOLDEN_ANGLE = 2.39996323;
 
 struct CascadeProj
 {
@@ -89,14 +90,14 @@ float spotWorldTexel(float distToLight, float outerCos, float texel)
 vec2 vogelSample(int i, int count, float phi)
 {
 	float r     = sqrt(float(i) + 0.5) / sqrt(float(count));
-	float theta = float(i) * 2.4 + phi;
+	float theta = float(i) * GOLDEN_ANGLE + phi;
 	return vec2(r * cos(theta), r * sin(theta));
 }
 
 vec2 vogelSample(int i, int count, float phi, float jitter)
 {
 	float r     = sqrt(float(i) + 0.5 + jitter) / sqrt(float(count) + jitter);
-	float theta = float(i) * 2.4 + phi;
+	float theta = float(i) * GOLDEN_ANGLE + phi;
 	return vec2(r * cos(theta), r * sin(theta));
 }
 
@@ -105,7 +106,6 @@ float rotationPhase(mat2 rot)
 	return atan(rot[0][1], rot[0][0]);
 }
 
-// Used for volumetric directional and flashlight
 float PCFPoissonLow(
 	mat2  poissonRotation,
 	uint  shadowMapID,
@@ -161,6 +161,8 @@ float PCFVogel(
 
 	return weightSum > 1e-6 ? sum / weightSum : 1.0;
 }
+
+
 
 float blockerSearch(
 	CascadeProj p,
@@ -390,7 +392,36 @@ int pcssFilterTaps(float radius)
 	return clamp(taps, PCSS_FILTER_TAPS_MIN, PCSS_FILTER_TAPS_MAX);
 }
 
+
 // PCSS: search -> penumbra estimate -> reproject with a radius-matched normal offset -> filter.
+//float sampleCascade(
+//	CascadeProj p, ShadowCSM csm,
+//	float phiStable, float phiTemporal, float jitter,
+//	uint shadowMapID, float texel)
+//{
+//	if (p.filterMode == SUN_SHADOW_FILTER_PCF)
+//	{
+//		return PCFVogel(
+//			phiTemporal, shadowMapID, p.atlasUV, p.depth, texel, p.radius,
+//			p.atlasMin, p.atlasMax, p.depthGrad, p.maxPlaneBias, jitter, PCF_FILTER_TAPS);
+//	}
+//
+//	float avgBlockerDepth;
+//	if (blockerSearch(p, phiStable, jitter, shadowMapID, texel, avgBlockerDepth) == 0.0) return 1.0;
+//
+//	float gapWorld;
+//	p.radius       = penumbraRadiusTexels(p, avgBlockerDepth, csm.pcss, gapWorld);
+//	p.maxPlaneBias = computeMaxPlaneBias(p.radius, p.worldTexel, p.ndcPerWorld);
+//
+//	float offsetTexels = pcssNormalOffsetTexels(p.radius, gapWorld, p.worldTexel, csm.pcss, csm.pcssBias);
+//	vec3  offsetPos    = p.worldPos + computeNormalOffset(p.normalWS, p.L, p.worldTexel * offsetTexels);
+//	projectToCascade(offsetPos, csm.cascadeVP[p.index], csm.atlasUV[p.index], p.atlasUV, p.depth);
+//
+//	return PCFVogel(
+//		phiTemporal, shadowMapID, p.atlasUV, p.depth, texel, p.radius,
+//		p.atlasMin, p.atlasMax, p.depthGrad, p.maxPlaneBias, jitter, pcssFilterTaps(p.radius));
+//}
+
 float sampleCascade(
 	CascadeProj p, ShadowCSM csm,
 	float phiStable, float phiTemporal, float jitter,
@@ -467,7 +498,7 @@ float sampleSunShadowCSM(
 	for (uint c = cascadeIdx + 1u; c < cascadeCount; ++c)
 	{
 		CascadeProj p = buildCascadeProj(csm, activeCascades, c,
-			worldPos, geometricNormalWS, L, texel, filterMode);
+			worldPos, Nbias, L, texel, filterMode);
 
 		if (p.valid)
 		{
@@ -495,6 +526,42 @@ float sampleSunShadowCSM(
 	}
 
 	return shadow;
+}
+
+
+float sampleSunShadowCascade0(vec3 worldPos, float viewDepth, mat2 poissonRotation)
+{
+	ShadowCSM csm = getShadowCSM();
+
+	if (!cascadeIsActive(getShadowCullDataBuffer().data.cascadeActive, 0u)) return 1.0;
+
+	const uint  shadowMapID  = uint(csm.params.x);
+	const float texel        = csm.params.z;
+	const vec4  atlas        = csm.atlasUV[0];
+	const float radius    = csm.maxPcfFilterRadiusTexels[0];
+
+	vec2 atlasUV;
+	float depth;
+	projectToCascade(worldPos, csm.cascadeVP[0], atlas, atlasUV, depth);
+
+	vec2 shadowUV = (atlasUV - atlas.zw) / atlas.xy;
+	vec2 margin = (texel * radius) / atlas.xy;
+
+	if (any(lessThan(shadowUV, margin)) ||
+		any(greaterThan(shadowUV, vec2(1.0) - margin)) ||
+		depth < 0.0 || depth > 1.0) return 1.0;
+
+	const int fogShadowTaps = 8;
+
+	float shadow = PCFVogel(
+		rotationPhase(poissonRotation),
+		shadowMapID, atlasUV, depth, texel, radius,
+		atlas.zw, atlas.zw + atlas.xy, vec2(0.0), 0.0, 0.0, fogShadowTaps);
+
+	float blendEnd = csm.cascadeSplits[0];
+	float blendStart = blendEnd * CASCADE_LAST_FADE_FRACTION;
+
+	return mix(shadow, 1.0, smoothstep(blendStart, blendEnd, viewDepth));
 }
 
 vec3 worldToVolumetricShadowUvz(
@@ -526,34 +593,24 @@ vec3 worldToVolumetricShadowUvz(
 float sampleVolumetricShadowMap(
 	VolumetricShadowInfo volShadow,
 	vec3 worldPos,
-	mat2 poissonRotation)
+	mat2 poissonRotation,
+	float kernelScale)
 {
 	bool valid = false;
 
-	vec3 uvz = worldToVolumetricShadowUvz(
-			worldPos,
-			volShadow.cascadeVP,
-			valid);
+	vec3 uvz = worldToVolumetricShadowUvz(worldPos, volShadow.cascadeVP, valid);
 
 	if (!valid) return 1.0;
 
-	const uint shadowMapID = uint(volShadow.params.x);
-
-	const float localTexel = volShadow.params.z;
-
-	const float depthPos = uvz.z + MIN_SHADOW_BIAS;
+	const uint  shadowMapID = uint(volShadow.params.x);
+	const float localTexel  = volShadow.params.z * kernelScale;
+	const float depthPos    = uvz.z + MIN_SHADOW_BIAS;
 
 	float sum = 0.0;
 
 	for (int i = 0; i < 8; ++i)
 	{
-		vec2 localOffset = (poissonRotation * poisson8[i]) * localTexel;
-
-		vec2 localUV = uvz.xy + localOffset;
-
-		// Two-pixel atlas border safely absorbs the small kernel,
-		// but reject anything that goes completely outside the tile.
-		localUV = clamp(localUV, vec2(0.0), vec2(1.0));
+		vec2 localUV = clamp(uvz.xy + (poissonRotation * poisson8[i]) * localTexel, vec2(0.0), vec2(1.0));
 
 		float depthSample = SampleTexture(shadowMapID, localUV).r;
 

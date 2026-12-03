@@ -126,16 +126,6 @@ void main()
 		return;
 	}
 
-	float decay =
-		exp2(
-			-h.gather.y /
-			max(h.blend.z, 0.01));
-
-	for (uint a = 0u; a < 6u; ++a)
-	{
-		b.probes[gid].bounce[a].a *= decay;
-	}
-
 	if (b.probes[gid].state.w != h.revisions.w)
 	{
 		b.probes[gid].cell.w |= WP_FLAG_NEEDS_FULL_TRACE;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ResourceTypes.h"
+#include "GIShadowMap.h"
 #include "../../input/Camera.h"
 
 struct Extents2D;
@@ -33,7 +34,7 @@ public:
 
 	void UpdatePCSSParams();
 
-	void UpdateVolumetricShadowInfo(float maxDistance);
+	void UpdateVolumetricShadowInfo(float maxDistance, float deltaSeconds);
 
 	const glm::mat4& GetCurrentProjUnjittered() const { return m_curCamProjUnjittered; }
 
@@ -43,6 +44,12 @@ public:
 		Profiler& profiler,
 		GLFWwindow* window,
 		bool isTemporalAllowed);
+
+	void SetVolumetricShadowHZB(uint32_t bindlessID, uint32_t mipCount)
+	{
+		m_volumetricShadowInfo.hzbParams.x = bindlessID;
+		m_volumetricShadowInfo.hzbParams.y = mipCount - 1u;
+	}
 
 	void UpdateCSMInfo();
 
@@ -135,13 +142,28 @@ public:
 
 	void UpdateShadowTexel(RD::SunShadowFilter filterMode);
 
+	void InvalidateVolumetricShadow() noexcept;
+	void OnVolumetricShadowSubmitted(bool bRendered) noexcept;
+
+	bool IsVolumetricShadowRefreshPending() const noexcept { return m_bVolShadowRefresh; }
+	bool IsVolumetricShadowValid() const noexcept { return m_bVolShadowValid; }
+
 	bool HasDynamicTransformChanges() const noexcept { return m_bDynamicTransformsUpdated; }
 	void MarkDynamicTransformsDirty() { m_bDynamicTransformsUpdated = true; }
 	void ClearDynamicTransformsFlag() { m_bDynamicTransformsUpdated = false; }
+
+	void UpdateGIShadowMap(bool bActive);
+	void InvalidateGIShadow() noexcept { m_giShadowMap.Invalidate(); }
+	void OnGIShadowSubmitted(bool bRendered) noexcept { m_giShadowMap.OnSubmitted(bRendered); }
+	bool HasGIShadowWork() const noexcept { return m_giShadowMap.HasWork(); }
+
+	const GIShadowMap& GetGIShadowMap() const noexcept { return m_giShadowMap; }
+	GIShadowMap& GetGIShadowMap()       noexcept { return m_giShadowMap; }
 private:
 	SceneInfo m_sceneInfo;
 	DirectionalCSMInfo m_csmInfo;
 	VolumetricShadowInfo m_volumetricShadowInfo;
+	GIShadowMap m_giShadowMap;
 	Camera m_camera;
 
 	glm::mat4 m_cascadeLightProjs[RD::MAX_SHADOW_CASCADES];
@@ -152,6 +174,13 @@ private:
 	float m_csmAtlasTileRes = 0.0f;
 
 	float m_volumetricShadowTileRes = 0.0f;
+
+	glm::vec3 m_volShadowCenter{ 0.0f };
+	glm::vec3 m_volShadowLightDir{ 0.0f };
+	float m_volShadowCoverage = 0.0f;
+	float m_volShadowSecondsSinceRefresh = 0.0f;
+	bool  m_bVolShadowValid = false;
+	bool  m_bVolShadowRefresh = true;
 
 	float m_pcfTexel = 0.0f;
 	float m_pcssTexel = 0.0f;

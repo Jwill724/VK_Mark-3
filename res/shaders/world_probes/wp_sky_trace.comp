@@ -3,24 +3,95 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_ray_query : require
 
-#include "../include/world_probe.glsl"
+#include "../include/rt_shade.glsl"
+#include "../include/rt_sampling.glsl"
 #include "../include/world_probe_rt.glsl"
+
+const float WP_EMISSIVE_GI_SCALE = 0.0; // Emissives blow up the lighting at night.
+
+const float WP_BACKFACE_DISTANCE_SCALE = 0.2;
 
 layout(local_size_x = 64) in;
 
 layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1, rg8) uniform image2D worldProbeVisibility;
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_2, rgba16f) uniform image2D worldProbeRadiance;
 
 layout(push_constant, scalar) uniform WPPush
 {
+	RTShadowParams shadow;
 	uvec4 update;
+	uint  brdfID;
+	uint  maxLights;
+	float probeFeedback;
+	float hitMipBias;
 } pc;
+
+RTShadeParams wpHitShadeParams()
+{
+	RTShadeParams p;
+	p.shadow              = pc.shadow;
+	p.ambientScale        = 1.0;
+	p.skyboxID            = 0u;
+	p.brdfID              = pc.brdfID;
+	p.specularID          = 0u;
+	p.maxLights           = pc.maxLights;
+	p.shadowSkipThreshold = 0.0;
+	return p;
+}
 
 shared vec4 directions[64];
 shared vec4 radiance[64];
+shared vec4 bounceRadiance[64];
 shared float distances[64];
 shared uint classes[64];
 shared vec2 encodedMoments[64];
+shared vec4 encodedRadiance[64];
 shared uint insideProbe;
+shared float bounceHistoryScale;
+shared float emissiveLuminance[64];
+
+const float WP_BOUNCE_RESPONSE_START = 0.2;
+const float WP_BOUNCE_RESPONSE_END   = 0.6;
+
+float wpLuminance(vec3 value)
+{
+	return dot(value, vec3(0.2126, 0.7152, 0.0722));
+}
+
+// Drops hysteresis when the probe's mean bounce changes sharply (light toggled, occluder moved).
+// Without it, energy only drains at blend.x per update and recirculates through probeFeedback.
+// Emissive-dominated probes keep full hysteresis: their jittered texels need temporal
+// averaging to converge, and their changes are sampling noise rather than lighting events.
+float wpBounceHistoryResponse(float previousLuminance, float freshLuminance, float freshEmissive)
+{
+	float largest = max(previousLuminance, freshLuminance);
+
+	if (largest <= 1e-6)
+		return 1.0;
+
+	float relativeChange   = abs(freshLuminance - previousLuminance) / largest;
+	float emissiveFraction = clamp(freshEmissive / largest, 0.0, 1.0);
+
+	float response = 1.0 - smoothstep(WP_BOUNCE_RESPONSE_START, WP_BOUNCE_RESPONSE_END, relativeChange);
+
+	return mix(response, 1.0, emissiveFraction);
+}
+
+// Stratified jitter inside the ray's own octahedral texel (2x2 block for quarter traces).
+// A fixed texel-centre ray point samples small emitters: a hit paints the whole ~0.2 sr texel
+// at emitter radiance, a miss drops it. Jittered + hysteresis converges to the texel average.
+vec2 wpJitteredRayUV(uint ray, bool quarter, uint probeID, uint lane, uint revision)
+{
+	uint seed = wpHash(probeID * 64u + lane) ^ wpHash(revision * 0x9E3779B9u + 0x85EBCA6Bu);
+
+	vec2 jitter = vec2(
+		float(wpHash(seed)) / 4294967295.0,
+		float(wpHash(seed ^ 0x68BC21EBu)) / 4294967295.0) - 0.5;
+
+	float texelSpan = quarter ? 2.0 / 8.0 : 1.0 / 8.0;
+
+	return clamp(wpRayUV(ray) + jitter * texelSpan, vec2(0.0), vec2(1.0));
+}
 
 void main()
 {
@@ -60,15 +131,20 @@ void main()
 		b.probes[id].state.z == h.revisions.z ?
 		h.blend.x : 0.0;
 
+	// Bounce was shaded under the sky revision stored in meta.x by the last full trace.
+	// Relight refreshes sky lobes and state.z without touching bounce, so state.z cannot
+	// tell whether the bounce history still belongs to the current sun.
+	bool bounceCurrent = b.probes[id].meta.x == h.revisions.z;
+
 	if (lane < uniqueCount)
 	{
 		uint ray = quarter ? lane | WP_QUARTER_DIRECTION : lane;
 
-		vec3 v = wpOctVector(wpRayUV(ray));
+		vec3 v = wpOctVector(wpJitteredRayUV(ray, quarter, id, lane, h.revisions.x));
 		float len = length(v);
 		vec3 dir = v / len;
 
-		WPHit hit = wpTrace(position, dir, c.trace.w, c.trace.x);
+		WPShadedHit hit = wpTraceShaded(position, dir, c.trace.w, c.trace.x);
 
 		uint cls = !hit.hit ? 0u : (hit.backface ? 2u : 1u);
 
@@ -76,8 +152,35 @@ void main()
 			cls == 0u ? wpSkyAt(position, dir, h) : vec3(0),
 			cls == 0u ? 1.0 : 0.0);
 
-		// Logical replication uses 1/64 weights, so the four copies together have
-		// the same quadrature weight as the unique 1/16 quarter sample.
+		vec4  bounce         = vec4(0.0);
+		float laneEmissive   = 0.0;
+
+		if (cls == 1u)
+		{
+			HitSurface surface = rtUnpackHit(
+				hit.instanceID, hit.primID, hit.bary,
+				hit.distance, position, dir, pc.hitMipBias);
+
+			uint rngState =
+				wpHash(id * 64u + lane) ^
+				wpHash(h.revisions.x * 0x9E3779B9u);
+
+			bounce = vec4(
+				rtShadeDiffuseGI(
+					surface,
+					dir,
+					hit.distance,
+					wpHitShadeParams(),
+					pc.probeFeedback,
+					RT_GI_HIT_PROBE,
+					rngState),
+				1.0);
+
+			bounce.rgb -= surface.emissive * (1.0 - WP_EMISSIVE_GI_SCALE);
+
+			laneEmissive = wpLuminance(surface.emissive);
+		}
+
 		vec4 direction = vec4(
 			dir,
 			4.0 / (64.0 * len * len * len));
@@ -95,6 +198,8 @@ void main()
 				distances[i] = hit.distance;
 				classes[i] = cls;
 				radiance[i] = sky;
+				bounceRadiance[i] = bounce;
+				emissiveLuminance[i] = laneEmissive;
 			}
 		}
 		else
@@ -103,6 +208,8 @@ void main()
 			distances[lane] = hit.distance;
 			classes[lane] = cls;
 			radiance[lane] = sky;
+			bounceRadiance[lane] = bounce;
+			emissiveLuminance[lane] = laneEmissive;
 		}
 	}
 
@@ -166,6 +273,33 @@ void main()
 			float(summary.counts.y) / float(uniqueCount) >= h.relocation0.y ?
 			1u : 0u;
 
+		float freshBounceLuminance   = 0.0;
+		float freshEmissiveLuminance = 0.0;
+
+		for (uint i = 0u; i < 64u; ++i)
+		{
+			if (classes[i] == 1u)
+			{
+				freshBounceLuminance   += wpLuminance(bounceRadiance[i].rgb);
+				freshEmissiveLuminance += emissiveLuminance[i];
+			}
+		}
+
+		freshBounceLuminance   /= 64.0;
+		freshEmissiveLuminance /= 64.0;
+
+		float previousBounceLuminance = 0.0;
+
+		for (uint lobe = 0u; lobe < 6u; ++lobe)
+		{
+			previousBounceLuminance += wpLuminance(b.probes[id].bounce[lobe].rgb);
+		}
+
+		previousBounceLuminance /= 6.0;
+
+		bounceHistoryScale = wpBounceHistoryResponse(
+			previousBounceLuminance, freshBounceLuminance, freshEmissiveLuminance);
+
 		getWorldProbeSummaryBuffer().summaries[id] = summary;
 	}
 
@@ -182,7 +316,11 @@ void main()
 			max(dot(directions[i].xyz, destination), 0.0),
 			h.relocation1.w);
 
-		float z = clamp(distances[i] / c.trace.y, 0.0, 1.0);
+		float momentDistance = classes[i] == 2u
+			? distances[i] * WP_BACKFACE_DISTANCE_SCALE
+			: distances[i];
+
+		float z = clamp(momentDistance / c.trace.y, 0.0, 1.0);
 
 		moments += vec2(z, z * z) * w;
 		weight += w;
@@ -202,17 +340,18 @@ void main()
 			history);
 	}
 
+	uint quantizeSeed = wpHash(id * 64u + lane) ^ wpHash(h.revisions.x * 0x9E3779B9u + 0x7F4A7C15u);
+
+	float meanDither   = wpRandom(quantizeSeed);
+	float secondDither = wpRandom(quantizeSeed ^ 0x68BC21EBu);
+
 	float meanQ =
-		round(clamp(moments.x, 0.0, 1.0) * 255.0) / 255.0;
+		min(floor(clamp(moments.x, 0.0, 1.0) * 255.0 + meanDither), 255.0) / 255.0;
 
 	float secondQ =
-		ceil(
-			clamp(
-				max(moments.y, meanQ * meanQ),
-				0.0,
-				1.0) *
-			255.0) /
-		255.0;
+		min(floor(clamp(moments.y, 0.0, 1.0) * 255.0 + secondDither), 255.0) / 255.0;
+
+	secondQ = max(secondQ, ceil(meanQ * meanQ * 255.0) / 255.0);
 
 	encodedMoments[lane] = vec2(meanQ, secondQ);
 
@@ -220,6 +359,34 @@ void main()
 		worldProbeVisibility,
 		pixel,
 		vec4(meanQ, secondQ, 0, 0));
+
+	uint texelClass = classes[lane];
+
+	vec3 texelRadiance =
+		texelClass == 0u ? radiance[lane].rgb :
+		texelClass == 1u ? bounceRadiance[lane].rgb :
+		vec3(0.0);
+
+	float bounceHistory = (bounceCurrent ? history : 0.0) * bounceHistoryScale;
+
+	float texelHistory = texelClass == 0u ? skyHistory : bounceHistory;
+
+	if (texelHistory > 0.0)
+	{
+		texelRadiance = mix(
+			texelRadiance,
+			imageLoad(worldProbeRadiance, pixel).rgb,
+			texelHistory);
+	}
+
+	texelRadiance = wpSanitizeRadiance(texelRadiance);
+
+	encodedRadiance[lane] = vec4(texelRadiance, 1.0);
+
+	imageStore(
+		worldProbeRadiance,
+		pixel,
+		vec4(texelRadiance, 1.0));
 
 	if (lane < 4u)
 	{
@@ -235,7 +402,8 @@ void main()
 
 	if (lane < 6u)
 	{
-		vec4 sum = vec4(0);
+		vec4 skySum = vec4(0);
+		vec3 bounceSum = vec3(0);
 		float norm = 0.0;
 
 		for (uint i = 0u; i < 64u; ++i)
@@ -244,22 +412,22 @@ void main()
 				max(dot(WP_AXES[lane], directions[i].xyz), 0.0) *
 				directions[i].w;
 
-			sum += radiance[i] * w;
+			skySum += radiance[i] * w;
+			bounceSum += bounceRadiance[i].rgb * w;
 			norm += w;
 		}
+
+		float inverseNorm = 1.0 / max(norm, 1e-8);
 
 		b.probes[id].sky[lane] =
 			insideProbe != 0u ?
 			vec4(0) :
-			mix(
-				sum / max(norm, 1e-8),
-				b.probes[id].sky[lane],
-				skyHistory);
+			mix(skySum * inverseNorm, b.probes[id].sky[lane], skyHistory);
 
-		if (insideProbe != 0u)
-		{
-			b.probes[id].bounce[lane] = vec4(0);
-		}
+		b.probes[id].bounce[lane] =
+			insideProbe != 0u ?
+			vec4(0) :
+			vec4(mix(bounceSum * inverseNorm, b.probes[id].bounce[lane].rgb, bounceHistory), 1.0);
 	}
 
 	memoryBarrierImage();
@@ -276,14 +444,21 @@ void main()
 			ivec2(9, lane - 27u);
 
 		ivec2 source = wpFoldBorder(t);
+		uint sourceIndex = uint(source.x + source.y * 8);
+		ivec2 borderPixel = wpInteriorBase(id) - 1 + t;
 
 		imageStore(
 			worldProbeVisibility,
-			wpInteriorBase(id) - 1 + t,
+			borderPixel,
 			vec4(
-				encodedMoments[source.x + source.y * 8],
+				encodedMoments[sourceIndex],
 				0,
 				0));
+
+		imageStore(
+			worldProbeRadiance,
+			borderPixel,
+			encodedRadiance[sourceIndex]);
 	}
 
 	if (lane == 0u)
@@ -314,7 +489,7 @@ void main()
 			h.revisions.z,
 			h.revisions.w);
 
-		b.probes[id].meta.x = h.revisions.x;
+		b.probes[id].meta.x = h.revisions.z;
 		b.probes[id].meta.y = h.revisions.x;
 		b.probes[id].meta.w = min(b.probes[id].meta.w + 1u, 1024u);
 	}

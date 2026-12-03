@@ -646,6 +646,27 @@ void BindlessImageTable::UploadStaticTextures(StagingBuffer& staging, VkCommandB
 	stbi_uc* cookieData = stbi_load("res/assets/flashlight_cookie/light_cookie.png", &cookieW, &cookieH, &cookieCh, 1);
 	ASSERT(cookieData && "Failed to load light_cookie.png");
 
+	// --- Moon albedo R8 equirect, linear, near-side mean stored at 0.5 ---
+	constexpr const char* MOON_ALBEDO_PATH = "res/assets/moon_albedo_default.png";
+
+	int moonW = 0;
+	int moonH = 0;
+	int moonCh = 0;
+	stbi_uc* moonData = stbi_load(MOON_ALBEDO_PATH, &moonW, &moonH, &moonCh, 1);
+
+	std::vector<uint8_t> moonFallback;
+	const void* moonPixels = moonData;
+
+	if (!moonData || moonW != RD::MOON_ALBEDO_WIDTH || moonH != RD::MOON_ALBEDO_HEIGHT)
+	{
+		fmt::println(
+			"[BindlessImageTable] {} missing or not {}x{} (got {}x{}), using flat mean albedo.",
+			MOON_ALBEDO_PATH, RD::MOON_ALBEDO_WIDTH, RD::MOON_ALBEDO_HEIGHT, moonW, moonH);
+
+		moonFallback.assign(static_cast<size_t>(RD::MOON_ALBEDO_WIDTH) * RD::MOON_ALBEDO_HEIGHT, 128u);
+		moonPixels = moonFallback.data();
+	}
+
 	TextureUploadDesc uploads[] =
 	{
 		{.image = &st[Index(RD::Renderer_Texture::White)],           .pixelData = &white,
@@ -670,11 +691,14 @@ void BindlessImageTable::UploadStaticTextures(StagingBuffer& staging, VkCommandB
 		  .pixelBytes = st[Index(RD::Renderer_Texture::ShadowSTBN)].m_pixelBytes,    .strategy = MipStrategy::SingleLevel },
 		{.image = &st[Index(RD::Renderer_Texture::CookieGobo)],      .pixelData = cookieData,
 		  .pixelBytes = st[Index(RD::Renderer_Texture::CookieGobo)].m_pixelBytes,      .strategy = MipStrategy::SingleLevel },
+		{.image = &st[Index(RD::Renderer_Texture::MoonAlbedo)],      .pixelData = moonPixels,
+		  .pixelBytes = st[Index(RD::Renderer_Texture::MoonAlbedo)].m_pixelBytes,      .strategy = MipStrategy::GenerateOnGPU },
 	};
 
 	staging.ExecuteTextureBatch(cmd, uploads);
 
 	stbi_image_free(cookieData);
+	stbi_image_free(moonData);
 }
 
 void BindlessImageTable::FreeStaticTextures(Allocator& allocator)
@@ -1149,12 +1173,14 @@ VkSampler BindlessImageTable::ResolveRenderTargetSampler(RD::Renderer_RenderTarg
 		return GetSampler(RD::Renderer_Sampler::ShadowMap);
 
 	case RD::Renderer_RenderTarget::HiZ:
-	case RD::Renderer_RenderTarget::LinearizedHiZ:
+	//case RD::Renderer_RenderTarget::LinearizedHiZ:
+	case RD::Renderer_RenderTarget::VolumetricShadowHZB:
 		return GetSampler(RD::Renderer_Sampler::HiZ);
 
 	case RD::Renderer_RenderTarget::Visibility:
 	case RD::Renderer_RenderTarget::ShadowInvalidMask:
 	case RD::Renderer_RenderTarget::GBufferNormalMaterial:
+	case RD::Renderer_RenderTarget::TAAReconstructedPrevDepth:
 		return GetSampler(RD::Renderer_Sampler::NearestClamp);
 
 	case RD::Renderer_RenderTarget::BloomMipchain:
@@ -1214,7 +1240,6 @@ RD::RenderTargetIDs BindlessImageTable::GetRenderTargetIDs() const
 	ids.worldProbeVisibilityID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::WorldProbeVisibility);
 	ids.worldProbeLightingID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::WorldProbeLighting);
 	ids.worldProbeSkyMeanID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::WorldProbeSkyMean);
-	ids.worldProbeReconstructedID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::WorldProbeReconstructed);
 	ids.transparentAccumulationID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::TransparentAccumulation);
 	ids.transparentRevealageID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::TransparentRevealage);
 	ids.transparentVelocityAccumID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::TransparentVelocityAccum);
@@ -1223,19 +1248,11 @@ RD::RenderTargetIDs BindlessImageTable::GetRenderTargetIDs() const
 	ids.depthResolvedID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::DepthResolved);
 	ids.prevDepthResolvedID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::PrevDepthResolved);
 	ids.hiZID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::HiZ);
-	ids.linearizedHiZID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::LinearizedHiZ);
 	ids.visibilityID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::Visibility);
-	ids.aoRawID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::AORaw);
-	ids.aoTempID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::AOTemp);
-	ids.aoHistoryAID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::AOHistoryA);
-	ids.aoHistoryBID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::AOHistoryB);
-	ids.aoReconstructionID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::AOReconstruction);
-	ids.aoEdgeInfoID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::AoEdgeInfo);
-	ids.bentAOUpsampledID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::BentAOUpsampled);
-	ids.bentNormalAOID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::BentNormalAO);
-	ids.bentNormalAOHalfID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::BentNormalAOHalf);
 	ids.colorHistoryAID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::ColorHistoryA);
 	ids.colorHistoryBID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::ColorHistoryB);
+	ids.taaFastHistoryAID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::TAAFastHistoryA);
+	ids.taaFastHistoryBID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::TAAFastHistoryB);
 	ids.flareBrightID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::FlareBright);
 	ids.lensFlareColorID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::LensFlareColor);
 	ids.bloomMipchainID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::BloomMipchain);
@@ -1247,14 +1264,15 @@ RD::RenderTargetIDs BindlessImageTable::GetRenderTargetIDs() const
 	ids.rtShadowDenoisedID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::RTShadowDenoised);
 	ids.nrdShadowNormalRoughnessID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::NRDShadowNormalRoughness);
 	ids.nrdShadowViewZID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::NRDShadowViewZ);
+	ids.rtgiRadianceID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::RTGIRadiance);
+	ids.rtgiDenoisedID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::RTGIDenoised);
+	ids.worldProbeRadianceID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::WorldProbeRadiance);
+	ids.rtgiDenoisedSh1ID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::RTGIDenoisedSh1);
 	ids.diffuseRadianceAID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::DiffuseRadianceA);
 	ids.diffuseRadianceBID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::DiffuseRadianceB);
-	ids.giHistoryAID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::GIHistoryA);
-	ids.giHistoryBID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::GIHistoryB);
-	ids.indirectSSGIID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::IndirectSSGI);
-	ids.giDenoisePingID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::GIDenoisePing);
 	ids.reflectRadianceID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::ReflectRadiance);
 	ids.reflectRoughnessID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::ReflectRoughness);
+	ids.reflectionMotionID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::ReflectionMotion);
 	ids.atmosphereTransmittanceID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::AtmosphereTransmittance);
 	ids.atmosphereSkyViewID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::AtmosphereSkyView);
 	ids.atmosphereHDRID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::AtmosphereHDR);
@@ -1274,6 +1292,21 @@ RD::RenderTargetIDs BindlessImageTable::GetRenderTargetIDs() const
 	ids.directionalCSMAtlasID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::DirectionalCSMAtlas);
 	ids.flashlightShadowMapID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::FlashlightShadowMap);
 	ids.volumetricShadowMapID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::VolumetricShadowMap);
+	ids.volumetricShadowHZBID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::VolumetricShadowHZB);
+	ids.worldProbeSpatialCacheID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::WorldProbeSpatialCache);
+	ids.giShadowMapID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::GIShadowMap);
+	ids.rtgiRadianceSh1ID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::RTGIRadianceSh1);
+	ids.restirGISampleAID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::RestirGISampleA);
+	ids.restirGISampleBID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::RestirGISampleB);
+	ids.restirGIRadianceAID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::RestirGIRadianceA);
+	ids.restirGIRadianceBID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::RestirGIRadianceB);
+	ids.restirGIAuxAID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::RestirGIAuxA);
+	ids.restirGIAuxBID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::RestirGIAuxB);
+	ids.taaReconstructedPrevDepthID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::TAAReconstructedPrevDepth);
+	ids.froxelScatterExtAID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::FroxelScatterExtA);
+	ids.froxelScatterExtBID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::FroxelScatterExtB);
+	ids.froxelIntegratedID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::FroxelIntegrated);
+	ids.froxelReactiveID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::FroxelReactive);
 	return ids;
 }
 
@@ -1335,6 +1368,7 @@ void BindlessImageTable::BuildInitialCombinedSamplerArray()
 	pushStatic(RD::Renderer_Texture::ShadowSTBN, RD::Renderer_Sampler::Noise);
 	pushStatic(RD::Renderer_Texture::CookieGobo, RD::Renderer_Sampler::LinearClamp);
 	pushStatic(RD::Renderer_Texture::Brdf, RD::Renderer_Sampler::Brdf);
+	pushStatic(RD::Renderer_Texture::MoonAlbedo, RD::Renderer_Sampler::Equirect);
 
 	m_staticTextureCombinedEnd = static_cast<uint32_t>(m_combinedViews.size());
 

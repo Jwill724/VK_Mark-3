@@ -11,6 +11,7 @@
 #include "../include/clustered.glsl"
 #include "../include/barycentric.glsl"
 #include "../include/visbuffer.glsl"
+#include "../include/receiver_mask.glsl"
 
 layout(local_size_x = TASK_GROUP_SIZE) in;
 
@@ -23,6 +24,8 @@ layout(push_constant) uniform DepthTaskPush
 } pc;
 
 taskPayloadSharedEXT MeshletPayload payload;
+
+shared uint sPayloadCount;
 
 void main()
 {
@@ -53,6 +56,20 @@ void main()
 
 	bool twoSided = (inst.flags & (DOUBLE_SIDED | IS_TREE)) != 0u;
 
+	// Receiver-mask culling for sun cascades: reject meshlets whose light-space bounds
+	// can't reach any visible receiver's filter footprint. Shares the occlusion toggle.
+	bool isCascadeSlot = pc.slot >= VIS_SLOT_CSM0 && pc.slot <= VIS_SLOT_CSM3;
+	uint cascadeIdx    = isCascadeSlot ? (pc.slot - VIS_SLOT_CSM0) : 0u;
+
+	ShadowReceiverMaskBuffer receiverMask = getShadowReceiverMaskBuffer();
+
+	bool useReceiverMask =
+		isCascadeSlot &&
+		!DBG(disableOcclusionCull) &&
+		receiverMaskValid(receiverMask, getSceneData().temporal.x);
+
+	mat4 cascadeVP = getShadowCSM().cascadeVP[cascadeIdx];
+
 	if (visible)
 	{
 		Meshlet ml       = getMeshletBuffer().meshlets[meshletID];
@@ -77,12 +94,29 @@ void main()
 				pc.eye,
 				coneFlip
 			);
+
+		if (visible && useReceiverMask)
+			visible = casterReachesReceivers(
+				receiverMask,
+				cascadeIdx,
+				cascadeVP,
+				centerWS,
+				vec3(radiusWS));
 	}
 
-	uvec4 ballot = subgroupBallot(visible);
+	// workgroup-scope compaction: correct for any subgroup size (Intel SIMD8/16, AMD wave32/64, NV 32)
+	if (gl_LocalInvocationIndex == 0u) sPayloadCount = 0u;
+	barrier();
+
+	uvec4 ballot  = subgroupBallot(visible);
+	uint  sgCount = subgroupBallotBitCount(ballot);
+	uint  sgBase  = 0u;
+	if (subgroupElect()) sgBase = atomicAdd(sPayloadCount, sgCount);
+	sgBase = subgroupBroadcastFirst(sgBase);
+
 	if (visible)
-		payload.meshletIndices[subgroupBallotExclusiveBitCount(ballot)] = meshletID;
+		payload.meshletIndices[sgBase + subgroupBallotExclusiveBitCount(ballot)] = meshletID;
 
 	barrier();
-	EmitMeshTasksEXT(subgroupBallotBitCount(ballot), 1u, 1u);
+	EmitMeshTasksEXT(sPayloadCount, 1u, 1u);
 }

@@ -16,34 +16,216 @@ layout(push_constant) uniform AtmosphereSky
 	uvec4 options;
 } pc;
 
-vec3 sunPixelRadiance(SceneData scene, vec2 pixel, vec2 extent, vec3 centerRay,
-	vec3 sunDir, vec3 up, float h)
+const float STAR_CELLS_PER_FACE      = 128.0;
+const float STAR_CELL_PROBABILITY    = 0.08;
+const float STAR_BRIGHTEST_MAGNITUDE = -1.5;
+const float STAR_MAGNITUDE_SLOPE     = 0.47;
+const float STAR_FOOTPRINT_PIXELS    = 0.75;
+const float INV_UINT_RANGE           = 1.0 / 4294967296.0;
+
+uvec3 starHash(uvec3 value)
 {
-	float alpha = pc.sun.x;
+	value = value * 1664525u + 1013904223u;
+	value.x += value.y * value.z;
+	value.y += value.z * value.x;
+	value.z += value.x * value.y;
+	value ^= value >> 16u;
+	value.x += value.y * value.z;
+	value.y += value.z * value.x;
+	value.z += value.x * value.y;
+	return value;
+}
+
+void starCubeCoord(vec3 dir, out uint face, out vec2 cubeUV)
+{
+	vec3 absDir = abs(dir);
+	vec2 projected;
+
+	if (absDir.x >= absDir.y && absDir.x >= absDir.z)
+	{
+		face = dir.x > 0.0 ? 0u : 1u;
+		projected = vec2(dir.z, dir.y) / absDir.x;
+	}
+	else if (absDir.y >= absDir.z)
+	{
+		face = dir.y > 0.0 ? 2u : 3u;
+		projected = vec2(dir.x, dir.z) / absDir.y;
+	}
+	else
+	{
+		face = dir.z > 0.0 ? 4u : 5u;
+		projected = vec2(dir.x, dir.y) / absDir.z;
+	}
+
+	cubeUV = atan(projected) * (4.0 / PI);
+}
+
+vec3 starFaceDirection(uint face, vec2 cubeUV)
+{
+	vec2 projected = tan(cubeUV * (PI * 0.25));
+
+	switch (face)
+	{
+	case 0u: return normalize(vec3( 1.0, projected.y, projected.x));
+	case 1u: return normalize(vec3(-1.0, projected.y, projected.x));
+	case 2u: return normalize(vec3(projected.x,  1.0, projected.y));
+	case 3u: return normalize(vec3(projected.x, -1.0, projected.y));
+	case 4u: return normalize(vec3(projected.x, projected.y,  1.0));
+	default: return normalize(vec3(projected.x, projected.y, -1.0));
+	}
+}
+
+vec3 starTint(float temperature)
+{
+	const vec3 COOL  = vec3(1.00, 0.68, 0.42);
+	const vec3 WARM  = vec3(1.00, 0.90, 0.74);
+	const vec3 WHITE = vec3(1.00, 1.00, 1.00);
+	const vec3 HOT   = vec3(0.72, 0.82, 1.00);
+
+	vec3 tint = temperature < 0.35
+		? mix(COOL, WARM, temperature / 0.35)
+		: temperature < 0.75
+			? mix(WARM, WHITE, (temperature - 0.35) / 0.40)
+			: mix(WHITE, HOT, (temperature - 0.75) / 0.25);
+
+	return tint / dot(tint, vec3(0.2126, 0.7152, 0.0722));
+}
+
+vec3 starFieldRadiance(SceneData scene, vec3 ray, float pixelAngle)
+{
+	float brightness = scene.nightSky.z;
+	if (brightness <= 0.0)
+		return vec3(0.0);
+
+	vec3 celestialRay = normalize(mat3(scene.worldToCelestial) * ray);
+
+	uint face;
+	vec2 cubeUV;
+	starCubeCoord(celestialRay, face, cubeUV);
+
+	vec2 cellPosition = (cubeUV * 0.5 + 0.5) * STAR_CELLS_PER_FACE;
+	ivec2 baseCell = ivec2(floor(cellPosition));
+	int cellCount = int(STAR_CELLS_PER_FACE);
+
+	float sigma = max(pixelAngle * STAR_FOOTPRINT_PIXELS, 1e-6);
+	float inverseTwoSigmaSq = 1.0 / (2.0 * sigma * sigma);
+	float gaussianNormalization = inverseTwoSigmaSq / PI;
+
+	float magnitudeLimit = scene.nightSky.w;
+	vec3 radiance = vec3(0.0);
+
+	for (int offsetY = -1; offsetY <= 1; ++offsetY)
+	{
+		for (int offsetX = -1; offsetX <= 1; ++offsetX)
+		{
+			ivec2 cell = baseCell + ivec2(offsetX, offsetY);
+
+			if (any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, ivec2(cellCount))))
+				continue;
+
+			uvec3 presenceHash = starHash(uvec3(uvec2(cell), face));
+			vec3 presenceRandom = vec3(presenceHash) * INV_UINT_RANGE;
+
+			if (presenceRandom.x >= STAR_CELL_PROBABILITY)
+				continue;
+
+			vec2 jitter = mix(vec2(0.15), vec2(0.85), presenceRandom.yz);
+			vec2 starCubeUV = (vec2(cell) + jitter) / STAR_CELLS_PER_FACE * 2.0 - 1.0;
+			vec3 starDir = starFaceDirection(face, starCubeUV);
+
+			vec3 chord = celestialRay - starDir;
+			float falloff = exp(-dot(chord, chord) * inverseTwoSigmaSq);
+
+			if (falloff < 1e-4)
+				continue;
+
+			vec3 propertyRandom = vec3(starHash(presenceHash)) * INV_UINT_RANGE;
+
+			float magnitude = max(
+				magnitudeLimit + log2(max(propertyRandom.x, 1e-7)) * (0.30103 / STAR_MAGNITUDE_SLOPE),
+				STAR_BRIGHTEST_MAGNITUDE);
+
+			float illuminance = pow(10.0, -0.4 * (magnitude + 14.18));
+
+			radiance += starTint(propertyRandom.y) * (illuminance * gaussianNormalization * falloff);
+		}
+	}
+
+	return radiance * brightness;
+}
+
+float pixelFootprint(SceneData scene, vec2 pixel, vec2 extent, vec3 centerRay)
+{
 	vec3 rayX = atmosphereViewRay((pixel + vec2(1.5, 0.5)) / extent, scene.invProj, scene.invView);
 	vec3 rayY = atmosphereViewRay((pixel + vec2(0.5, 1.5)) / extent, scene.invProj, scene.invView);
-	float footprint = max(length(rayX - centerRay) + length(rayY - centerRay), 1e-6);
+	return max(length(rayX - centerRay) + length(rayY - centerRay), 1e-6);
+}
+
+vec3 sunPixelRadiance(SceneData scene, vec2 pixel, vec2 extent, vec3 centerRay,
+	float footprint, vec3 up, float h)
+{
+	vec3 sunDir = normalize(scene.celestialSunDirection.xyz);
+	float alpha = pc.sun.x;
+
 	if (dot(centerRay, sunDir) < cos(alpha + footprint)) return vec3(0.0);
 
-	// Full-resolution area coverage. LUT filtering never widens the solar disk.
 	vec3 sumT = vec3(0.0);
 	float cosRadius = cos(alpha);
+
 	for (int y = 0; y < 4; ++y)
 	{
 		for (int x = 0; x < 4; ++x)
 		{
 			vec2 offset = (vec2(x, y) + 0.5) * 0.25;
 			vec3 ray = atmosphereViewRay((pixel + offset) / extent, scene.invProj, scene.invView);
+
 			if (dot(ray, sunDir) >= cosRadius)
 				sumT += sampleAtmosphereTransmittanceHM(pc.parameters, h, dot(up, ray));
 		}
 	}
 
-	vec3 solarE = max(scene.sunlightColor.rgb * scene.sunlightColor.a * pc.sun.y, vec3(0.0));
-	// For a uniform disk, E_normal = L_disk * pi * sin(alpha)^2.
+	vec3 solarE = max(scene.celestialSunColor.rgb * scene.celestialSunColor.a * pc.sun.y, vec3(0.0));
 	float sinRadius = sin(alpha);
 	vec3 diskL = solarE / (PI * sinRadius * sinRadius);
+
 	return diskL * (sumT * (1.0 / 16.0));
+}
+
+vec3 moonPixelRadiance(SceneData scene, vec2 pixel, vec2 extent, vec3 centerRay,
+	float footprint, vec3 up, float h)
+{
+	vec3 moonDir = normalize(scene.moonDirection.xyz);
+	float radius = max(scene.moonDirection.w, 1e-5);
+
+	if (dot(centerRay, moonDir) < cos(radius + footprint)) return vec3(0.0);
+
+	float albedoLod = 0.0;
+	uint albedoID = scene.celestialTextures.x;
+
+	if (albedoID != 0xFFFFFFFFu)
+	{
+		// Texels per 4x4 sub-sample at the disc centre: width / (2*pi) per radian of arc.
+		float textureWidth = float(textureSize(TEX2D(albedoID), 0).x);
+		float discPixels = max(2.0 * radius / max(footprint * 0.5, 1e-7), 1.0);
+		albedoLod = max(log2(textureWidth / (4.0 * PI * discPixels)), 0.0);
+	}
+
+	vec3 sum = vec3(0.0);
+
+	for (int y = 0; y < 4; ++y)
+	{
+		for (int x = 0; x < 4; ++x)
+		{
+			vec2 offset = (vec2(x, y) + 0.5) * 0.25;
+			vec3 ray = atmosphereViewRay((pixel + offset) / extent, scene.invProj, scene.invView);
+			vec3 surface = atmosphereMoonSurfaceRadiance(scene, ray, albedoLod);
+
+			if (max(surface.r, max(surface.g, surface.b)) > 0.0)
+				sum += surface * sampleAtmosphereTransmittanceHM(pc.parameters, h, dot(up, ray));
+		}
+	}
+
+	return sum * (1.0 / 16.0) * atmosphereMoonDisplayScale(scene);
 }
 
 void main()
@@ -53,17 +235,32 @@ void main()
 	if (any(greaterThanEqual(cell, extent))) return;
 
 	SceneData scene = getSceneData();
-	vec3 sunDir = normalize(scene.sunlightDirection.xyz);
 	vec3 dir = atmosphereViewRay((vec2(cell) + 0.5) / vec2(extent), scene.invProj, scene.invView);
+
 	float h;
 	vec3 up;
 	atmosphereCamera(pc.parameters, scene.cameraPos.xyz, pc.placement, h, up);
 
 	uint skyID = getAtmosphereResourceUBO().textureIDs.y;
 	vec2 skyExtent = vec2(textureSize(TEX2D(skyID), 0));
-	vec2 uv = atmosphereSkyViewUV(pc.parameters, h, dir, up, sunDir, skyExtent);
-	vec3 sky = SampleTextureLod(skyID, uv, 0.0).rgb;
-	vec3 disk = sunPixelRadiance(scene, vec2(cell), vec2(extent), dir, sunDir, up, h);
-	vec3 color = (sky + disk) * getPreExposure();
+	vec3 sky = atmosphereSampleCelestialSky(scene, pc.parameters, h, dir, up, skyID, skyExtent);
+
+	float footprint = pixelFootprint(scene, vec2(cell), vec2(extent), dir);
+
+	vec3 disk =
+		sunPixelRadiance(scene, vec2(cell), vec2(extent), dir, footprint, up, h) +
+		moonPixelRadiance(scene, vec2(cell), vec2(extent), dir, footprint, up, h);
+
+	vec3 stars = vec3(0.0);
+	bool occludedByMoon = dot(dir, normalize(scene.moonDirection.xyz)) >= cos(scene.moonDirection.w);
+	float mu = dot(up, dir);
+
+	if (!occludedByMoon && mu >= atmosphereHorizonCosine(pc.parameters, h))
+	{
+		stars = starFieldRadiance(scene, dir, footprint * 0.5)
+			* sampleAtmosphereTransmittanceHM(pc.parameters, h, mu);
+	}
+
+	vec3 color = (sky + disk + stars) * getPreExposure();
 	imageStore(outAtmosphereHDR, cell, vec4(min(color, vec3(65504.0)), 1.0));
 }

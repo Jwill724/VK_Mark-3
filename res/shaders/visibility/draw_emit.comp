@@ -15,6 +15,7 @@ shared uint sChunkTotal;
 shared uint sScan[256];
 
 const uint TASK_MAX_TOTAL_WORKGROUPS = 4194304u;
+const uint TASK_MAX_GROUPS_PER_DIM   = 65535u;   // spec minimum of maxTaskWorkGroupCount[1]
 
 uint exclusiveScan256(uint value)
 {
@@ -71,7 +72,7 @@ void main()
 	DebugToggles             debug       = getDebugToggles();
 
 	// Shadow draws start at flashlight shadow map
-	bool isShadowStream = (slot >= TASK_MAX_FLASHLIGHT);
+	bool isShadowStream = (slot >= VIS_SLOT_FLASHLIGHT);
 
 	// Region caps — one counter feeds both arrays, so each write is guarded against its own region.
 	uint maxDraws = maxDrawsForSlot(slot);
@@ -100,50 +101,58 @@ void main()
 			// reset counter -> becomes intra-bin cursor for place pass
 			binCounters.drawBinCounters[flatIdx] = 0u;
 
-			uint  drawIdx = atomicAdd(drawCounts.counts[slot], 1u);
-			uvec2 mm      = keyTable.dense[binID];
-			Mesh  mesh    = meshes.meshes[mm.x];
+			uvec2 mm   = keyTable.dense[binID];
+			Mesh  mesh = meshes.meshes[mm.x];
 
-			uint indexCount   = isShadowStream ? mesh.shadowIndexCount : mesh.indexCount;
-			uint firstIndex   = isShadowStream ? mesh.shadowFirstIndex : mesh.firstIndex;
-			uint instanceBase = streamInstanceBase(slot) + binOffset;
+			uint indexCount     = isShadowStream ? mesh.shadowIndexCount    : mesh.indexCount;
+			uint meshletOffset  = isShadowStream ? mesh.shadowMeshletOffset : mesh.meshletOffset;
+			uint meshletCount   = isShadowStream ? mesh.shadowMeshletCount  : mesh.meshletCount;
+			uint visibilityBase = isShadowStream ? 0u : mesh.meshletVisibilityBase;
+			uint instanceBase   = streamInstanceBase(slot) + binOffset;
 
-			// Task dispatch record
-			if (maxTasks > 0u && drawIdx < maxTasks)
+			uint groupsX = (meshletCount + TASK_GROUP_SIZE - 1u) / TASK_GROUP_SIZE;
+
+			// One record covers at most TASK_MAX_GROUPS_PER_DIM instances and
+			// TASK_MAX_TOTAL_WORKGROUPS groups; larger bins split across records.
+			uint instancesPerRecord = 0u;
+			uint recordCount        = 0u;
+
+			if (groupsX > 0u)
 			{
-				uint meshletOffset  = isShadowStream ? mesh.shadowMeshletOffset : mesh.meshletOffset;
-				uint meshletCount   = isShadowStream ? mesh.shadowMeshletCount  : mesh.meshletCount;
-				uint visibilityBase = isShadowStream ? 0u : mesh.meshletVisibilityBase;
+				uint totalCap      = max(TASK_MAX_TOTAL_WORKGROUPS / groupsX, 1u);
+				instancesPerRecord = min(totalCap, TASK_MAX_GROUPS_PER_DIM);
+				recordCount        = (count + instancesPerRecord - 1u) / instancesPerRecord;
+			}
+
+			if (maxTasks > 0u && recordCount > 0u)
+			{
+				uint firstRecord = atomicAdd(drawCounts.counts[slot], recordCount);
 
 				if (DBG(enableProfilerView) && !isShadowStream)
 				{
 					atomicAdd(getGPUStatsBuffer().gpuStats.meshletsSubmitted, meshletCount * count);
 				}
 
-				uint groupsX = (meshletCount + TASK_GROUP_SIZE - 1u) / TASK_GROUP_SIZE;
-
-				uint groupsY = count;
-				if (groupsX > 0u)
+				for (uint record = 0u; record < recordCount; ++record)
 				{
-					uint maxY = max(TASK_MAX_TOTAL_WORKGROUPS / groupsX, 1u);
-					groupsY   = min(count, maxY);
-				}
-				else
-				{
-					groupsY = 0u; // meshletless mesh -> dispatch nothing
-				}
+					uint recordIdx = firstRecord + record;
+					if (recordIdx >= maxTasks) break;
 
-				TaskDispatch td;
-				td.groupCountX   = groupsX;
-				td.groupCountY   = groupsY;
-				td.groupCountZ   = (groupsX > 0u && groupsY > 0u) ? 1u : 0u;
-				td.instanceBase  = instanceBase;
-				td.meshletOffset = meshletOffset;
-				td.meshletCount  = meshletCount;
-				td.vertexOffset  = mesh.vertexOffset;
-				td.visibilityBase = visibilityBase;
+					uint recordInstanceStart = record * instancesPerRecord;
+					uint recordInstanceCount = min(instancesPerRecord, count - recordInstanceStart);
 
-				tasks.taskDispatch[taskBase + drawIdx] = td;
+					TaskDispatch td;
+					td.groupCountX    = groupsX;
+					td.groupCountY    = recordInstanceCount;
+					td.groupCountZ    = 1u;
+					td.instanceBase   = instanceBase + recordInstanceStart;
+					td.meshletOffset  = meshletOffset;
+					td.meshletCount   = meshletCount;
+					td.vertexOffset   = mesh.vertexOffset;
+					td.visibilityBase = visibilityBase;
+
+					tasks.taskDispatch[taskBase + recordIdx] = td;
+				}
 			}
 
 			// stats

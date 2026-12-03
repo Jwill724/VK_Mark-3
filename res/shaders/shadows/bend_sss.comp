@@ -8,7 +8,7 @@
 layout(local_size_x = 64) in;
 
 const int WAVE_SIZE = 64;
-const int SAMPLE_COUNT = 60;
+const int SAMPLE_COUNT = 124;
 const int HARD_SHADOW_SAMPLES = 4;
 const int FADE_OUT_SAMPLES = 8;
 const int READ_COUNT = (SAMPLE_COUNT / WAVE_SIZE + 2);

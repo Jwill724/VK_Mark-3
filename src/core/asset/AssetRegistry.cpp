@@ -13,7 +13,7 @@ const std::unordered_map<ModelID, AssetEntry>& GetAssetRegistry()
 		//{ ModelID::BistroExt,            { "bistro/gltf/bistro.gltf", {.importScale = 0.01f}}},
 		//{ ModelID::SanMiguel,         { "San_Miguel/gltf/san-miguel.gltf", {.importScale = 1.0f}}},
 		//{ ModelID::MRSpheres,         { "MetalRoughSpheres.glb", {.importScale = 1.0f}}},
-		{ ModelID::DamagedHelmet,     { "DamagedHelmet.glb", {.importScale = 1.0f}}},
+		//{ ModelID::DamagedHelmet,     { "DamagedHelmet.glb", {.importScale = 1.0f}}},
 		//{ ModelID::Bistro,            { "bistro.glb", {.importScale = 1.0f}}},
 		//{ ModelID::Duck,              { "Duck.glb", {.importScale = 1.0f}}}
 		//{ ModelID::DragonAttenuation, { "DragonAttenuation.glb", {.importScale = 1.0f }}},

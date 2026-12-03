@@ -73,9 +73,6 @@ inline constexpr size_t GPU_BYTES_LIGHTS
 inline constexpr size_t GPU_BYTES_VISIBLE_LIGHT_IDS
 	= RD::MAX_LIGHTS * sizeof(uint32_t);
 
-inline constexpr size_t GPU_BYTES_LUMINANCE
-	= (RD::MAX_LUMINANCE_GROUPS + 1u) * sizeof(float) * 4;
-
 inline constexpr size_t  GPU_BYTES_MESHLET_VISIBILITY = RD::MAX_MESHLET_VISIBILITY_BITS / 8u;
 
 inline constexpr size_t GPU_BYTES_TASK_DISPATCH =

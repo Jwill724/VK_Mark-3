@@ -333,95 +333,179 @@ void LightingSystem::SetTargetActiveLightCount(uint32_t targetCount) {
 bool Flashlight::UpdateFlashLight(
 	std::vector<LocalLight>& globalLightList,
 	const glm::vec3& pos,
-	const glm::vec3& dir,
-	const float dt,
-	const glm::vec2 mouseDelta,
-	const glm::vec3 camForward)
+	const glm::mat4& cameraInvView,
+	float dt,
+	glm::vec2 mouseDelta)
 {
-	ASSERT(m_bTextureIDsInitialized && "Assign Bindless texture Ids to flashlight.");
+	ASSERT(m_bTextureIDsInitialized && "Assign Bindless texture IDs to flashlight.");
+	ASSERT(RD::LIGHT_LIST_SLOT_FLASHLIGHT < globalLightList.size());
 
-	glm::vec3 flatForward = glm::normalize(glm::vec3(camForward.x, 0.0f, camForward.z));
-	const glm::vec3 upWorld = glm::vec3(0.0f, 1.0f, 0.0f);
+	const auto& settings = LightingSystem::_flashlightSettings;
 
-	// Handle edge case (looking straight up/down)
-	if (glm::length(flatForward) < 0.001f) {
-		flatForward = glm::vec3(0.0f, 0.0f, -1.0f);
-	}
+	// Camera-to-world columns: right, up, backward.
+	const glm::vec3 cameraRight =
+		glm::normalize(glm::vec3(cameraInvView[0]));
 
-	glm::vec3 stableRight = glm::normalize(glm::cross(flatForward, upWorld));
-	glm::vec3 stableUp = upWorld;
+	const glm::vec3 cameraUp =
+		glm::normalize(glm::vec3(cameraInvView[1]));
 
-	// Reduce sway when looking up/down
-	float verticalFactor = 1.0f - std::abs(camForward.y);
+	const glm::vec3 cameraForward =
+		-glm::normalize(glm::vec3(cameraInvView[2]));
+
+	// Preserve the existing reduction in sway near vertical aim.
+	float verticalFactor = 1.0f - std::abs(cameraForward.y);
 	verticalFactor = glm::smoothstep(0.0f, 1.0f, verticalFactor);
 
-	glm::vec3 swayOffset =
-		stableRight * (-mouseDelta.x * m_swayStrength) +
-		stableUp    * (-mouseDelta.y * m_swayStrength);
+	const glm::vec3 swayOffset =
+		(
+			cameraRight * (-mouseDelta.x * m_swayStrength) +
+			cameraUp * (-mouseDelta.y * m_swayStrength)
+			) * verticalFactor;
 
-	swayOffset *= verticalFactor;
+	const glm::vec3 targetForward =
+		glm::normalize(cameraForward + swayOffset);
 
-	glm::vec3 targetDir = glm::normalize(camForward + swayOffset);
-	glm::vec3 targetPos = pos;
+	// Project camera-right onto the plane perpendicular to the beam.
+	// This preserves camera orientation without a world-up switch.
+	const glm::vec3 targetRight = glm::normalize(
+		cameraRight -
+		targetForward * glm::dot(cameraRight, targetForward)
+	);
 
-	// smoothing (exponential)
-	float response = 1.0f - std::exp(-m_lagStrength * dt);
+	const glm::vec3 targetUp =
+		glm::normalize(glm::cross(targetRight, targetForward));
 
-	m_smoothedDir = glm::normalize(glm::mix(m_smoothedDir, targetDir, response));
-	m_smoothedPos = glm::mix(m_smoothedPos, targetPos, response);
+	const glm::mat3 targetBasis(
+		targetRight,
+		targetUp,
+		-targetForward
+	);
 
-	if (direction != m_smoothedDir || position != m_smoothedPos) {
-		direction = m_smoothedDir;
-		position = m_smoothedPos;
-		m_bLightStateUpdated = true;
-	}
+	glm::quat targetRotation =
+		glm::normalize(glm::quat_cast(targetBasis));
 
-	lumens = LightingSystem::_flashlightSettings.lumens;
-	sourceRadius = LightingSystem::_flashlightSettings.sourceRadius;
+	const float response = 1.0f - std::exp(
+		-glm::max(m_lagStrength, 0.0f) * glm::max(dt, 0.0f)
+	);
 
-	// Matrix update
-	if (m_bLightStateUpdated)
+	const bool firstUpdate = !m_transformInitialized;
+
+	if (firstUpdate)
 	{
-		glm::vec3 fwd = glm::normalize(direction);
-		glm::vec3 right = glm::normalize(glm::cross(fwd, upWorld));
-		glm::vec3 up = glm::normalize(glm::cross(right, fwd));
+		m_smoothedPos = pos;
+		m_smoothedRotation = targetRotation;
 
-		const float offsetRight = LightingSystem::_flashlightSettings.offsetRight;
-		const float offsetDown = LightingSystem::_flashlightSettings.offsetDown;
-		const float offsetFwd = LightingSystem::_flashlightSettings.offsetFwd;
+		m_transformInitialized = true;
+	}
+	else
+	{
+		// Quaternions q and -q represent the same orientation.
+		// Keep interpolation on the shortest arc.
+		if (glm::dot(m_smoothedRotation, targetRotation) < 0.0f)
+		{
+			targetRotation = -targetRotation;
+		}
 
-		glm::vec3 lightPos =
-			position +
-			right * offsetRight +
-			up * offsetDown +
-			fwd * offsetFwd;
-
-		glm::mat4 view = glm::lookAt(
-			lightPos,
-			lightPos + fwd,
-			up
+		m_smoothedRotation = glm::normalize(
+			glm::slerp(m_smoothedRotation, targetRotation, response)
 		);
 
-		const float fovY = LightingSystem::_flashlightSettings.fovYScale;
-
-		glm::mat4 proj = glm::perspective(
-			fovY,
-			1.0f,
-			0.1f,
-			radius
-		);
-
-		ViewProj = proj * view;
+		m_smoothedPos = glm::mix(m_smoothedPos, pos, response);
 	}
 
-	// Push to global list
-	const bool lightDirty = m_bLightStateUpdated || m_flashlightFlagsChanged;
-	if (lightDirty) {
-		m_flashlightFlagsChanged = false;
+	const glm::mat3 lightBasis = glm::mat3_cast(m_smoothedRotation);
+
+	const glm::vec3 right = lightBasis[0];
+	const glm::vec3 up = lightBasis[1];
+	const glm::vec3 fwd = -lightBasis[2];
+
+	m_smoothedDir = fwd;
+
+	// Lighting and shadows share the same offset origin.
+	const glm::vec3 nextPosition =
+		m_smoothedPos +
+		right * settings.offsetRight +
+		up * settings.offsetDown +
+		fwd * settings.offsetFwd;
+
+	const float nextRadius = glm::max(settings.radius, 0.01f);
+	const float nextLumens = glm::max(settings.lumens, 0.0f);
+	const float nextSourceRadius = glm::max(settings.sourceRadius, 0.0f);
+
+	const float outerDeg = glm::clamp(settings.outerDeg, 1.0f, 85.0f);
+
+	const float innerDeg = glm::clamp(
+		settings.innerDeg, 0.0f, outerDeg - 0.1f
+	);
+
+	const float nextOuterCos = std::cos(glm::radians(outerDeg));
+	const float nextInnerCos = std::cos(glm::radians(innerDeg));
+
+	const float nearZ = glm::clamp(
+		settings.nearProj, 0.001f, nextRadius * 0.5f
+	);
+
+	const float farZ = glm::max(
+		nextRadius * glm::max(settings.farProjScale, 1.0f),
+		nearZ + 0.01f
+	);
+
+	const float fullFovY = 2.0f * glm::radians(outerDeg);
+
+	const glm::mat4 view = glm::lookAtRH(
+		nextPosition, nextPosition + fwd, up
+	);
+
+	const glm::mat4 proj = glm::perspectiveRH_ZO(
+		fullFovY, 1.0f, nearZ, farZ
+	);
+
+	const glm::mat4 nextViewProj = proj * view;
+
+	bool lightDirty =
+		firstUpdate ||
+		m_bLightStateUpdated ||
+		m_flashlightFlagsChanged ||
+		position != nextPosition ||
+		direction != fwd ||
+		radius != nextRadius ||
+		lumens != nextLumens ||
+		sourceRadius != nextSourceRadius ||
+		outerCos != nextOuterCos ||
+		innerCos != nextInnerCos;
+
+	// Detect projection or roll changes when other light values match.
+	if (!lightDirty)
+	{
+		for (int column = 0; column < 4; ++column)
+		{
+			if (ViewProj[column] != nextViewProj[column])
+			{
+				lightDirty = true;
+				break;
+			}
+		}
+	}
+
+	position = nextPosition;
+	direction = fwd;
+
+	radius = nextRadius;
+	lumens = nextLumens;
+	sourceRadius = nextSourceRadius;
+
+	outerCos = nextOuterCos;
+	innerCos = nextInnerCos;
+
+	ViewProj = nextViewProj;
+
+	if (lightDirty)
+	{
 		globalLightList[RD::LIGHT_LIST_SLOT_FLASHLIGHT] = *this;
 	}
 
-	m_bLightStateUpdated = false; // Clean slate
+	m_flashlightFlagsChanged = false;
+	m_bLightStateUpdated = false;
 
 	return lightDirty;
 }
@@ -430,14 +514,17 @@ bool LightingSystem::UpdateLightList()
 {
 	bool listChanged = false;
 
-	for (uint32_t lightID : _lightIDTable.cleanupIDs) {
+	for (uint32_t lightID : _lightIDTable.cleanupIDs)
+	{
 		destroyLight(lightID);
 		listChanged = true;
 	}
 	_lightIDTable.cleanupIDs.clear();
 
-	for (uint32_t sourceID : _lightIDTable.newCopiedIDs) {
-		if (_globalLightList.size() >= RD::MAX_LIGHTS) {
+	for (uint32_t sourceID : _lightIDTable.newCopiedIDs)
+	{
+		if (_globalLightList.size() >= RD::MAX_LIGHTS)
+		{
 			fmt::println("[LightingSystem::UpdateLightList] copy break: listSize={} max={}",
 				_globalLightList.size(),
 				RD::MAX_LIGHTS
@@ -445,13 +532,15 @@ bool LightingSystem::UpdateLightList()
 			break;
 		}
 
-		if (!isLightIDAlive(sourceID)) {
+		if (!isLightIDAlive(sourceID))
+		{
 			fmt::println("[LightingSystem::UpdateLightList] copy skip: sourceID={} not alive", sourceID);
 			continue;
 		}
 
 		LocalLight* sourceLight = getDynamicLightByID(sourceID);
-		if (sourceLight == nullptr) {
+		if (sourceLight == nullptr)
+		{
 			fmt::println("[LightingSystem::UpdateLightList] copy skip: sourceID={} has no mapped dense light", sourceID);
 			continue;
 		}
@@ -463,11 +552,13 @@ bool LightingSystem::UpdateLightList()
 
 		listChanged = true;
 	}
+
 	_lightIDTable.newCopiedIDs.clear();
 
 	uint32_t createCount = _lightIDTable.newIDCount;
 
-	while (createCount > 0 && _globalLightList.size() < RD::MAX_LIGHTS) {
+	while (createCount > 0 && _globalLightList.size() < RD::MAX_LIGHTS)
+	{
 		createRandomLight();
 		--createCount;
 		listChanged = true;
@@ -539,15 +630,18 @@ static void rotateLightAroundOriginXZ(
 	position = rotated;
 }
 
-bool LightingSystem::UpdateDynamicLightsOrbit(float deltaTime) {
+bool LightingSystem::UpdateDynamicLightsOrbit(float deltaTime)
+{
 	if (_lightIDTable.activeLightIDs.empty()) return false;
 
 	constexpr float baseSpeed = glm::radians(0.8f);
 
 	uint32_t index = 0;
-	for (uint32_t lightID : _lightIDTable.activeLightIDs) {
+	for (uint32_t lightID : _lightIDTable.activeLightIDs)
+	{
 		LocalLight* light = getDynamicLightByID(lightID);
-		if (light == nullptr) {
+		if (light == nullptr)
+		{
 			++index;
 			continue;
 		}
@@ -566,7 +660,8 @@ bool LightingSystem::UpdateDynamicLightsOrbit(float deltaTime) {
 	return true;
 }
 
-void LightingSystem::Cleanup() {
+void LightingSystem::Cleanup()
+{
 	_lightIDTable.Clear();
 	_activeLightCount = 0u;
 	_lightBufferCount = 0u;

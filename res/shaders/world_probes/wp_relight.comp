@@ -4,10 +4,14 @@
 #include "../include/world_probe.glsl"
 
 layout(local_size_x = 64) in;
+
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1, rgba16f) uniform image2D worldProbeRadiance;
+
 layout(push_constant, scalar) uniform WPPush { uvec4 update; } pc;
 
 shared vec4 directions[64];
 shared vec4 radiance[64];
+shared vec4 encodedRadiance[64];
 
 void main()
 {
@@ -28,9 +32,26 @@ void main()
 	float len = length(v);
 	vec3 dir = v / len;
 	bool miss = wpRayClass(b.probes[id].rayClassMask, lane) == 0u;
+	vec3 skyRadiance = miss ? wpSkyAt(b.probes[id].position.xyz, dir, h) : vec3(0);
 	directions[lane] = vec4(dir, 4.0 / (64.0 * len * len * len));
-	radiance[lane] = vec4(miss ? wpSkyAt(b.probes[id].position.xyz, dir, h) : vec3(0), miss ? 1.0 : 0.0);
+	radiance[lane] = vec4(skyRadiance, miss ? 1.0 : 0.0);
 	float history = b.probes[id].state.z == h.revisions.z ? h.blend.x : 0.0;
+
+	ivec2 pixel =
+		wpInteriorBase(id) +
+		ivec2(lane & 7u, lane >> 3u);
+
+	vec3 texelRadiance = imageLoad(worldProbeRadiance, pixel).rgb;
+
+	if (miss)
+	{
+		texelRadiance = wpSanitizeRadiance(
+			mix(skyRadiance, texelRadiance, history));
+
+		imageStore(worldProbeRadiance, pixel, vec4(texelRadiance, 1.0));
+	}
+
+	encodedRadiance[lane] = vec4(texelRadiance, 1.0);
 
 	barrier();
 	if (lane < 6u)
@@ -42,6 +63,23 @@ void main()
 			sum += radiance[i] * w; norm += w;
 		}
 		b.probes[id].sky[lane] = mix(sum / max(norm, 1e-8), b.probes[id].sky[lane], history);
+	}
+
+	// 10 top + 10 bottom + 8 left + 8 right texels, including all four corners.
+	if (lane < 36u)
+	{
+		ivec2 t =
+			lane < 10u ? ivec2(lane, 0) :
+			lane < 20u ? ivec2(lane - 10u, 9) :
+			lane < 28u ? ivec2(0, lane - 19u) :
+			ivec2(9, lane - 27u);
+
+		ivec2 source = wpFoldBorder(t);
+
+		imageStore(
+			worldProbeRadiance,
+			wpInteriorBase(id) - 1 + t,
+			encodedRadiance[source.x + source.y * 8]);
 	}
 
 	if (lane == 0u)

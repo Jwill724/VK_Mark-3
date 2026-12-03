@@ -45,9 +45,6 @@ void RegisterOpaqueLightingPass(RenderGraph& graph)
 						return state.IsFlashlightOn();
 					})
 
-				.ReadResource(RD::Renderer_RenderTarget::WorldProbeReconstructed,
-					RD::ImageAccess::ComputeRead)
-
 				.ReadResource(
 					RD::Renderer_RenderTarget::DepthResolved,
 					RD::ImageAccess::DepthRead)
@@ -77,10 +74,6 @@ void RegisterOpaqueLightingPass(RenderGraph& graph)
 					RD::ImageAccess::Read)
 
 				.ReadResource(
-					RD::Renderer_RenderTarget::BentNormalAO,
-					RD::ImageAccess::ComputeRead)
-
-				.ReadResource(
 					RD::Renderer_RenderTarget::SSContactShadows,
 					RD::ImageAccess::ComputeRead)
 
@@ -89,11 +82,14 @@ void RegisterOpaqueLightingPass(RenderGraph& graph)
 					RD::ImageAccess::ComputeRead)
 
 				.ReadResource(
-					RD::Renderer_RenderTarget::RTShadowDenoised,
+					RD::Renderer_RenderTarget::RTGIDenoised,
+					RD::ImageAccess::ComputeRead)
+
+				.ReadResource(RD::Renderer_RenderTarget::RTGIDenoisedSh1,
 					RD::ImageAccess::ComputeRead)
 
 				.ReadResource(
-					RD::Renderer_RenderTarget::IndirectSSGI,
+					RD::Renderer_RenderTarget::RTShadowDenoised,
 					RD::ImageAccess::ComputeRead)
 
 				.WriteResource(
@@ -103,6 +99,11 @@ void RegisterOpaqueLightingPass(RenderGraph& graph)
 
 				.WriteResource(
 					RD::Renderer_RenderTarget::ShadingSignalHalf,
+					RD::ImageAccess::ComputeWrite,
+					RD::ImageAccess::ComputeRead)
+
+				.WriteResource(
+					RD::Renderer_RenderTarget::ReflectionMotion,
 					RD::ImageAccess::ComputeWrite,
 					RD::ImageAccess::ComputeRead)
 
@@ -131,6 +132,7 @@ void RegisterOpaqueLightingPass(RenderGraph& graph)
 						const auto& diffuseRadiance = ctx.imageTable->GetRenderTarget(diffSlots.write);
 						const auto& hdrScene = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::HDRScene);
 						const auto& shadingSignalHalf = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::ShadingSignalHalf);
+						const auto& reflectionMotion = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::ReflectionMotion);
 
 						pso.BindWriteImage(
 							pass.pushWriter,
@@ -138,8 +140,9 @@ void RegisterOpaqueLightingPass(RenderGraph& graph)
 							hdrScene,
 							UINT32_MAX,
 							RD::ImageAccess::ComputeReadWrite);
-						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_2, diffuseRadiance);
-						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_3, shadingSignalHalf);
+						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_2, shadingSignalHalf);
+						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_3, diffuseRadiance);
+						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_4, reflectionMotion);
 
 						I::TransitionLayout(cmd, diffuseRadiance,
 							RD::ImageAccess::ComputeRead, RD::ImageAccess::ComputeWrite);
