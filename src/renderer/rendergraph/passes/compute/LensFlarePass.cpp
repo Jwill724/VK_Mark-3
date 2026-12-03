@@ -73,7 +73,7 @@ void RegisterLensFlarePass(RenderGraph& graph)
 						const auto linearClampSampler = ctx.imageTable->GetSampler(RD::Renderer_Sampler::LinearClamp);
 						const auto hiZSampler = ctx.imageTable->GetSampler(RD::Renderer_Sampler::HiZ);
 
-						bool taaEnabled = (ctx.frameState->IsTaaOn() && ctx.frameState->IsTemporalValid());
+						const bool taaEnabled = ctx.frameState->TemporalColorResolved();
 
 						const auto& hdrScene = !taaEnabled
 							? ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::HDRScene)

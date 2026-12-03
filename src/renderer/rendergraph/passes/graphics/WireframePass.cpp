@@ -7,11 +7,26 @@
 #include "../../../backend/memory/BindlessImageTable.h"
 #include "../../../frame/FrameContext.h"
 
+struct WireframeVariant
+{
+	uint32_t slot;
+	RP       pipe;
+};
+
+// Same stream split as the prepass: double-sided, alpha-tested and tree instances live in the masked slot
+static constexpr WireframeVariant kWireframeVariants[] =
+{
+	{ RD::VIS_SLOT_OPAQUE,
+	  RP::WireframeMesh },
+	{ RD::VIS_SLOT_OPAQUE_MASKED,
+	  RP::WireframeMaskedMesh },
+};
+
 void RegisterWireframePass(RenderGraph& graph)
 {
 	graph.AddPass(
 		"Wireframe",
-		{ RP::WireframeMesh },
+		{ RP::WireframeMesh, RP::WireframeMaskedMesh },
 		[&](RenderPassBuilder& builder)
 		{
 			builder
@@ -48,11 +63,13 @@ void RegisterWireframePass(RenderGraph& graph)
 
 						VkCommandBuffer cmd = ctx.commandBuffer;
 
-						const auto indirectCountBuffer =
-							frameCtx->GetGPUBuffer(RD::Renderer_Buffer::IndirectDrawCounts).m_buffer;
+						const auto taskBuffer = frameCtx->GetGPUBuffer(RD::Renderer_Buffer::TaskDispatch).m_buffer;
+						const auto countBuffer = frameCtx->GetGPUBuffer(RD::Renderer_Buffer::IndirectDrawCounts).m_buffer;
 
 						const auto& depthResolved = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::DepthResolved);
 						const auto& hdrScene = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::HDRScene);
+						const auto& hiZ = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::HiZ);
+						const auto hiZSampler = ctx.imageTable->GetSampler(RD::Renderer_Sampler::HiZ);
 
 						AttachmentDesc opaqueAttach{};
 						opaqueAttach.imageView = hdrScene.m_imageView;
@@ -65,32 +82,35 @@ void RegisterWireframePass(RenderGraph& graph)
 						depthAttach.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
 						depthAttach.SetDepth(0);
 
-						pso.BindReadImage(
-							pass.pushWriter,
-							RD::PUSH_BINDING_READ_1,
-							ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::HiZ),
-							ctx.imageTable->GetSampler(RD::Renderer_Sampler::HiZ),
-							VK_REMAINING_MIP_LEVELS,
-							RD::ImageAccess::MeshShaderRead);
-
-						PrepassTaskPush push{};
-						push.slot = RD::VIS_SLOT_OPAQUE;
-						push.phase = 2u;
-						pso.SetPush(push);
-
 						pso.UpdateRenderInfo(
 							{ hdrScene.Width(), hdrScene.Height() },
 							{ opaqueAttach, depthAttach });
 
 						pso.BeginRendering(cmd);
 
-						pso.DrawMeshTasksIndirectCount(
-							cmd,
-							RD::VIS_SLOT_OPAQUE,
-							frameCtx->GetGPUBuffer(RD::Renderer_Buffer::TaskDispatch).m_buffer,
-							frameCtx->GetGPUBuffer(RD::Renderer_Buffer::IndirectDrawCounts).m_buffer,
-							ctx.Pipe(RP::WireframeMesh),
-							pass.pushWriter);
+						for (const WireframeVariant& variant : kWireframeVariants)
+						{
+							PrepassTaskPush push{};
+							push.slot = variant.slot;
+							push.phase = 2u;
+							pso.SetPush(push);
+
+							pso.BindReadImage(
+								pass.pushWriter,
+								RD::PUSH_BINDING_READ_1,
+								hiZ,
+								hiZSampler,
+								VK_REMAINING_MIP_LEVELS,
+								RD::ImageAccess::MeshShaderRead);
+
+							pso.DrawMeshTasksIndirectCount(
+								cmd,
+								variant.slot,
+								taskBuffer,
+								countBuffer,
+								ctx.Pipe(variant.pipe),
+								pass.pushWriter);
+						}
 
 						pso.EndRendering(cmd);
 					});

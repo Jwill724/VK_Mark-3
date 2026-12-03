@@ -155,6 +155,10 @@ void PipelineTable::Build()
 		.Polygon(VK_POLYGON_MODE_LINE)
 		.DepthBias(1.75f, 1.25f);
 
+	Graphics(RP::WireframeMaskedMesh)
+		.Like(RP::WireframeMesh)
+		.Cull(CullMode::None);
+
 	Graphics(RP::TransparentForward)
 		.Task("core/transparent_cull.spv")
 		.Mesh("core/transparent_draw.spv")

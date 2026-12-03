@@ -300,6 +300,29 @@ float wpFinestCoveringSpacing(vec3 position)
 	return h.cascades[max(cascadeCount, 1u) - 1u].originSpacing.w;
 }
 
+float wpBlendedCoveringSpacing(vec3 position)
+{
+	WPHeader h = getWorldProbeBuffer().header;
+	uint cascadeCount = min(h.layoutInfo.x, 5u);
+
+	for (uint cascade = 0u; cascade < cascadeCount; ++cascade)
+	{
+		float fade = wpCascadeEdgeFade(h.cascades[cascade], position);
+
+		if (fade <= 0.0)
+			continue;
+
+		float spacing     = h.cascades[cascade].originSpacing.w;
+		float nextSpacing = cascade + 1u < cascadeCount
+			? h.cascades[cascade + 1u].originSpacing.w
+			: spacing;
+
+		return mix(nextSpacing, spacing, fade);
+	}
+
+	return h.cascades[max(cascadeCount, 1u) - 1u].originSpacing.w;
+}
+
 WPLighting wpSampleCascade(
 	uint cascade,
 	vec3 position,

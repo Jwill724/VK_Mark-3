@@ -48,7 +48,7 @@ void RegisterLuminanceExposurePass(RenderGraph& graph)
 							RD::Renderer_Pass::LuminanceExposure,
 							pass.passName);
 
-						bool taaEnabled = (ctx.frameState->IsTaaOn() && ctx.frameState->IsTemporalValid());
+						const bool taaEnabled = ctx.frameState->TemporalColorResolved();
 
 						uint32_t frameIndex = ctx.scene->GetSceneData().temporal.x;
 						const auto& resolvedTaa = TemporalHistory::GetColorHistorySlots(static_cast<uint64_t>(frameIndex)).write;

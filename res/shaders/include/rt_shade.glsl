@@ -243,7 +243,7 @@ vec3 rtShadeDiffuseGI(
 	{
 		sampleParams.normalBiasScale = RT_GI_PIXEL_NORMAL_BIAS;
 		sampleParams.viewBiasScale   = RT_GI_PIXEL_CAMERA_BIAS;
-		sampleParams.viewPoint       = sd.cameraPos.xyz;
+		sampleParams.viewPoint       = s.position - rayDir * hitDistance;
 		sampleParams.ditherCascades  = true;
 		sampleParams.cascadeRandom   = rtRandom(rngState);
 	}
@@ -257,25 +257,21 @@ vec3 rtShadeDiffuseGI(
 
 	// Probe sky and bounce are E / PI, normalized over the probes that passed visibility.
 	float coverage = wp.valid ? clamp(wp.coverage, 0.0, 1.0) : 0.0;
-
-	// Close pixel hits share a probe cell with the shading point, so the probes cannot resolve
-	// the occluders between them (crevices, slots, contact zones). Their contribution fades
-	// out there, and the traced sky fallback takes over instead of leaving the hit unlit.
-	float probeTrust = coverage;
+	float skyTrust = coverage;
 
 	if (pixelHit || RT_GI_PROBE_HIT_OCCLUSION)
 	{
-		probeTrust *= rtGIHitDistanceOcclusion(
+		skyTrust *= rtGIHitDistanceOcclusion(
 			hitDistance,
-			wpFinestCoveringSpacing(s.position));
+			wpBlendedCoveringSpacing(s.position));
 	}
 
-	vec3 probeSky    = max(wp.sky, vec3(0.0)) * probeTrust;
-	vec3 probeBounce = max(wp.bounce, vec3(0.0)) * probeTrust;
+	vec3 probeSky    = max(wp.sky, vec3(0.0)) * skyTrust;
+	vec3 probeBounce = max(wp.bounce, vec3(0.0)) * coverage;
 
 	vec3 skyFallback = vec3(0.0);
 
-	if (probeTrust < 0.999)
+	if (skyTrust < 0.999)
 	{
 		vec3 skyDirection = normalize(
 			buildTBN(hs.N) * rtCosineLocal(vec2(rtRandom(rngState), rtRandom(rngState))));
@@ -288,7 +284,7 @@ vec3 rtShadeDiffuseGI(
 		}
 	}
 
-	vec3 incomingSky = probeSky + skyFallback * (1.0 - probeTrust);
+	vec3 incomingSky = probeSky + skyFallback * (1.0 - skyTrust);
 
 	// probeFeedback scales only the recursive bounce; sky occlusion stays physical.
 	vec3 incomingDiffuse = incomingSky + probeBounce * probeFeedback;

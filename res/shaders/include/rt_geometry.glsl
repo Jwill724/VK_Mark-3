@@ -76,13 +76,23 @@ HitSurface rtUnpackHit(
 	vec2 hitUV = uv[0] * w + uv[1] * bary.x + uv[2] * bary.y;
 	vec3 nLocal = normalize(nOS[0] * w + nOS[1] * bary.x + nOS[2] * bary.y);
 
-	mat4 model = getInstanceTransform(inst);
-	vec3 worldNormal = normalize(mat3(model) * nLocal);
+	mat4 model      = getInstanceTransform(inst);
+	mat3 modelBasis = mat3(model);
+
+	vec3 worldNormal = normalize(modelBasis * nLocal);
+
+	vec3  faceNormal  = cross(modelBasis * (pos[1] - pos[0]), modelBasis * (pos[2] - pos[0]));
+	float faceLength2 = dot(faceNormal, faceNormal);
+
+	faceNormal = faceLength2 > 1e-20 ? faceNormal * inversesqrt(faceLength2) : worldNormal;
+
+	if (dot(faceNormal, worldNormal) < 0.0)
+		faceNormal = -faceNormal;
 
 	HitSurface s;
 	s.position  = origin + dir * t;
-	s.geoNormal = worldNormal;
-	s.frontFace = dot(worldNormal, dir) < 0.0;
+	s.geoNormal = faceNormal;
+	s.frontFace = dot(faceNormal, dir) < 0.0;
 	s.normal    = s.frontFace ? worldNormal : -worldNormal;
 
 	s.albedo = SampleTextureLod(mat.albedoID, hitUV, mipBias).rgb * mat.colorFactor.rgb;

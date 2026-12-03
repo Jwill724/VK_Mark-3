@@ -411,6 +411,12 @@
     <ClCompile Include="src\core\asset\importers\BCNCompression.cpp">
       <Filter>src\core\asset\importers</Filter>
     </ClCompile>
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\ShadowReceiverMaskPass.cpp">
+      <Filter>src\renderer\rendergraph\passes\compute</Filter>
+    </ClCompile>
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\GIShadowTracePass.cpp">
+      <Filter>src\renderer\rendergraph\passes\compute</Filter>
+    </ClCompile>
     <ClCompile Include="src\renderer\rendergraph\passes\compute\RayTracedShadowsPass.cpp">
       <Filter>src\renderer\rendergraph\passes\compute</Filter>
     </ClCompile>
@@ -421,6 +427,9 @@
       <Filter>src\renderer\rendergraph\passes\compute</Filter>
     </ClCompile>
     <ClCompile Include="src\renderer\rendergraph\passes\graphics\VolumetricShadowMapPass.cpp">
+      <Filter>src\renderer\rendergraph\passes\graphics</Filter>
+    </ClCompile>
+    <ClCompile Include="src\renderer\rendergraph\passes\graphics\CascadedShadowMapPass.cpp">
       <Filter>src\renderer\rendergraph\passes\graphics</Filter>
     </ClCompile>
     <ClCompile Include="src\renderer\rendergraph\passes\compute\ContrastAdaptiveSharpeningPass.cpp">
@@ -450,11 +459,6 @@
     <ClCompile Include="src\renderer\scene\Celestial.cpp">
       <Filter>src\renderer\scene</Filter>
     </ClCompile>
-    <ClCompile Include="src\renderer\rendergraph\passes\compute\ShadowReceiverMaskPass.cpp">
-      <Filter>src\renderer\rendergraph\passes\compute</Filter>
-    </ClCompile>
-    <ClCompile Include="src\renderer\rendergraph\passes\compute\GIShadowTracePass.cpp" />
-    <ClCompile Include="src\renderer\rendergraph\passes\graphics\CascadedShadowMapPass.cpp" />
   </ItemGroup>
   <!-- ===================== Headers ===================== -->
   <ItemGroup>

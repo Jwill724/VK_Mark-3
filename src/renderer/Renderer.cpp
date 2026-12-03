@@ -943,10 +943,6 @@ void Renderer::UpdateRendererContext(GLFWwindow* window)
 			std::max(m_profiler.atmosphereSkySettings.ground.w, 0.0f));
 	}
 
-	// Rebuild off initial temporal history recovered from start
-	if (m_frameNumber == 100)
-		RequestWorldProbeReset();
-
 	UpdateWorldProbes(rtDirty);
 
 	// ================================

@@ -487,6 +487,7 @@ namespace RendererDefinitions
 
 		VelocityResolve,
 		WireframeMesh,
+		WireframeMaskedMesh,
 
 		PrepassMesh,
 		PrepassMaskedMesh,
@@ -1212,6 +1213,12 @@ namespace RendererDefinitions
 
 		bool IsTemporalValid() const noexcept { return m_bTemporalValid; }
 		bool IsHiZValid() const noexcept { return m_bHiZValid; }
+
+		// Final color this frame comes from the TAA history rather than HDRScene
+		bool TemporalColorResolved() const noexcept
+		{
+			return TemporalActive() && IsTemporalValid();
+		}
 
 		bool IsTaaOn() const noexcept
 		{

@@ -11,6 +11,9 @@
 
 const float RTGI_NEAR_FIELD_MAX_GROWTH = 8.0;
 
+const float RTGI_BACKFACE_IGNORE_HEIGHT       = 0.02;
+const float RTGI_BACKFACE_IGNORE_MAX_DISTANCE = 1.0;
+
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(set = PUSH_SET, binding = PUSH_BINDING_READ_1) uniform sampler2D  uDepth;
@@ -118,19 +121,6 @@ RTGIHit rtgiTraceSegment(vec3 origin, vec3 direction, float tMin, float tMax, ui
 	}
 
 	return result;
-}
-
-RTGIHit rtgiTrace(vec3 origin, vec3 direction, float tMin, float tMax)
-{
-	float cullEnd = min(tMax, tMin + RESTIR_GI_BACKFACE_IGNORE_DISTANCE);
-
-	RTGIHit nearHit = rtgiTraceSegment(
-		origin, direction, tMin, cullEnd, gl_RayFlagsCullBackFacingTrianglesEXT);
-
-	if (nearHit.hit || cullEnd >= tMax)
-		return nearHit;
-
-	return rtgiTraceSegment(origin, direction, cullEnd, tMax, gl_RayFlagsNoneEXT);
 }
 
 vec3 rtgiShadeHit(RTGIHit hit, vec3 origin, vec3 direction, inout uint rngState, out vec3 hitNormal)
@@ -297,66 +287,6 @@ bool rtgiScreenTrace(
 	return false;
 }
 
-RestirGISample rtgiInitialSample(
-	vec3 rayOrigin,
-	vec3 rayDir,
-	float nearDistance,
-	inout uint rngState,
-	out float freshHitDistance)
-{
-	RestirGISample s = restirEmptySample();
-	s.normal = -rayDir;
-
-	freshHitDistance = nearDistance;
-
-	RTGIHit nearHit = rtgiTrace(rayOrigin, rayDir, gp.shadow.rayTMin, nearDistance);
-
-	if (nearHit.hit)
-	{
-		vec3 hitNormal;
-		s.radiance  = rtgiShadeHit(nearHit, rayOrigin, rayDir, rngState, hitNormal);
-		s.position  = rayOrigin + rayDir * nearHit.distance;
-		s.normal    = hitNormal;
-		s.isVirtual = false;
-
-		freshHitDistance = nearHit.distance;
-		return s;
-	}
-
-	vec3  endPoint      = rayOrigin + rayDir * nearDistance;
-	float cacheCoverage = 0.0;
-
-	if (nearDistance < gp.maxRayT)
-	{
-		s.radiance = sampleWorldProbeRadianceFast(endPoint, rayDir, rayOrigin, cacheCoverage) * cacheCoverage;
-	}
-
-	s.position = endPoint;
-
-	if (cacheCoverage >= 0.999)
-		return s;
-
-	// Uncovered cache (volume edge, fresh probes): continue the same ray to full length.
-	RTGIHit farHit = rtgiTraceSegment(rayOrigin, rayDir, nearDistance, gp.maxRayT, gl_RayFlagsNoneEXT);
-
-	vec3 farNormal   = -rayDir;
-	vec3 farRadiance = farHit.hit
-		? rtgiShadeHit(farHit, rayOrigin, rayDir, rngState, farNormal)
-		: rtSampleSky(rayDir, 1.0, 0u);
-
-	s.radiance += farRadiance * (1.0 - cacheCoverage);
-
-	if (cacheCoverage < 0.5)
-	{
-		s.position  = rayOrigin + rayDir * farHit.distance;
-		s.normal    = farNormal;
-		s.isVirtual = !farHit.hit;
-	}
-
-	freshHitDistance = mix(farHit.distance, nearDistance, cacheCoverage);
-	return s;
-}
-
 // The half-res pixel's full-res source: the same texel the opaque bilateral upsample
 // compares against ((h + 0.5) / half * full = 2h + 1). Depth, normals and the
 // reconstruction uv must all come from this one pixel, or grazing surfaces
@@ -404,10 +334,98 @@ bool rtgiReprojectPrevious(vec3 P, vec3 geometricN, SceneData sd, out ivec2 prev
 	return dot(prevNormalWS, geometricN) >= RESTIR_GI_NORMAL_COSINE;
 }
 
+
+float rtgiBackfaceCullEnd(vec3 direction, vec3 geometricNormal)
+{
+	float rise = max(dot(direction, geometricNormal), 1e-3);
+
+	return clamp(
+		RTGI_BACKFACE_IGNORE_HEIGHT / rise,
+		RESTIR_GI_BACKFACE_IGNORE_DISTANCE,
+		RTGI_BACKFACE_IGNORE_MAX_DISTANCE);
+}
+
+RTGIHit rtgiTrace(vec3 origin, vec3 direction, float tMin, float tMax, float backfaceCullEnd)
+{
+	float cullEnd = clamp(backfaceCullEnd, tMin, tMax);
+
+	if (cullEnd > tMin)
+	{
+		RTGIHit nearHit = rtgiTraceSegment(
+			origin, direction, tMin, cullEnd, gl_RayFlagsCullBackFacingTrianglesEXT);
+
+		if (nearHit.hit || cullEnd >= tMax)
+			return nearHit;
+	}
+
+	return rtgiTraceSegment(origin, direction, cullEnd, tMax, gl_RayFlagsNoneEXT);
+}
+
+RestirGISample rtgiInitialSample(
+	vec3 rayOrigin,
+	vec3 rayDir,
+	float nearDistance,
+	float backfaceCullEnd,
+	inout uint rngState,
+	out float freshHitDistance)
+{
+	RestirGISample s = restirEmptySample();
+	s.normal = -rayDir;
+
+	freshHitDistance = nearDistance;
+
+	RTGIHit nearHit = rtgiTrace(rayOrigin, rayDir, gp.shadow.rayTMin, nearDistance, backfaceCullEnd);
+
+	if (nearHit.hit)
+	{
+		vec3 hitNormal;
+		s.radiance  = rtgiShadeHit(nearHit, rayOrigin, rayDir, rngState, hitNormal);
+		s.position  = rayOrigin + rayDir * nearHit.distance;
+		s.normal    = hitNormal;
+		s.isVirtual = false;
+
+		freshHitDistance = nearHit.distance;
+		return s;
+	}
+
+	vec3  endPoint      = rayOrigin + rayDir * nearDistance;
+	float cacheCoverage = 0.0;
+
+	if (nearDistance < gp.maxRayT)
+	{
+		s.radiance = sampleWorldProbeRadianceFast(endPoint, rayDir, rayOrigin, cacheCoverage) * cacheCoverage;
+	}
+
+	s.position = endPoint;
+
+	if (cacheCoverage >= 0.999)
+		return s;
+
+	RTGIHit farHit = rtgiTrace(rayOrigin, rayDir, nearDistance, gp.maxRayT, backfaceCullEnd);
+
+	vec3 farNormal   = -rayDir;
+	vec3 farRadiance = farHit.hit
+		? rtgiShadeHit(farHit, rayOrigin, rayDir, rngState, farNormal)
+		: rtSampleSky(rayDir, 1.0, 0u);
+
+	s.radiance += farRadiance * (1.0 - cacheCoverage);
+
+	if (cacheCoverage < 0.5)
+	{
+		s.position  = rayOrigin + rayDir * farHit.distance;
+		s.normal    = farNormal;
+		s.isVirtual = !farHit.hit;
+	}
+
+	freshHitDistance = mix(farHit.distance, nearDistance, cacheCoverage);
+	return s;
+}
+
 RestirGISample rtgiSample(
 	vec3 rayOrigin,
 	vec3 rayDir,
 	float nearDistance,
+	float backfaceCullEnd,
 	SceneData sd,
 	inout uint rngState,
 	out float freshHitDistance)
@@ -420,7 +438,7 @@ RestirGISample rtgiSample(
 			return screenSample;
 	}
 
-	return rtgiInitialSample(rayOrigin, rayDir, nearDistance, rngState, freshHitDistance);
+	return rtgiInitialSample(rayOrigin, rayDir, nearDistance, backfaceCullEnd, rngState, freshHitDistance);
 }
 
 // Each pixel revalidates its reprojected reservoir once per RESTIR_GI_VALIDATION_PERIOD frames,
@@ -513,7 +531,9 @@ void main()
 		{
 			float validationHitDistance;
 			RestirGISample validated = rtgiSample(
-				rayOrigin, validationDir, nearDistance, sd, rngState, validationHitDistance);
+				rayOrigin, validationDir, nearDistance,
+				rtgiBackfaceCullEnd(validationDir, geometricN),
+				sd, rngState, validationHitDistance);
 
 			validated.radiance = restirClampRadiance(validated.radiance, preExposure);
 
@@ -583,7 +603,9 @@ void main()
 
 	float freshHitDistance;
 	RestirGISample initial = rtgiSample(
-		rayOrigin, rayDir, nearDistance, sd, rngState, freshHitDistance);
+		rayOrigin, rayDir, nearDistance,
+		rtgiBackfaceCullEnd(rayDir, geometricN),
+		sd, rngState, freshHitDistance);
 
 	initial.radiance = restirClampRadiance(initial.radiance, preExposure);
 

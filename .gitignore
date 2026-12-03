@@ -31,6 +31,8 @@ res/cache/
 res/assets/bistro/
 res/assets/sponza_intel/
 res/assets/San_Miguel/
+res/assets/caldera/
+res/assets/caldera_gltf/
 res/assets/node_modules/
 res/assets/*.mjs
 res/assets/*.tsv

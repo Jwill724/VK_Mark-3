@@ -67,9 +67,7 @@ void RegisterBloomPass(RenderGraph& graph)
 
 						const auto colorSlots = TemporalHistory::GetColorHistorySlots(ctx.frameState->GetTemporalIndex());
 
-						const bool useResolved =
-							ctx.frameState->TemporalActive() &&
-							ctx.frameState->IsTemporalValid();
+						const bool useResolved = ctx.frameState->TemporalColorResolved();
 
 						const auto& bloom = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::BloomMipchain);
 						const auto& depth = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::DepthResolved);

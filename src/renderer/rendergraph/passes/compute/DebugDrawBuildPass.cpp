@@ -70,7 +70,7 @@ void RegisterDebugDrawBuildPass(RenderGraph& graph)
 
 						uint32_t streamFilter = 0u;
 
-						if (dbg.showOpaqueOBBs)      streamFilter |= RD::VIS_PRIMARY_OPAQUE;
+						if (dbg.showOpaqueOBBs)      streamFilter |= RD::VIS_PRIMARY_OPAQUE | RD::VIS_PRIMARY_OPAQUE_MASKED;
 						if (dbg.showTransparentOBBs) streamFilter |= RD::VIS_PRIMARY_TRANSPARENT;
 
 						DebugCountPush push;

@@ -60,7 +60,7 @@ void RegisterFinalCompositePass(RenderGraph& graph)
 
 						pso.SetPush(ctx.profiler->compositePush);
 
-						bool taaEnabled = (ctx.frameState->IsTaaOn() && ctx.frameState->IsTemporalValid() && !ctx.frameState->DebugRendering());
+						const bool taaEnabled = ctx.frameState->TemporalColorResolved();
 
 						const auto& hdrScene = !taaEnabled
 							? ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::HDRScene)

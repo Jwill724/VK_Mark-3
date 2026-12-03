@@ -1831,12 +1831,12 @@ namespace
 		UIWidgets::toggleU32("Disable Occlusion Culling##rt", &dbg.disableOcclusionCull);
 	}
 
-	static void groupGIDebug(UIContext& ui)
-	{
-		ImGui::Checkbox("Disable RTGI##gidbg", &s_rtgiDisabled);
-		ImGui::SetItemTooltip("Falls back to probe sky diffuse only, with no indirect bounce.");
-		enforceGIMode(*ui.dbg);
-	}
+	//static void groupGIDebug(UIContext& ui)
+	//{
+	//	ImGui::Checkbox("Disable RTGI##gidbg", &s_rtgiDisabled);
+	//	ImGui::SetItemTooltip("Falls back to probe sky diffuse only, with no indirect bounce.");
+	//	enforceGIMode(*ui.dbg);
+	//}
 
 	static void groupDebugDraw(UIContext& ui)
 	{
@@ -1938,7 +1938,7 @@ namespace
 
 	static const ControlGroup DEBUG_GROUPS[] = {
 		{ "Culling",             &groupCullingDebug, true  },
-		{ "Global Illumination", &groupGIDebug,      false },
+		//{ "Global Illumination", &groupGIDebug,      false },
 		{ "Debug Draw",          &groupDebugDraw,    false },
 		{ "Shading Overlay",     &groupDebugViews,   false },
 	};
