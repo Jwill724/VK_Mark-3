@@ -173,6 +173,10 @@ private:
 	// Will vary, vsync is 2 contexts. When vsync off its 3.
 	std::array<FrameContext, RD::MAX_FRAMES_IN_FLIGHT> m_frameContexts;
 
+	// Graphics timeline value of the last submitted frame end (G2 or single batch).
+	// U0 waits on it: probe, atmosphere and GI shadow targets are read by last frame's G2.
+	uint64_t m_lastGraphicsFrameSignal = UINT64_MAX;
+
 	VkBuffer m_boundGlobalAddressTable = VK_NULL_HANDLE;
 
 	BindlessBDATable m_globalAddressTable;

@@ -35,9 +35,12 @@ enum InstanceFlags : uint32_t
 	HAS_NORMALS = 1 << 14,
 	INSTANCE_ACTIVE = 1 << 15,
 	RT_VISIBLE = 1 << 16,
-	TRANSMISSIVE = 1 << 17,
-	THIN_SHELL = 1 << 18
+	TRANSMISSIVE = 1 << 17
 };
+
+inline constexpr uint32_t ELIGIBLE_NONE = 0u;
+inline constexpr uint32_t ELIGIBLE_RT = 1u << 0;
+inline constexpr uint32_t ELIGIBLE_CSM = 1u << 1;
 
 struct InstanceInput
 {
@@ -99,6 +102,9 @@ struct CoreSlab
 	uint32_t first = 0u;
 	uint32_t stride = 0u;
 	uint32_t usedCopies = 0u;
+	uint32_t rtCopyBudget = 0u;
+	uint32_t shadowCopyBudget = 0u;
+	bool bMassInstanced = false;
 };
 
 // Instances in InstanceState go into one row per cullable unit,
@@ -106,13 +112,16 @@ struct CoreSlab
 struct InstanceState
 {
 	std::vector<InstanceInput> gpuInputs; // per mesh X copy
+	std::vector<uint32_t> eligibility;    // CPU only, parallel to gpuInputs
 	std::unordered_map<ModelID, CoreSlab> slabs;
 	std::vector<uint32_t> active;    // live rows (indices into coreStatic)
 	std::vector<uint32_t> rtRows;
 	uint32_t rtInstanceCount = 0;
+
 	void Cleanup() noexcept
 	{
 		gpuInputs.clear();
+		eligibility.clear();
 		active.clear();
 		rtRows.clear();
 		slabs.clear();
@@ -250,6 +259,21 @@ struct alignas(16) BindlessAccessPush
 	uint32_t id3 = UINT32_MAX;
 };
 
+// Shading overlay (gbuffer_view.comp). IDs and halfTexel are filled at record time.
+struct alignas(16) DebugViewPush
+{
+	glm::vec2 halfTexel = glm::vec2(0.0f);
+	float giIntensity = 1.0f;
+	float displayExposure = 1.0f;
+
+	uint32_t restirRadianceID = UINT32_MAX;
+	uint32_t restirAuxID = UINT32_MAX;
+	float hitDistanceRange = 10.0f;
+	float motionFullScalePixels = 16.0f;
+};
+static_assert(sizeof(DebugViewPush) == 32);
+static_assert(offsetof(DebugViewPush, restirRadianceID) == 16);
+
 struct alignas(16) ForwardPush
 {
 	glm::vec2 halfTexel = glm::vec2(0.0f);
@@ -362,7 +386,7 @@ struct alignas(16) CompositePush
 	glm::vec2 froxelClips{ 0.0f };
 
 	uint32_t fogEnabled = 0u;
-	float pad0 = 0.0f;
+	float debugDisplayExposure = 1.0f;
 };
 
 struct alignas(16) LensFlarePush
@@ -497,8 +521,8 @@ struct alignas(16) LumaExposurePush
 
 	float nightEV100 = 0.0f;
 	float dayEV100 = 0.0f;
+	uint32_t holdAdaptation = 0u;
 	float pad0 = 0.0f;
-	float pad1 = 0.0f;
 };
 
 struct alignas(16) PrepassTaskPush
@@ -595,5 +619,6 @@ struct alignas(16) ReflectPush
 	uint32_t rayBase = 0u;
 
 	float shadowSkipThreshold = 0.0f;
-	uint32_t pad0[2]{};
+	uint32_t flags = 1u;            // REFLECT_FLAG_SCREEN_TRACE
+	uint32_t screenRayBase = 0u;    // RT_RAY_SLOT_REFLECT_SCREEN; capacity shared with rayCapacity
 };

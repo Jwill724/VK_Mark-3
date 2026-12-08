@@ -12,7 +12,7 @@
 void RegisterDirectionalCSMPass(RenderGraph& graph)
 {
 	graph.AddPass(
-		"Sun_CSM",
+		"CSM",
 		{ RP::ShadowMesh, RP::ShadowMeshMaskedD32 },
 		[&](RenderPassBuilder& builder)
 		{

@@ -13,7 +13,9 @@ layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1) writeonly uniform image2D
 
 #define BLOOM_FIRST_DOWNSAMPLE_BIT 1u
 
-const float BLOOM_FIREFLY_LUMA = 8.0;
+const float BLOOM_FIREFLY_LUMA        = 8.0;
+const float BLOOM_SKY_FIREFLY_LUMA    = 64.0;
+const float BLOOM_SKY_THRESHOLD_SCALE = 4.0;
 
 layout(push_constant) uniform BloomPush
 {
@@ -76,8 +78,16 @@ void main()
 	vec2 uv = (vec2(coord) + 0.5) / vec2(pc.dstRes);
 	vec2 t  = pc.srcTexelSize;
 
-	bool  first   = (pc.flags & BLOOM_FIRST_DOWNSAMPLE_BIT) != 0u;
-	float maxLuma = first ? BLOOM_FIREFLY_LUMA : RESOLVE_TARGET_MAX;
+	bool first = (pc.flags & BLOOM_FIRST_DOWNSAMPLE_BIT) != 0u;
+
+	// Sky only blooms well above the geometry threshold (sun disc + aureole core).
+	// The sun is temporally stable, so sky texels get a looser firefly clamp.
+	vec2  jitterUV = vec2(scene.temporalJitter.x, -scene.temporalJitter.y) * 0.5;
+	float coverage = first ? GeometryCoverage(uv + jitterUV, t) : 1.0;
+
+	float maxLuma = first
+		? mix(BLOOM_SKY_FIREFLY_LUMA, BLOOM_FIREFLY_LUMA, coverage)
+		: RESOLVE_TARGET_MAX;
 
 	vec3 a = Tap(uv + vec2(-2.0 * t.x,  2.0 * t.y), maxLuma);
 	vec3 b = Tap(uv + vec2( 0.0,        2.0 * t.y), maxLuma);
@@ -106,12 +116,11 @@ void main()
 		vec3 box4 = KarisAverage(j, k, l, m);
 		result = box4 * 0.5 + (box0 + box1 + box2 + box3) * 0.125;
 
-		float lum          = luminance(result);
-		float amount       = softThreshold(lum, pc.bloomThreshold, pc.bloomKnee);
-		result             = (amount > 0.0) ? result * (amount / max(lum, EXPOSURE_MIN)) : vec3(0.0);
+		float thresholdScale = mix(BLOOM_SKY_THRESHOLD_SCALE, 1.0, coverage);
 
-		vec2 jitterUV = vec2(scene.temporalJitter.x, -scene.temporalJitter.y) * 0.5;
-		result *= GeometryCoverage(uv + jitterUV, t);
+		float lum    = luminance(result);
+		float amount = softThreshold(lum, pc.bloomThreshold * thresholdScale, pc.bloomKnee * thresholdScale);
+		result       = (amount > 0.0) ? result * (amount / max(lum, EXPOSURE_MIN)) : vec3(0.0);
 	}
 	else
 	{

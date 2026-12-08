@@ -647,7 +647,7 @@ void BindlessImageTable::UploadStaticTextures(StagingBuffer& staging, VkCommandB
 	ASSERT(cookieData && "Failed to load light_cookie.png");
 
 	// --- Moon albedo R8 equirect, linear, near-side mean stored at 0.5 ---
-	constexpr const char* MOON_ALBEDO_PATH = "res/assets/moon_albedo_default.png";
+	constexpr const char* MOON_ALBEDO_PATH = "res/assets/moon/moon_albedo_default.png";
 
 	int moonW = 0;
 	int moonH = 0;
@@ -1173,11 +1173,12 @@ VkSampler BindlessImageTable::ResolveRenderTargetSampler(RD::Renderer_RenderTarg
 		return GetSampler(RD::Renderer_Sampler::ShadowMap);
 
 	case RD::Renderer_RenderTarget::HiZ:
-	//case RD::Renderer_RenderTarget::LinearizedHiZ:
+		//case RD::Renderer_RenderTarget::LinearizedHiZ:
 	case RD::Renderer_RenderTarget::VolumetricShadowHZB:
 		return GetSampler(RD::Renderer_Sampler::HiZ);
 
 	case RD::Renderer_RenderTarget::Visibility:
+	case RD::Renderer_RenderTarget::RTGIHashSlot:
 	case RD::Renderer_RenderTarget::ShadowInvalidMask:
 	case RD::Renderer_RenderTarget::GBufferNormalMaterial:
 	case RD::Renderer_RenderTarget::TAAReconstructedPrevDepth:
@@ -1307,6 +1308,7 @@ RD::RenderTargetIDs BindlessImageTable::GetRenderTargetIDs() const
 	ids.froxelScatterExtBID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::FroxelScatterExtB);
 	ids.froxelIntegratedID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::FroxelIntegrated);
 	ids.froxelReactiveID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::FroxelReactive);
+	ids.rtgiHashSlotID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::RTGIHashSlot);
 	return ids;
 }
 

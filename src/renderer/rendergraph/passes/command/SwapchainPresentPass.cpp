@@ -42,9 +42,7 @@ void RegisterSwapchainPresentPass(RenderGraph& graph)
 						const auto& sharpenedColor = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::SharpenedColor);
 						const auto& swapchain = ctx.swapchain;
 
-						bool isNormalFrame =
-							ctx.frameState->InstancesActive() &&
-							!ctx.frameState->DebugRendering();
+						const bool isNormalFrame = ctx.frameState->PostDisplayChainActive();
 
 						const bool canUseSharpened =
 							ctx.frameState->IsSharpeningOn() &&

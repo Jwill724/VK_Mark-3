@@ -78,8 +78,10 @@ namespace RendererDefinitions
 	inline constexpr uint32_t INDIRECT_DISPATCH_SLOT_REFLECT_RAYS = 16u;
 	inline constexpr uint32_t INDIRECT_DISPATCH_SLOT_SHADOW_RAYS = 17u;
 	inline constexpr uint32_t INDIRECT_DISPATCH_SLOT_TRANSPARENCY_RAYS = 18u;
+	inline constexpr uint32_t INDIRECT_DISPATCH_SLOT_REFLECT_SCREEN_RAYS = 19u;
+	inline constexpr uint32_t INDIRECT_DISPATCH_SLOT_GI_RAYS = 20u;
 
-	inline constexpr uint32_t INDIRECT_DISPATCH_SLOT_COUNT = 19u;
+	inline constexpr uint32_t INDIRECT_DISPATCH_SLOT_COUNT = 21u;
 
 	// Byte offsets — multiply slot by stride
 	inline constexpr uint64_t DISPATCH_STREAM_OPAQUE_BYTES = INDIRECT_DISPATCH_SLOT_STREAM_OPAQUE * DISPATCH_SLOT_STRIDE_BYTES;
@@ -101,6 +103,8 @@ namespace RendererDefinitions
 	inline constexpr uint64_t DISPATCH_REFLECT_RAYS_OFFSET_BYTES = INDIRECT_DISPATCH_SLOT_REFLECT_RAYS * DISPATCH_SLOT_STRIDE_BYTES;
 	inline constexpr uint64_t DISPATCH_SHADOW_RAYS_OFFSET_BYTES = INDIRECT_DISPATCH_SLOT_SHADOW_RAYS * DISPATCH_SLOT_STRIDE_BYTES;
 	inline constexpr uint64_t DISPATCH_TRANSPARENCY_RAYS_OFFSET_BYTES = INDIRECT_DISPATCH_SLOT_TRANSPARENCY_RAYS * DISPATCH_SLOT_STRIDE_BYTES;
+	inline constexpr uint64_t DISPATCH_REFLECT_SCREEN_RAYS_OFFSET_BYTES = INDIRECT_DISPATCH_SLOT_REFLECT_SCREEN_RAYS * DISPATCH_SLOT_STRIDE_BYTES;
+	inline constexpr uint64_t DISPATCH_GI_RAYS_OFFSET_BYTES = INDIRECT_DISPATCH_SLOT_GI_RAYS * DISPATCH_SLOT_STRIDE_BYTES;
 
 	// --------------
 	// RT Ray slots
@@ -108,7 +112,9 @@ namespace RendererDefinitions
 	inline constexpr uint32_t RT_RAY_SLOT_REFLECT = 0u;
 	inline constexpr uint32_t RT_RAY_SLOT_SHADOW = 1u;
 	inline constexpr uint32_t RT_RAY_SLOT_TRANSPARENCY = 2u;
-	inline constexpr uint32_t RT_RAY_SLOT_COUNT = 3u;
+	inline constexpr uint32_t RT_RAY_SLOT_REFLECT_SCREEN = 3u;
+	inline constexpr uint32_t RT_RAY_SLOT_GI = 4u;
+	inline constexpr uint32_t RT_RAY_SLOT_COUNT = 5u;
 
 	// -------------------------
 	// Visibility Stream Slots
@@ -259,6 +265,7 @@ namespace RendererDefinitions
 	inline constexpr uint32_t MAX_DYNAMIC_TRANSFORMS = 32768u;
 
 	inline constexpr uint32_t MAX_RT_INSTANCES = 32000u;
+	inline constexpr uint32_t BUDGET_ALL_COPIES = INVALID_U32;
 
 	inline constexpr uint32_t DEBUG_VERTS_PER_OBB = 24u;
 	inline constexpr uint32_t DEBUG_VERTS_PER_SPHERE = 72u;     // 3 rings x 12 segments x 2
@@ -353,6 +360,14 @@ namespace RendererDefinitions
 	inline constexpr size_t SHADOW_INVALID_VOLUME_BYTES =
 		SHADOW_INVALID_VOLUME_HEADER_BYTES + MAX_SHADOW_INVALID_VOLUMES * 24u;
 
+	// Radiance hash (GPU Zen 4 ch. 8). Capacity is 1:1 with bindings.glsl RADIANCE_HASH_CAPACITY.
+	inline constexpr uint32_t RADIANCE_HASH_CAPACITY = 1u << 18u;
+	inline constexpr uint32_t RADIANCE_HASH_VALUE_STRIDE = 8u; // count, rgb, sh1 xyz, unused
+	inline constexpr size_t   RADIANCE_HASH_KEY_BYTES = size_t(RADIANCE_HASH_CAPACITY) * sizeof(uint32_t);
+	inline constexpr size_t   RADIANCE_HASH_VALUE_BYTES = size_t(RADIANCE_HASH_CAPACITY) * RADIANCE_HASH_VALUE_STRIDE * sizeof(uint32_t);
+	inline constexpr uint32_t RADIANCE_HASH_EMPTY_KEY = 0xFFFFFFFFu;
+	static_assert((RADIANCE_HASH_CAPACITY& (RADIANCE_HASH_CAPACITY - 1u)) == 0u);
+
 	inline constexpr uint32_t SHADOW_RECEIVER_MASK_MAX_CASCADES = 4u;
 	inline constexpr uint32_t SHADOW_RECEIVER_MASK_HEADER_WORDS = 4u;
 	inline constexpr uint32_t SHADOW_RECEIVER_MASK_CASCADE_WORDS = 128u * 128u + 21845u;
@@ -422,6 +437,12 @@ namespace RendererDefinitions
 
 	enum class Renderer_Pass
 	{
+		TlasBuild,
+		AtmosphereLUTUpdate,
+		AtmosphereSkyView,
+		AtmosphereLighting,
+		GIShadowTrace,
+		WorldProbesUpdate,
 		ShadowBounds,
 		InstanceCull,
 		DrawBuild,
@@ -433,9 +454,7 @@ namespace RendererDefinitions
 		VelocityResolve,
 		MaterialResolve,
 		ClusteredLights,
-		AtmosphereLUTUpdate,
-		AtmosphereSkyView,
-		AtmosphereLighting,
+		WorldProbesCache,
 		DirectionalCSMAtlas,
 		FlashlightShadow,
 		VolumetricShadowMap,
@@ -443,16 +462,13 @@ namespace RendererDefinitions
 		VolumetricShadowMapMasked,
 		AtmosphereSky,
 		ScreenSpaceContactShadows,
-		TlasBuild,
 		NRDPrepare,
 		RTShadows,
 		RTReflections,
-		GIShadowTrace,
 		RTGITrace,
 		RTGISpatial,
+		RTGIHashGather,
 		NRDDenoise,
-		WorldProbesUpdate,
-		WorldProbesCache,
 		OpaqueLighting,
 		TransparentForward,
 		VolumetricFog,
@@ -531,8 +547,11 @@ namespace RendererDefinitions
 		BRDFLUT,
 
 		GIShadowTrace,
-		RTGITrace,
+		RTGIRayGen,
+		RTGIRayTrace,
+		RTGITemporal,
 		RTGISpatial,
+		RTGIHashGather,
 
 		WorldProbesPrepare,
 		WorldProbesRelight,
@@ -599,6 +618,7 @@ namespace RendererDefinitions
 		RTRayArgs,
 
 		ReflectClassify,
+		ReflectScreenTrace,
 		RTReflectTrace,
 
 		Count
@@ -672,6 +692,7 @@ namespace RendererDefinitions
 
 		RTGIRadiance,
 		RTGIDenoised,
+		RTGIHashSlot,
 
 		DiffuseRadianceA,
 		DiffuseRadianceB,
@@ -804,6 +825,8 @@ namespace RendererDefinitions
 		uint32_t froxelScatterExtBID = UINT32_MAX;
 		uint32_t froxelIntegratedID = UINT32_MAX;
 		uint32_t froxelReactiveID = UINT32_MAX;
+
+		uint32_t rtgiHashSlotID = UINT32_MAX;
 	};
 
 	enum class Renderer_Texture
@@ -866,6 +889,7 @@ namespace RendererDefinitions
 		WorldProbes,
 		WorldProbeSchedule,
 		WorldProbeSummary,
+		WorldProbeHits,
 		BLASAddresses,
 		RTRows,
 
@@ -916,6 +940,9 @@ namespace RendererDefinitions
 
 		ShadowInvalidVolumes,
 		ShadowReceiverMask,
+
+		RadianceHashKeys,
+		RadianceHashValues,
 
 		Count
 	};
@@ -1072,19 +1099,63 @@ namespace RendererDefinitions
 	enum class DebugView : uint32_t
 	{
 		Off = 0,
+
 		Albedo,
 		Normals,
 		Roughness,
 		Metallic,
-		//SSGI,
-		SSShadows,
-		Cascades,
+
 		VisInstance,
 		VisTriangle,
 		VisLod,
 		Meshlets,
-		//MeshletFacing,
+		MotionVectors,
+
+		SSShadows,
+		Cascades,
+		RTShadows,
+		GIShadowVisibility,
+		GIShadowTiles,
+
+		RTGIBounce,
+		RTGIIrradiance,
+		RTGIRaw,
+		RTGIHitDistance,
+		RestirSampleCount,
+		RestirVirtualSamples,
+
+		RTReflections,
+		RTReflectionHitDistance,
+
 		Count
+	};
+	static_assert(static_cast<uint32_t>(DebugView::Count) == 23u, "Keep DBG_* constants in debug_views.glsl in sync");
+
+	enum class DebugViewGroup : uint8_t
+	{
+		None,
+		Material,
+		Geometry,
+		Shadows,
+		GlobalIllumination,
+		Reflections,
+	};
+
+	enum class DebugViewRequirement : uint8_t
+	{
+		None,
+		RasterShadows,
+		RTShadows,
+		RTGI,
+		RTReflections,
+	};
+
+	enum class DebugViewDisplay : uint8_t
+	{
+		Direct,
+		Radiance,
+		Distance,
+		Motion,
 	};
 
 	inline constexpr uint32_t DebugViewBit(DebugView v)
@@ -1092,42 +1163,99 @@ namespace RendererDefinitions
 		return 1u << static_cast<uint32_t>(v);
 	}
 
-	inline constexpr uint32_t DBG_CAPS_TEMPORAL =
-		DebugViewBit(DebugView::Off);
+	// Views that read signals produced by the full lit frame (RT, NRD, velocity).
+	// These keep the normal pipeline running and only replace the displayed image.
+	inline constexpr uint32_t DBG_CAPS_LIT_FRAME =
+		DebugViewBit(DebugView::MotionVectors) |
+		DebugViewBit(DebugView::RTShadows) |
+		DebugViewBit(DebugView::GIShadowVisibility) |
+		DebugViewBit(DebugView::GIShadowTiles) |
+		DebugViewBit(DebugView::RTGIBounce) |
+		DebugViewBit(DebugView::RTGIIrradiance) |
+		DebugViewBit(DebugView::RTGIRaw) |
+		DebugViewBit(DebugView::RTGIHitDistance) |
+		DebugViewBit(DebugView::RestirSampleCount) |
+		DebugViewBit(DebugView::RestirVirtualSamples) |
+		DebugViewBit(DebugView::RTReflections) |
+		DebugViewBit(DebugView::RTReflectionHitDistance);
 
-	inline constexpr bool DebugViewTemporal(uint32_t view)
+	// Lit views that act like a final image: opaque lighting writes them into HDRScene and TAA
+	inline constexpr uint32_t DBG_CAPS_TEMPORAL_RESOLVE =
+		DebugViewBit(DebugView::RTShadows) |
+		DebugViewBit(DebugView::RTGIBounce) |
+		DebugViewBit(DebugView::RTGIIrradiance) |
+		DebugViewBit(DebugView::RTReflections);
+
+	static_assert((DBG_CAPS_TEMPORAL_RESOLVE & ~DBG_CAPS_LIT_FRAME) == 0u,
+		"TAA-resolved views must also be lit-frame views");
+
+	inline constexpr bool DebugViewResolvesThroughTAA(uint32_t view)
 	{
 		return view < static_cast<uint32_t>(DebugView::Count)
-			&& (DBG_CAPS_TEMPORAL & (1u << view)) != 0u;
+			&& (DBG_CAPS_TEMPORAL_RESOLVE & (1u << view)) != 0u;
 	}
 
-	inline constexpr bool DebugViewSupported(uint32_t caps, uint32_t view)
+	inline constexpr bool DebugViewNeedsLitFrame(uint32_t view)
 	{
 		return view < static_cast<uint32_t>(DebugView::Count)
-			&& (caps & (1u << view)) != 0u;
+			&& (DBG_CAPS_LIT_FRAME & (1u << view)) != 0u;
 	}
 
 	struct DebugViewEntry
 	{
-		DebugView   view;
+		DebugView            view;
+		DebugViewGroup       group;
+		DebugViewRequirement requirement;
+		DebugViewDisplay     display;
 		const char* label;
+		const char* tooltip;
 	};
 
+	// Order here is the editor list order; rows are grouped by consecutive DebugViewGroup.
 	inline constexpr DebugViewEntry DEBUG_VIEW_TABLE[] = {
-		{ DebugView::Off,           "Complete"        },
-		{ DebugView::Albedo,        "Albedo"          },
-		{ DebugView::Normals,       "Normals"         },
-		{ DebugView::Roughness,     "Roughness"       },
-		{ DebugView::Metallic,      "Metallic"        },
-		//{ DebugView::SSGI,          "SSAO"            },
-		{ DebugView::SSShadows,     "Contact Shadows" },
-		{ DebugView::Cascades,      "Cascade Splits"  },
-		{ DebugView::VisInstance,   "Vis: Instance"   },
-		{ DebugView::VisTriangle,   "Vis: Triangle"   },
-		{ DebugView::VisLod,        "Vis: LOD"        },
-		{ DebugView::Meshlets,      "Meshlets"        },
-		//{ DebugView::MeshletFacing, "MeshletFacing"   }
+		{ DebugView::Off,                        DebugViewGroup::None,                  DebugViewRequirement::None,               DebugViewDisplay::Direct,   "Final Image",        "Normal shaded output." },
+
+		{ DebugView::Albedo,                     DebugViewGroup::Material,              DebugViewRequirement::None,               DebugViewDisplay::Direct,   "Albedo",             "Linear base color." },
+		{ DebugView::Normals,                    DebugViewGroup::Material,              DebugViewRequirement::None,               DebugViewDisplay::Direct,   "Normals",            "World-space shading normal, N * 0.5 + 0.5." },
+		{ DebugView::Roughness,                  DebugViewGroup::Material,              DebugViewRequirement::None,               DebugViewDisplay::Direct,   "Roughness",          "Perceptual roughness." },
+		{ DebugView::Metallic,                   DebugViewGroup::Material,              DebugViewRequirement::None,               DebugViewDisplay::Direct,   "Metallic",           "Metalness." },
+
+		{ DebugView::VisInstance,                DebugViewGroup::Geometry,              DebugViewRequirement::None,               DebugViewDisplay::Direct,   "Instances",          "Visibility buffer instance ID." },
+		{ DebugView::VisTriangle,                DebugViewGroup::Geometry,              DebugViewRequirement::None,               DebugViewDisplay::Direct,   "Triangles",          "Visibility buffer meshlet triangle." },
+		{ DebugView::VisLod,                     DebugViewGroup::Geometry,              DebugViewRequirement::None,               DebugViewDisplay::Direct,   "LOD",                "Green LOD0 -> red LOD3, blue = base mesh." },
+		{ DebugView::Meshlets,                   DebugViewGroup::Geometry,              DebugViewRequirement::None,               DebugViewDisplay::Direct,   "Meshlets",           "Visibility buffer meshlet ID." },
+		{ DebugView::MotionVectors,              DebugViewGroup::Geometry,              DebugViewRequirement::None,               DebugViewDisplay::Motion,   "Motion Vectors",     "Hue = direction, brightness = pixels moved." },
+
+		{ DebugView::SSShadows,                  DebugViewGroup::Shadows,               DebugViewRequirement::None,               DebugViewDisplay::Direct,   "Contact Shadows",    "Screen-space contact shadow mask." },
+		{ DebugView::Cascades,                   DebugViewGroup::Shadows,               DebugViewRequirement::RasterShadows,      DebugViewDisplay::Direct,   "Cascade Splits",     "CSM cascade selection over albedo." },
+		{ DebugView::RTShadows,                  DebugViewGroup::Shadows,               DebugViewRequirement::RTShadows,          DebugViewDisplay::Direct,   "RT Sun Shadow",      "SIGMA denoised ray-traced sun visibility." },
+		{ DebugView::GIShadowVisibility,         DebugViewGroup::Shadows,               DebugViewRequirement::RTGI,               DebugViewDisplay::Direct,   "GI Sun Visibility",  "GI shadow map visibility used at secondary hits." },
+		{ DebugView::GIShadowTiles,              DebugViewGroup::Shadows,               DebugViewRequirement::RTGI,               DebugViewDisplay::Direct,   "GI Shadow Tiles",    "GI shadow map tile slots. Magenta = not covered." },
+
+		{ DebugView::RTGIBounce,                 DebugViewGroup::GlobalIllumination,    DebugViewRequirement::RTGI,               DebugViewDisplay::Radiance, "Bounce Lighting",    "Indirect diffuse as it lands in the final image (kD * albedo * RTGI)." },
+		{ DebugView::RTGIIrradiance,             DebugViewGroup::GlobalIllumination,    DebugViewRequirement::RTGI,               DebugViewDisplay::Radiance, "Indirect Incident",  "Denoised RTGI incident diffuse, no albedo." },
+		{ DebugView::RTGIRaw,                    DebugViewGroup::GlobalIllumination,    DebugViewRequirement::RTGI,               DebugViewDisplay::Radiance, "Raw (Pre-NRD)",      "ReSTIR spatial output before REBLUR." },
+		{ DebugView::RTGIHitDistance,            DebugViewGroup::GlobalIllumination,    DebugViewRequirement::RTGI,               DebugViewDisplay::Distance, "Hit Distance",       "Denoised diffuse hit distance." },
+		{ DebugView::RestirSampleCount,          DebugViewGroup::GlobalIllumination,    DebugViewRequirement::RTGI,               DebugViewDisplay::Direct,   "ReSTIR M",           "Reservoir confidence M / max temporal M." },
+		{ DebugView::RestirVirtualSamples,       DebugViewGroup::GlobalIllumination,    DebugViewRequirement::RTGI,               DebugViewDisplay::Direct,   "ReSTIR Sample Type", "Blue = real hit, orange = virtual (radiance cache / sky)." },
+
+		{ DebugView::RTReflections,              DebugViewGroup::Reflections,           DebugViewRequirement::RTReflections,      DebugViewDisplay::Radiance, "RT Reflections",     "Denoised reflected radiance, before material weighting." },
+		{ DebugView::RTReflectionHitDistance,    DebugViewGroup::Reflections,           DebugViewRequirement::RTReflections,      DebugViewDisplay::Distance, "Hit Distance",       "Denoised specular hit distance. Purple = miss." },
 	};
+	static_assert(sizeof(DEBUG_VIEW_TABLE) / sizeof(DEBUG_VIEW_TABLE[0]) == static_cast<size_t>(DebugView::Count), "DEBUG_VIEW_TABLE must list every DebugView");
+
+	inline constexpr const char* DebugViewGroupLabel(DebugViewGroup group)
+	{
+		switch (group)
+		{
+		case DebugViewGroup::Material:           return "Material";
+		case DebugViewGroup::Geometry:           return "Geometry";
+		case DebugViewGroup::Shadows:            return "Shadows";
+		case DebugViewGroup::GlobalIllumination: return "Global Illumination";
+		case DebugViewGroup::Reflections:        return "Reflections";
+		default:                                 return "";
+		}
+	}
 
 	struct RenderStateInfo
 	{
@@ -1156,10 +1284,31 @@ namespace RendererDefinitions
 
 		bool IsCSMAtlasCached() const noexcept { return m_renderToggles.csmAtlasCached; }
 
+		// Overlay view that needs the lit frame; the pipeline runs as normal and only the display is replaced.
+		bool IsShadedOverlayLit() const noexcept
+		{
+			return IsShadedOverlayOn() && DebugViewNeedsLitFrame(m_renderToggles.debugView);
+		}
+
+		// Lit overlay written by opaque lighting and resolved through TAA (no GBuffer_Debug pass).
+		bool IsShadedOverlayTemporal() const noexcept
+		{
+			return IsShadedOverlayOn() && DebugViewResolvesThroughTAA(m_renderToggles.debugView);
+		}
+
 		// Cuts down minimum passes
-		bool DebugRenderFastPath() const noexcept { return IsWireframeOn() || IsShadedOverlayOn(); }
+		bool DebugRenderFastPath() const noexcept
+		{
+			return IsWireframeOn() || (IsShadedOverlayOn() && !IsShadedOverlayLit());
+		}
 
 		bool DebugRendering() const noexcept { return DebugRenderFastPath() || IsObbLineOn(); }
+
+		// Display-only post chain (CA, CAS, sharpened present) runs only when the final image is shown.
+		bool PostDisplayChainActive() const noexcept
+		{
+			return InstancesActive() && !DebugRendering() && !IsShadedOverlayOn();
+		}
 
 		bool TemporalAllowed() const noexcept
 		{

@@ -91,6 +91,7 @@ public:
 		const std::vector<VkSemaphoreSubmitInfo>& waitInfos,
 		VkCommandBuffer                           cmdBuffer,
 		VkSemaphore                               signalSemaphore,
+		std::span<const VkSemaphoreSubmitInfo>    extraSignals,
 		VkFence                                   fence);
 
 	VkSemaphore GetTimelineSemaphore() const { return m_sync.semaphore; }

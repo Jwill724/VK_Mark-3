@@ -52,11 +52,14 @@ void RegisterFinalCompositePass(RenderGraph& graph)
 							RD::Renderer_Pass::FinalComposite,
 							pass.passName);
 
-						pass.scope = ComputeScope{{ graph.GetDisplayExtent() }};
+						pass.scope = ComputeScope{ { graph.GetDisplayExtent() } };
 						auto& pso = std::get<ComputeScope>(pass.scope);
 
 						ctx.profiler->compositePush.fogEnabled =
 							ctx.frameState->VolumetricFogActive() ? 1u : 0u;
+
+						ctx.profiler->compositePush.debugDisplayExposure =
+							ctx.profiler->debugViewPush.displayExposure;
 
 						pso.SetPush(ctx.profiler->compositePush);
 

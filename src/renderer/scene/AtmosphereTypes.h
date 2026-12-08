@@ -71,6 +71,8 @@ struct AtmosphereSkySettings
 	float solarIntensityScale = 1.0f;
 	uint32_t viewSamples = 64u;
 	glm::vec4 ground{ 0.15f, 0.15f, 0.15f, 0.0f };
+	float aureoleWeight = 1.0f;
+	float aureoleG = 0.97f;
 };
 
 struct alignas(16) AtmosphereSkyPush
@@ -93,6 +95,8 @@ inline AtmosphereSkyPush MakeAtmosphereSkyPush(
 	p.sun.x = std::clamp(settings.sunAngularRadiusDeg, 0.05f, 2.0f) * (3.14159265359f / 180.0f);
 	p.sun.y = std::max(settings.solarIntensityScale, 0.0f);
 	p.options.x = std::clamp(settings.viewSamples, 16u, 256u);
+	p.sun.z = std::max(settings.aureoleWeight, 0.0f);
+	p.sun.w = std::clamp(settings.aureoleG, 0.0f, 0.995f);
 	return p;
 }
 

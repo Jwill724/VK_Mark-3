@@ -27,8 +27,7 @@ void RegisterCASPass(RenderGraph& graph)
 						return
 							ctx.frameState->IsSharpeningOn() &&
 							ctx.frameState->IsTemporalValid() &&
-							ctx.frameState->InstancesActive() &&
-							!ctx.frameState->DebugRendering();
+							ctx.frameState->PostDisplayChainActive();
 					})
 
 				.ReadResource(

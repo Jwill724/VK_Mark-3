@@ -28,6 +28,7 @@ void FrameContext::Init(
 
 	device.CreateCommandBuffers(m_graphicsPool, m_graphicsPrimaries.data(), RD::MAX_GRAPHICS_PRIMARIES);
 	m_asyncComputeCmd = device.CreateCommandBuffer(m_computePool);
+	m_updateComputeCmd = device.CreateCommandBuffer(m_computePool);
 
 	const uint32_t gfxFamily = device.GetGraphicsQueue().GetFamilyIndex();
 	const uint32_t computeFamily = device.GetComputeQueue().GetFamilyIndex();
@@ -132,6 +133,17 @@ void FrameContext::Init(
 	m_gpuAddressTable.AddGPUBufferToAddressTable(
 		RD::Renderer_Buffer::ShadowReceiverMask,
 		RD::SHADOW_RECEIVER_MASK_BYTES,
+		allocator);
+
+	// Radiance hash, cleared at the start of RTGI_Spatial every frame it runs
+	m_gpuAddressTable.AddGPUBufferToAddressTable(
+		RD::Renderer_Buffer::RadianceHashKeys,
+		RD::RADIANCE_HASH_KEY_BYTES,
+		allocator);
+
+	m_gpuAddressTable.AddGPUBufferToAddressTable(
+		RD::Renderer_Buffer::RadianceHashValues,
+		RD::RADIANCE_HASH_VALUE_BYTES,
 		allocator);
 
 	m_gpuAddressTable.AddGPUBufferToAddressTable(

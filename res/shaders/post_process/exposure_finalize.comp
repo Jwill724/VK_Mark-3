@@ -26,8 +26,8 @@ layout(push_constant) uniform ExposurePush
 
 	float nightEV100;
 	float dayEV100;
+	uint  holdAdaptation;  // shading overlay resolved through TAA: HDR is not the scene
 	float pad0;
-	float pad1;
 } pc;
 
 shared float histogramParts[256];
@@ -166,6 +166,9 @@ void main()
 		// Low support slows adaptation. <=2% support holds the prior exposure.
 		targetEV = mix(currentEV, targetEV, confidence);
 	}
+
+	if (pc.holdAdaptation != 0u && hasHistory && pc.manualExposure == 0u)
+		targetEV = currentEV;
 
 	float nextEV = targetEV;
 	if (hasHistory && pc.manualExposure == 0u)

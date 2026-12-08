@@ -23,8 +23,7 @@ void RegisterChromaticAberrationPass(RenderGraph& graph)
 					{
 						return
 							ctx.frameState->IsChromaticAberrationOn() &&
-							ctx.frameState->InstancesActive() &&
-							!ctx.frameState->DebugRendering();
+							ctx.frameState->PostDisplayChainActive();
 					})
 
 				.ReadResource(
@@ -45,7 +44,7 @@ void RegisterChromaticAberrationPass(RenderGraph& graph)
 							RD::Renderer_Pass::ChromaticAberration,
 							pass.passName);
 
-						pass.scope = ComputeScope{{ graph.GetDisplayExtent() }};
+						pass.scope = ComputeScope{ { graph.GetDisplayExtent() } };
 						auto& pso = std::get<ComputeScope>(pass.scope);
 
 						pso.SetPush(ctx.profiler->caPush);

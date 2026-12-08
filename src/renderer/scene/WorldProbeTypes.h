@@ -52,6 +52,13 @@ struct alignas(16) WorldProbeTraceSummary
 	glm::uvec4 direction{ 0u }; // bit 31 identifies a quarter-ray index
 	glm::uvec4 counts{ 0u };
 };
+struct WorldProbeHitRecord
+{
+	uint32_t instanceID = UINT32_MAX;
+	uint32_t primID = 0u;
+	uint32_t bary = 0u;      // packUnorm2x16
+	float    distance = 0.0f;
+};
 struct alignas(16) WorldProbePush
 {
 	glm::uvec4 update{ 0u }; // phase/queue, explicit reset, reserved, frame
@@ -112,6 +119,7 @@ static_assert(offsetof(WorldProbeData, rayClassMask) == 256);
 static_assert(sizeof(WorldProbeTraceSummary) == 48);
 static_assert(offsetof(WorldProbeTraceSummary, direction) == 16);
 static_assert(offsetof(WorldProbeTraceSummary, counts) == 32);
+static_assert(sizeof(WorldProbeHitRecord) == 16);
 static_assert(sizeof(WorldProbePush) == 16);
 static_assert(sizeof(WorldProbeDebugPush) == 32);
 static_assert(sizeof(WorldProbeDispatchCommand) == 12);
@@ -121,12 +129,12 @@ static_assert(std::is_trivially_copyable_v<WorldProbePush>);
 
 inline constexpr size_t GetWorldProbeBufferBytes(uint32_t count) noexcept
 {
-	return sizeof(WorldProbeHeader) + size_t(count) * sizeof(WorldProbeData);
+	return sizeof(WorldProbeHeader) + static_cast<size_t>(count) * sizeof(WorldProbeData);
 }
 inline constexpr size_t GetWorldProbeIndirectOffset(uint32_t queue = 0u) noexcept
 {
 	return 16u + size_t(WORLD_PROBE_QUEUE_COUNT) * RendererDefinitions::WORLD_PROBE_COUNT * 4u
-		+ size_t(queue) * sizeof(WorldProbeDispatchCommand);
+		+ static_cast<size_t>(queue) * sizeof(WorldProbeDispatchCommand);
 }
 inline constexpr size_t GetWorldProbeScheduleBytes() noexcept
 {
@@ -134,15 +142,21 @@ inline constexpr size_t GetWorldProbeScheduleBytes() noexcept
 }
 inline constexpr size_t GetWorldProbeSummaryBytes() noexcept
 {
-	return size_t(RendererDefinitions::WORLD_PROBE_COUNT) * sizeof(WorldProbeTraceSummary);
+	return static_cast<size_t>(RendererDefinitions::WORLD_PROBE_COUNT) * sizeof(WorldProbeTraceSummary);
+}
+inline constexpr size_t GetWorldProbeHitBytes() noexcept
+{
+	return static_cast<size_t>(RendererDefinitions::WORLD_PROBE_COUNT)
+		* RendererDefinitions::WORLD_PROBE_RAYS_FULL
+		* sizeof(WorldProbeHitRecord);
 }
 inline constexpr size_t GetWorldProbeVisibilityBytes() noexcept
 {
-	return size_t(1280u) * 800u * 2u;
+	return static_cast<size_t>(1280u) * 800u * 2u;
 }
 inline constexpr size_t GetWorldProbeRadianceBytes() noexcept
 {
-	return size_t(1280u) * 800u * 8u;
+	return static_cast<size_t>(1280u) * 800u * 8u;
 }
 
 struct WorldProbeSettings
@@ -241,10 +255,14 @@ struct alignas(16) WPTracePush
 	float    hitMipBias = 3.0f;
 };
 
+// 1:1 with restir_gi.glsl RTGI_FLAG_RADIANCE_HASH
+inline constexpr uint32_t RTGI_FLAG_RADIANCE_HASH = 64u;
+
 struct alignas(16) RTGIPush
 {
 	glm::vec2 halfResSize{ 0.0f };
-	glm::vec2 halfResTexel{ 0.0f };
+	uint32_t  rayBase = 0u;         // RT_RAY_SLOT_GI
+	uint32_t  rayCapacity = 0u;
 
 	RTShadowParams shadow{};
 
@@ -272,7 +290,20 @@ struct alignas(16) RTGISpatialPush
 	uint32_t hilbertLutID = 0u;
 	uint32_t neighborCount = 5u;
 	uint32_t flags = 7u;
+	uint32_t hashFlags = 1u | 4u;    // RADIANCE_HASH_FLAG_JITTER_POSITION | RADIANCE_HASH_FLAG_NORMAL_BUCKET
+
+	float    hashVoxelSize = 0.2f;   // cascade 0 cell side, metres
+	uint32_t hashCascadeCount = 8u;
 	uint32_t pad0 = 0u;
+	uint32_t pad1 = 0u;
+};
+
+// Mirrors the push block in rtgi_hash_gather.comp.
+struct alignas(16) RTGIHashGatherPush
+{
+	glm::vec2 halfResSize{ 0.0f };
+	float     blend = 1.0f;          // 0 = per-pixel signal, 1 = bin mean
+	uint32_t  minSamples = 2u;
 };
 
 static_assert(offsetof(WPTracePush, update) == 80);
@@ -281,6 +312,7 @@ static_assert(offsetof(WPTracePush, probeFeedback) == 104);
 static_assert(offsetof(WPTracePush, hitMipBias) == 108);
 static_assert(sizeof(WPTracePush) == 112);
 
+static_assert(offsetof(RTGIPush, rayBase) == 8);
 static_assert(offsetof(RTGIPush, shadow) == 16);
 static_assert(offsetof(RTGIPush, maxRayT) == 96);
 static_assert(offsetof(RTGIPush, brdfID) == 112);
@@ -290,4 +322,9 @@ static_assert(sizeof(RTGIPush) == 128);
 static_assert(offsetof(RTGISpatialPush, halfResTexel) == 8);
 static_assert(offsetof(RTGISpatialPush, rayTMin) == 16);
 static_assert(offsetof(RTGISpatialPush, hilbertLutID) == 32);
-static_assert(sizeof(RTGISpatialPush) == 48);
+static_assert(offsetof(RTGISpatialPush, hashFlags) == 44);
+static_assert(offsetof(RTGISpatialPush, hashVoxelSize) == 48);
+static_assert(sizeof(RTGISpatialPush) == 64);
+
+static_assert(offsetof(RTGIHashGatherPush, blend) == 8);
+static_assert(sizeof(RTGIHashGatherPush) == 16);

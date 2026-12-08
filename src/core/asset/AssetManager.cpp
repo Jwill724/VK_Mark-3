@@ -65,6 +65,7 @@ void AssetManager::LoadScenes(SceneBatchReadyCallback onBatchReady, JobSystem& j
 
 		context->batch->sceneID = sceneID;
 		context->batch->sceneName = entry.relativePath;
+		context->batch->emissiveLuminance = entry.options.emissiveLuminance;
 
 		m_queues->loadFile.Push(context);
 		m_queues->pendingSceneCount++;

@@ -183,7 +183,7 @@ namespace ImageSpecs
 		},
 		{
 			.slot = U(RT::TransparentRevealage),
-			.format = Vulkan_Format::R16F,
+			.format = Vulkan_Format::RGBA16F,   // per-channel transmittance product, alpha unused
 			.usage = Vulkan_ImageUsage::DrawColor,
 			.debugName = "TransparentRevealage"
 		},
@@ -513,6 +513,13 @@ namespace ImageSpecs
 			.debugName = "RTGIDenoised"
 		},
 		{
+			.slot = U(RT::RTGIHashSlot),
+			.format = Vulkan_Format::R32U,
+			.usage = Vulkan_ImageUsage::ComputeOnly,
+			.scale = ImageScale::Half,
+			.debugName = "RTGIHashSlot"
+		},
+		{
 			.slot = U(RT::DiffuseRadianceA),
 			.format = Vulkan_Format::BGRpacked,
 			.usage = Vulkan_ImageUsage::ComputeOnly,
@@ -533,12 +540,12 @@ namespace ImageSpecs
 			.debugName = "DiffuseRadianceB"
 		},
 
-		{ .slot = U(RT::RestirGISampleA),   .format = Vulkan_Format::RGBA32F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGISampleA" },
-		{ .slot = U(RT::RestirGISampleB),   .format = Vulkan_Format::RGBA32F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGISampleB" },
-		{ .slot = U(RT::RestirGIRadianceA), .format = Vulkan_Format::RGBA16F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGIRadianceA" },
-		{ .slot = U(RT::RestirGIRadianceB), .format = Vulkan_Format::RGBA16F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGIRadianceB" },
-		{ .slot = U(RT::RestirGIAuxA),      .format = Vulkan_Format::RGBA16F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGIAuxA" },
-		{ .slot = U(RT::RestirGIAuxB),      .format = Vulkan_Format::RGBA16F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGIAuxB" },
+		{.slot = U(RT::RestirGISampleA),   .format = Vulkan_Format::RGBA32F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGISampleA" },
+		{.slot = U(RT::RestirGISampleB),   .format = Vulkan_Format::RGBA32F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGISampleB" },
+		{.slot = U(RT::RestirGIRadianceA), .format = Vulkan_Format::RGBA16F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGIRadianceA" },
+		{.slot = U(RT::RestirGIRadianceB), .format = Vulkan_Format::RGBA16F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGIRadianceB" },
+		{.slot = U(RT::RestirGIAuxA),      .format = Vulkan_Format::RGBA16F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGIAuxA" },
+		{.slot = U(RT::RestirGIAuxB),      .format = Vulkan_Format::RGBA16F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGIAuxB" },
 
 		// --- Quarter resolution ---
 		{

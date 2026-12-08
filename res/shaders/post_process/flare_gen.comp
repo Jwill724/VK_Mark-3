@@ -120,7 +120,7 @@ struct LensAxis {
 };
 
 SunSample sampleSunBright(sampler2D brightTex, vec2 sunUv);
-float estimateDiscRadius(float coverage, vec2 brightDim, vec2 outputDim);
+float projectedSunDiscRadius(SceneData scene, vec2 outputDim);
 LensAxis buildLensAxis(vec2 sunUv, vec2 res, float minDim, vec2 tanHalfFov);
 vec2 toEllipseSpace(vec2 delta, LensAxis lens);
 float haloAngularWeight(vec2 delta, LensAxis lens);
@@ -186,10 +186,7 @@ void main()
 				vec3 tint = normalizeTint(sun.color);
 				gTint = mix(vec3(1.0), tint, kSunTintStrength);
 
-				gDiscRadius = estimateDiscRadius(
-					sun.coverage,
-					vec2(textureSize(inFlareBright, 0)),
-					vec2(dim));
+				gDiscRadius = projectedSunDiscRadius(scene, vec2(dim));
 			}
 		}
 	}
@@ -308,17 +305,13 @@ vec3 lightTintedChroma(vec3 chroma, vec3 tint, float strength)
 	return max(tinted * renormalize, vec3(0.0));
 }
 
-float estimateDiscRadius(float coverage, vec2 brightDim, vec2 outputDim)
+// Matches the screen-constant disc in sky_render: tan(radius) on the image plane, in short-axis units.
+float projectedSunDiscRadius(SceneData scene, vec2 outputDim)
 {
-	const float windowTexels = float((kSunSampleRadius * 2 + 1) * (kSunSampleRadius * 2 + 1));
+	float discPlaneRadius = tan(max(scene.atmosphereSun.x, 1e-5));
+	float discPixels = discPlaneRadius * outputDim.y / (2.0 * abs(scene.tanHalfFov.y));
 
-	float coverageMax = max(pc.discCoverageMax, kCoverageMin);
-	float clampedCoverage = clamp(coverage, kCoverageMin, coverageMax);
-	float discRadiusTexels = sqrt(clampedCoverage * windowTexels / PI);
-
-	float texelToNormalized = (outputDim.x / max(brightDim.x, 1.0)) / min(outputDim.x, outputDim.y);
-
-	return max(discRadiusTexels * texelToNormalized, kSunDiscMinRadius);
+	return max(discPixels / min(outputDim.x, outputDim.y), kSunDiscMinRadius);
 }
 
 float sunGlow(float radius, float discRadius)

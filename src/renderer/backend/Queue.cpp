@@ -333,25 +333,32 @@ VkResult GraphicsQueue::SubmitFrame(
 	const std::vector<VkSemaphoreSubmitInfo>& waitInfos,
 	VkCommandBuffer                           cmdBuffer,
 	VkSemaphore                               signalSemaphore,
+	std::span<const VkSemaphoreSubmitInfo>    extraSignals,
 	VkFence                                   fence)
 {
 	std::lock_guard lock(m_mutex);
 
 	VkCommandBufferSubmitInfo cmdInfo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO };
 	cmdInfo.commandBuffer = cmdBuffer;
-	cmdInfo.deviceMask    = 1;
+	cmdInfo.deviceMask = 1;
 
-	VkSemaphoreSubmitInfo signalInfo{ VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
-	signalInfo.semaphore = signalSemaphore;
-	signalInfo.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+	std::vector<VkSemaphoreSubmitInfo> signalInfos;
+	signalInfos.reserve(1u + extraSignals.size());
+
+	VkSemaphoreSubmitInfo binarySignal{ VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
+	binarySignal.semaphore = signalSemaphore;
+	binarySignal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+
+	signalInfos.push_back(binarySignal);
+	signalInfos.insert(signalInfos.end(), extraSignals.begin(), extraSignals.end());
 
 	VkSubmitInfo2 submitInfo{ VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
-	submitInfo.waitSemaphoreInfoCount   = static_cast<uint32_t>(waitInfos.size());
-	submitInfo.pWaitSemaphoreInfos      = waitInfos.data();
-	submitInfo.commandBufferInfoCount   = 1;
-	submitInfo.pCommandBufferInfos      = &cmdInfo;
-	submitInfo.signalSemaphoreInfoCount = 1;
-	submitInfo.pSignalSemaphoreInfos    = &signalInfo;
+	submitInfo.waitSemaphoreInfoCount = static_cast<uint32_t>(waitInfos.size());
+	submitInfo.pWaitSemaphoreInfos = waitInfos.data();
+	submitInfo.commandBufferInfoCount = 1;
+	submitInfo.pCommandBufferInfos = &cmdInfo;
+	submitInfo.signalSemaphoreInfoCount = static_cast<uint32_t>(signalInfos.size());
+	submitInfo.pSignalSemaphoreInfos = signalInfos.data();
 
 	return vkQueueSubmit2(m_queue, 1, &submitInfo, fence);
 }

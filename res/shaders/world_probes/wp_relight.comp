@@ -1,22 +1,53 @@
 #version 460
-#extension GL_GOOGLE_include_directive : require
 
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+
+#include "../include/rt_shade.glsl"
+#include "../include/rt_sampling.glsl"
+#include "../include/world_probe_rt.glsl"
 #include "../include/world_probe.glsl"
+#include "../include/world_probe_hits.glsl"
+
+const float WP_EMISSIVE_GI_SCALE = 0.0; // Must match the sky trace.
 
 layout(local_size_x = 64) in;
 
 layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1, rgba16f) uniform image2D worldProbeRadiance;
 
-layout(push_constant, scalar) uniform WPPush { uvec4 update; } pc;
+layout(push_constant, scalar) uniform WPPush
+{
+	RTShadowParams shadow;
+	uvec4 update;
+	uint  brdfID;
+	uint  maxLights;
+	float probeFeedback;
+	float hitMipBias;
+} pc;
+
+RTShadeParams wpHitShadeParams()
+{
+	RTShadeParams p;
+	p.shadow              = pc.shadow;
+	p.ambientScale        = 1.0;
+	p.skyboxID            = 0u;
+	p.brdfID              = pc.brdfID;
+	p.specularID          = 0u;
+	p.maxLights           = pc.maxLights;
+	p.shadowSkipThreshold = 0.0;
+	return p;
+}
 
 shared vec4 directions[64];
-shared vec4 radiance[64];
+shared vec4 skyRadiance[64];
+shared vec3 bounceRadiance[64];
 shared vec4 encodedRadiance[64];
 
 void main()
 {
 	uint id;
 	if (!wpScheduledProbe(WP_QUEUE_RELIGHT, gl_WorkGroupID.x, id)) return;
+
 	WorldProbeBuffer b = getWorldProbeBuffer();
 
 	if (b.probes[id].state.x == 0u || b.probes[id].meta.w == 0u ||
@@ -26,16 +57,59 @@ void main()
 
 	WPHeader h = b.header;
 
+	vec3 position = b.probes[id].position.xyz;
+
 	bool quarter = (b.probes[id].cell.w & WP_FLAG_QUARTER_TRACE) != 0;
 	uint ray = wpLogicalRayIndex(lane, quarter);
-	vec3 v = wpOctVector(wpRayUV(ray));
+	vec3 v = wpOctVector(wpJitteredRayUV(ray, id, b.probes[id].meta.y));
 	float len = length(v);
 	vec3 dir = v / len;
-	bool miss = wpRayClass(b.probes[id].rayClassMask, lane) == 0u;
-	vec3 skyRadiance = miss ? wpSkyAt(b.probes[id].position.xyz, dir, h) : vec3(0);
+
+	uint rayClass = wpRayClass(b.probes[id].rayClassMask, lane);
+	bool miss = rayClass == 0u;
+
+	// Stored hits reference TLAS rows; a geometry revision change invalidates them until the next full trace.
+	bool hitsCurrent = b.probes[id].state.w == h.revisions.w;
+
+	// Bounce is reshaded only once per sky revision. Under unchanged lighting it stays owned by the
+	// full trace, so relight cannot recirculate trace noise between neighbours through probeFeedback.
+	bool bounceStale = b.probes[id].meta.x != h.revisions.z;
+	bool reshadeBounce = hitsCurrent && bounceStale;
+	bool relightHit = rayClass == 1u && reshadeBounce;
+
+	float skyHistory = b.probes[id].state.z == h.revisions.z ? h.blend.x : 0.0;
+
+	vec3 sky = miss ? wpSkyAt(position, dir, h) : vec3(0);
+	vec3 bounce = vec3(0);
+
+	if (relightHit)
+	{
+		WPHitRecord record = getWorldProbeHitBuffer().records[id * WP_RAYS_PER_PROBE + lane];
+
+		HitSurface surface = rtUnpackHit(
+			record.instanceID, record.primID, unpackUnorm2x16(record.bary),
+			record.distance, position, dir, pc.hitMipBias);
+
+		// Same seed as the full trace that produced these hits.
+		uint rngState =
+			wpHash(id * 64u + lane) ^
+			wpHash(b.probes[id].meta.y * 0x9E3779B9u);
+
+		bounce = rtShadeDiffuseGI(
+			surface,
+			dir,
+			record.distance,
+			wpHitShadeParams(),
+			pc.probeFeedback,
+			RT_GI_HIT_PROBE,
+			rngState);
+
+		bounce -= surface.emissive * (1.0 - WP_EMISSIVE_GI_SCALE);
+	}
+
 	directions[lane] = vec4(dir, 4.0 / (64.0 * len * len * len));
-	radiance[lane] = vec4(skyRadiance, miss ? 1.0 : 0.0);
-	float history = b.probes[id].state.z == h.revisions.z ? h.blend.x : 0.0;
+	skyRadiance[lane] = vec4(sky, miss ? 1.0 : 0.0);
+	bounceRadiance[lane] = bounce;
 
 	ivec2 pixel =
 		wpInteriorBase(id) +
@@ -45,24 +119,41 @@ void main()
 
 	if (miss)
 	{
-		texelRadiance = wpSanitizeRadiance(
-			mix(skyRadiance, texelRadiance, history));
-
+		texelRadiance = wpSanitizeRadiance(mix(sky, texelRadiance, skyHistory));
+		imageStore(worldProbeRadiance, pixel, vec4(texelRadiance, 1.0));
+	}
+	else if (relightHit)
+	{
+		texelRadiance = wpSanitizeRadiance(bounce);
 		imageStore(worldProbeRadiance, pixel, vec4(texelRadiance, 1.0));
 	}
 
 	encodedRadiance[lane] = vec4(texelRadiance, 1.0);
 
 	barrier();
+
 	if (lane < 6u)
 	{
-		vec4 sum = vec4(0); float norm = 0.0;
+		vec4 skySum = vec4(0);
+		vec3 bounceSum = vec3(0);
+		float norm = 0.0;
+
 		for (uint i = 0u; i < 64u; ++i)
 		{
-			float w = max(dot(WP_AXES[lane],directions[i].xyz), 0.0) * directions[i].w;
-			sum += radiance[i] * w; norm += w;
+			float w = max(dot(WP_AXES[lane], directions[i].xyz), 0.0) * directions[i].w;
+			skySum += skyRadiance[i] * w;
+			bounceSum += bounceRadiance[i] * w;
+			norm += w;
 		}
-		b.probes[id].sky[lane] = mix(sum / max(norm, 1e-8), b.probes[id].sky[lane], history);
+
+		float inverseNorm = 1.0 / max(norm, 1e-8);
+
+		b.probes[id].sky[lane] = mix(skySum * inverseNorm, b.probes[id].sky[lane], skyHistory);
+
+		if (reshadeBounce)
+		{
+			b.probes[id].bounce[lane] = vec4(bounceSum * inverseNorm, 1.0);
+		}
 	}
 
 	// 10 top + 10 bottom + 8 left + 8 right texels, including all four corners.
@@ -82,9 +173,12 @@ void main()
 			encodedRadiance[source.x + source.y * 8]);
 	}
 
+	// meta.y stays owned by the full trace: it seeds the jitter that rayClassMask was classified with.
 	if (lane == 0u)
 	{
 		b.probes[id].state.z = h.revisions.z;
-		b.probes[id].meta.y = h.revisions.x;
+
+		if (reshadeBounce)
+			b.probes[id].meta.x = h.revisions.z;
 	}
 }

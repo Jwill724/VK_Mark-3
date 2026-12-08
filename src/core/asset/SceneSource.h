@@ -2,7 +2,7 @@
 
 #include "AssetUploadTypes.h"
 #include "Vertex.h"
-#include <filesystem>
+#include "renderer/scene/LightUnits.h"
 
 struct SourceImage
 {
@@ -45,6 +45,7 @@ struct ImportOptions
 {
 	float importScale = 1.0f;
 	float lightIntensityScale = 1.0f;
+	float emissiveLuminance = LightUnits::EM_LED_INDICATOR;
 	bool  flipUVs = false;
 	bool  useCache = true;
 };

@@ -30,7 +30,7 @@ void RegisterWorldProbesUpdatePass(RenderGraph& graph)
 		[&](RenderPassBuilder& builder)
 		{
 			builder
-				.SetPhase(RenderPhase::Lighting)
+				.RunOnUpdateCompute()
 				.ForceExecution()
 
 				.RequireResource(
@@ -134,8 +134,12 @@ void RegisterWorldProbesUpdatePass(RenderGraph& graph)
 						// Relight
 						// ===============
 
+						tracePush.update = push.update;
+						tracePush.update.x = WORLD_PROBE_RELIGHT_QUEUE;
+						pso.SetPush(tracePush);
+						pso.SetIndirect(schedule.m_buffer, GetWorldProbeIndirectOffset(WORLD_PROBE_RELIGHT_QUEUE));
 						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_1, wpRadianceAtlas);
-						dispatchQueue(RP::WorldProbesRelight, WORLD_PROBE_RELIGHT_QUEUE);
+						pso.DispatchComputePass(cmd, ctx.Pipe(RP::WorldProbesRelight), pass.pushWriter);
 						B::ComputeStorageRW(cmd);
 
 						// ===============
@@ -169,7 +173,7 @@ void RegisterWorldProbesCachePass(RenderGraph& graph)
 		[&](RenderPassBuilder& builder)
 		{
 			builder
-				.SetPhase(RenderPhase::Lighting)
+				.SetPhase(RenderPhase::AsyncWindow)
 				.ForceExecution()
 
 				.RequireResource(RD::Renderer_RenderTarget::AtmosphereLighting,

@@ -29,13 +29,14 @@ The project is under continuous research and development, and many of its render
 * Time-of-day driven celestial system with sun and moon, handing the primary directional light from the sun to the moon after sunset
 * Night sky rendering with moon disc, stars, and a bluish night-time atmosphere instead of a black sky
 * Ray-traced global illumination using ReSTIR GI, with occlusion arising from the traced indirect signal rather than a separate AO term
+* Hash-based hierarchical radiance binning (GPU Zen 4) that merges RTGI samples sharing a surface cell, direction, and hit distance before NRD denoising
 * Cascaded world probes acting as a radiance cache for RTGI, with ray-traced sky visibility
 * Reduced-resolution probe lighting resolve with edge-aware reconstruction for opaque surfaces
 * Shared spatial lighting cache for transparent surfaces and volumetric fog
 * Clustered lighting for point, spot, and area lights
 * Ray-traced reflections with NRD REBLUR denoising
 * Ray-traced soft sun shadows with NRD SIGMA denoising
-* Cascaded shadow maps with PCF and PCSS filtering
+* Cascaded sun shadow maps with alpha-tested casters and PCF/PCSS filtering
 * Screen-space contact shadows based on Bend Studio's technique
 * Shadow-mapped flashlight
 * Froxel-based volumetric fog with temporal reprojection, shadowed sunlight, local lights, and probe-based ambient lighting
@@ -84,6 +85,7 @@ Older implementations are retained for reference, testing, and comparison. They 
 * Parallax-corrected cubemaps
 * Water rendering
 * Spot light shadow atlas
+* Restir Direct Illumination
 * DLSS/FSR
 * Ray-traced transmission
 * Volumetric clouds
@@ -95,6 +97,7 @@ Older implementations are retained for reference, testing, and comparison. They 
 
 ![Sponza](res/screenshots/sponza.png)
 ![Bistro](res/screenshots/bistro.png)
+![Indirect Light](res/screenshots/indirect_light.png)
 ![San Miguel](res/screenshots/sanmiguel.png)
 ![200k Ducks](res/screenshots/ducks.png)
 

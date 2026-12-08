@@ -6,7 +6,7 @@
 namespace
 {
 	constexpr uint32_t kMagic = 0x4E454353;
-	constexpr uint32_t kVersion = 2;
+	constexpr uint32_t kVersion = 3; // 3: transmissive materials route to the transparent pass
 	constexpr uint64_t kMaxElements = 1ull << 32;
 
 	inline static const std::string CacheDir = "res/cache/";

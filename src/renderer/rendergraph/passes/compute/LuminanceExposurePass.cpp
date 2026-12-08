@@ -99,7 +99,10 @@ void RegisterLuminanceExposurePass(RenderGraph& graph)
 						// ====================
 						pso.UpdateExtent({ 256u, 1u });
 						pso.UpdateWorkgroups(WORKGROUP_256);
-						pso.SetPush(ctx.profiler->lumaExposureSettings);
+						LumaExposurePush finalizePush = ctx.profiler->lumaExposureSettings;
+						finalizePush.holdAdaptation = ctx.frameState->IsShadedOverlayTemporal() ? 1u : 0u;
+
+						pso.SetPush(finalizePush);
 
 						pso.DispatchComputePass(
 							ctx.commandBuffer,

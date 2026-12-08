@@ -14,9 +14,8 @@
 #include "../include/barycentric.glsl"
 #include "../include/visbuffer.glsl"
 #include "../include/gi_shadow.glsl"
-
-// 0 off, 1 visibility, 2 tiles, 3 compare
-const uint GI_SHADOW_DEBUG_MODE = GI_SHADOW_DEBUG_OFF;
+#include "../include/denoised_signals.glsl"
+#include "../include/debug_views.glsl"
 
 const vec3  REFLECT_HIT_DIST_PARAMS        = vec3(3.0, 0.1, 20.0);
 const float REFLECT_MOTION_INFINITE_NORM   = 0.99;
@@ -66,29 +65,10 @@ shared vec4 sDiffuseRadiance[WG_THREADS];
 shared vec2 sShadingSignal[WG_THREADS];
 
 
-vec4 SampleHalfResBilateral(
-	SceneData scene,
-	uint halfResTargetID,
-	vec2 uv,
-	vec2 halfTexel,
-	float centerViewZ);
-
-void SampleHalfResBilateralPair(
-	SceneData scene,
-	uint halfResTargetA,
-	uint halfResTargetB,
-	vec2 uv,
-	vec2 halfTexel,
-	float centerViewZ,
-	out vec4 outA,
-	out vec4 outB);
-
 float evaluateFlashlightVisibility(
 	LocalLight light, SceneData scene,
 	vec3 worldPos, vec3 geometricNormalWS,
 	float NdotL, mat2 shadowHash);
-
-vec3 reflectExpandRadiance(vec3 compressed, float exponent);
 
 void main()
 {
@@ -404,21 +384,40 @@ void main()
 			}
 		}
 
-		if (GI_SHADOW_DEBUG_MODE != GI_SHADOW_DEBUG_OFF)
-		{
-			vec3 facingNormal = giShadowFacingNormal(geometricNormalWS, worldPos - scene.cameraPos.xyz);
-
-			color = giShadowDebugColor(
-				GI_SHADOW_DEBUG_MODE,
-				worldPos,
-				facingNormal,
-				L,
-				shadow) * invPreExposure;
-		}
-
 		float reactive = saturate(luminance(reactiveRadiance) / luminance(color + reactiveRadiance));
 
-		imageStore(hdrColor, ivec2(gid), vec4(sanitizeHDR(color * preExposure, COLOR_HISTORY_MAX), reactive));
+		vec3 exposedColor = color * preExposure;
+
+		// Shading overlay views that resolve through TAA replace the stored color only;
+		// every other output of this pass keeps feeding RTGI / TAA from the real shading.
+		if (debugViewResolvesThroughTAA(debug.debugView))
+		{
+			switch (debug.debugView)
+			{
+				case DBG_RT_SHADOWS:
+					exposedColor = vec3(shadow);
+					break;
+
+				case DBG_RTGI_BOUNCE:
+					exposedColor = ambientDiffuse * preExposure;
+					break;
+
+				case DBG_RTGI_IRRADIANCE:
+					exposedColor = giRadiance * preExposure;
+					break;
+
+				case DBG_RT_REFLECTIONS:
+					exposedColor = rtSpec.rgb * preExposure;
+					break;
+
+				default:
+					break;
+			}
+
+			reactive = 0.0;
+		}
+
+		imageStore(hdrColor, ivec2(gid), vec4(sanitizeHDR(exposedColor, COLOR_HISTORY_MAX), reactive));
 
 		vec3 demod = max(albedo * (1.0 - metal) + vec3(SHADING_DEMOD_F0), vec3(1e-3));
 		shadingSignal = vec2(luminance((sunDiffuse + localDiffuse) / demod) * preExposure, sunMask);
@@ -462,141 +461,6 @@ void main()
 			imageStore(shadingSignalHalf, halfPix, vec4(s * 0.25, coverage.w * 0.25, 0.0));
 		}
 	}
-}
-
-vec4 SampleHalfResBilateral(
-	SceneData scene,
-	uint halfResTargetID,
-	vec2 uv,
-	vec2 halfTexel,
-	float centerViewZ)
-{
-	vec2 hp = uv / halfTexel - 0.5;
-	ivec2 base = ivec2(floor(hp));
-	vec2 f = hp - vec2(base);
-
-	float bw[4] = float[4](
-		(1.0 - f.x) * (1.0 - f.y),
-		f.x * (1.0 - f.y),
-		(1.0 - f.x) * f.y,
-		f.x * f.y);
-
-	ivec2 off[4] = ivec2[4](
-		ivec2(0, 0),
-		ivec2(1, 0),
-		ivec2(0, 1),
-		ivec2(1, 1));
-
-	ivec2 halfExtent = max(
-		ivec2(floor(vec2(1.0) / halfTexel + 0.5)),
-		ivec2(1));
-	ivec2 halfMax = halfExtent - 1;
-
-	vec2 vpSize = scene.renderExtentSize.xy;
-
-	vec4 sum = vec4(0.0);
-	float wsum = 0.0;
-
-	for (int i = 0; i < 4; ++i)
-	{
-		ivec2 h = clamp(base + off[i], ivec2(0), halfMax);
-		vec2 huv = (vec2(h) + 0.5) * halfTexel;
-		ivec2 full = clamp(
-			ivec2(huv * vpSize),
-			ivec2(0),
-			ivec2(vpSize) - 1);
-
-		float rawDepth = SampleTextureFetch(scene.renderTargetIDs.depthResolvedID, full, 0).r;
-		float z = screenToViewDepth(
-			rawDepth,
-			scene.depthLinearizeMult,
-			scene.depthLinearizeAdd);
-
-		float w = bw[i] * exp(
-			-abs(z - centerViewZ) /
-			max(centerViewZ * 0.02, 1e-4));
-
-		sum += SampleTextureFetch(halfResTargetID, h, 0) * w;
-		wsum += w;
-	}
-
-	return wsum > 1e-5
-		? sum / wsum
-		: SampleTextureFetch(halfResTargetID, clamp(base, ivec2(0), halfMax), 0);
-}
-
-// Same weights as SampleHalfResBilateral, depth taps shared across both targets.
-void SampleHalfResBilateralPair(
-	SceneData scene,
-	uint halfResTargetA,
-	uint halfResTargetB,
-	vec2 uv,
-	vec2 halfTexel,
-	float centerViewZ,
-	out vec4 outA,
-	out vec4 outB)
-{
-	vec2 hp = uv / halfTexel - 0.5;
-	ivec2 base = ivec2(floor(hp));
-	vec2 f = hp - vec2(base);
-
-	float bw[4] = float[4](
-		(1.0 - f.x) * (1.0 - f.y),
-		f.x * (1.0 - f.y),
-		(1.0 - f.x) * f.y,
-		f.x * f.y);
-
-	ivec2 off[4] = ivec2[4](
-		ivec2(0, 0),
-		ivec2(1, 0),
-		ivec2(0, 1),
-		ivec2(1, 1));
-
-	ivec2 halfExtent = max(
-		ivec2(floor(vec2(1.0) / halfTexel + 0.5)),
-		ivec2(1));
-	ivec2 halfMax = halfExtent - 1;
-
-	vec2 vpSize = scene.renderExtentSize.xy;
-
-	vec4 sumA = vec4(0.0);
-	vec4 sumB = vec4(0.0);
-	float wsum = 0.0;
-
-	for (int i = 0; i < 4; ++i)
-	{
-		ivec2 h = clamp(base + off[i], ivec2(0), halfMax);
-		vec2 huv = (vec2(h) + 0.5) * halfTexel;
-		ivec2 full = clamp(
-			ivec2(huv * vpSize),
-			ivec2(0),
-			ivec2(vpSize) - 1);
-
-		float rawDepth = SampleTextureFetch(scene.renderTargetIDs.depthResolvedID, full, 0).r;
-		float z = screenToViewDepth(
-			rawDepth,
-			scene.depthLinearizeMult,
-			scene.depthLinearizeAdd);
-
-		float w = bw[i] * exp(
-			-abs(z - centerViewZ) /
-			max(centerViewZ * 0.02, 1e-4));
-
-		sumA += SampleTextureFetch(halfResTargetA, h, 0) * w;
-		sumB += SampleTextureFetch(halfResTargetB, h, 0) * w;
-		wsum += w;
-	}
-
-	if (wsum > 1e-5)
-	{
-		outA = sumA / wsum;
-		outB = sumB / wsum;
-		return;
-	}
-
-	ivec2 nearest = clamp(base, ivec2(0), halfMax);
-	outA = SampleTextureFetch(halfResTargetA, nearest, 0);
-	outB = SampleTextureFetch(halfResTargetB, nearest, 0);
 }
 
 float evaluateFlashlightVisibility(
@@ -689,10 +553,4 @@ float evaluateFlashlightVisibility(
 	);
 
 	return cookie * visibility;
-}
-
-vec3 reflectExpandRadiance(vec3 compressed, float exponent)
-{
-	float maxComponent = max(max(compressed.r, compressed.g), max(compressed.b, 1e-7));
-	return compressed * pow(maxComponent, 1.0 / exponent - 1.0);
 }

@@ -7,6 +7,11 @@
 #include "../include/visbuffer.glsl"
 #include "../include/depth.glsl"
 #include "../include/shadow.glsl"
+#include "../include/nrd_common.glsl"
+#include "../include/restir_gi.glsl"
+#include "../include/gi_shadow.glsl"
+#include "../include/denoised_signals.glsl"
+#include "../include/tonemap.glsl"
 #include "../include/debug_views.glsl"
 
 layout(local_size_x = 8, local_size_y = 8) in;
@@ -19,6 +24,145 @@ layout(set = PUSH_SET, binding = PUSH_BINDING_READ_5) uniform sampler2D  contact
 
 layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1, rgba16f) writeonly uniform image2D outColor;
 
+layout(push_constant) uniform DebugViewPush
+{
+	vec2  halfTexel;
+	float giIntensity;
+	float displayExposure;
+
+	uint  restirRadianceID;
+	uint  restirAuxID;
+	float hitDistanceRange;
+	float motionFullScalePixels;
+} pc;
+
+const float REFLECT_HIT_INFINITE_NORM = 0.99;
+
+struct DebugSurface
+{
+	vec3  albedo;
+	vec3  N;
+	vec3  V;
+	vec3  worldPos;
+	float rough;
+	float metal;
+	float viewDepth;
+};
+
+DebugSurface loadDebugSurface(SceneData scene, ivec2 px, vec2 uv, float rawDepth)
+{
+	DebugSurface surface;
+
+	vec4 albedoRough = texelFetch(gbAlbedoRough, px, 0);
+	surface.albedo = albedoRough.rgb * albedoRough.rgb;
+	surface.rough  = albedoRough.a * albedoRough.a;
+
+	unpackNormalMetal(texelFetch(gbNormalMaterial, px, 0).r, surface.N, surface.metal);
+
+	ViewReconstructResult reconstruct = reconstructWorldPosFromDepth(
+		uv, rawDepth, scene.invProj, scene.invView);
+
+	surface.worldPos  = reconstruct.pos;
+	surface.viewDepth = reconstruct.viewDepth;
+	surface.V         = normalize(scene.cameraPos.xyz - reconstruct.pos);
+
+	return surface;
+}
+
+// Exposed radiance -> same curve the final composite applies.
+vec3 debugDisplayRadiance(vec3 exposedRadiance)
+{
+	vec3 scaled = max(exposedRadiance, vec3(0.0)) * pc.displayExposure;
+	return clamp(TonemapGT(scaled), vec3(0.0), vec3(1.0));
+}
+
+NRD_SG loadRTGISignal(SceneData scene, uint sh0ID, uint sh1ID, vec2 uv, float viewDepth)
+{
+	vec4 sh0;
+	vec4 sh1;
+
+	SampleHalfResBilateralPair(scene, sh0ID, sh1ID, uv, pc.halfTexel, viewDepth, sh0, sh1);
+
+	return REBLUR_BackEnd_UnpackSh(sh0, sh1.xyz);
+}
+
+// Exposed incident diffuse, matching the rtgiRadiance * giIntensity term in opaque lighting.
+vec3 resolveRTGIIncident(SceneData scene, DebugSurface surface, uint sh0ID, uint sh1ID, vec2 uv)
+{
+	NRD_SG signal = loadRTGISignal(scene, sh0ID, sh1ID, uv, surface.viewDepth);
+	return NRD_SG_ResolveDiffuse(signal, surface.N, surface.V, surface.rough) * pc.giIntensity;
+}
+
+ivec2 halfResPixel(vec2 uv)
+{
+	ivec2 halfExtent = max(ivec2(floor(vec2(1.0) / pc.halfTexel + 0.5)), ivec2(1));
+	return clamp(ivec2(uv / pc.halfTexel), ivec2(0), halfExtent - 1);
+}
+
+bool rtgiAvailable(DebugToggles debug)
+{
+	return RTGIEnabled() && debug.activeRTInstances > 0u;
+}
+
+bool rtReflectionsAvailable(DebugToggles debug)
+{
+	return DBG(enableRTReflections) && debug.activeRTInstances > 0u;
+}
+
+// Slot hue is always drawn, so the toroidal tile window stays visible even where the lookup
+// rejects (pending, stale or uncovered tiles are hatched). Lines mark tile borders.
+vec3 giShadowTilesOverlay(
+	SceneData scene,
+	ivec2 px,
+	vec3  worldPos,
+	float viewDepth,
+	vec3  facingNormal,
+	vec3  directionToLight)
+{
+	float tileWorldSize  = max(scene.giShadow.params.x, 1e-3);
+	float texelWorldSize = scene.giShadow.params.y;
+
+	vec3 lightSpace = giShadowToLightSpace(
+		worldPos,
+		scene.giShadow.originWS,
+		scene.giShadow.tangentWS,
+		scene.giShadow.bitangentWS,
+		scene.giShadow.directionWS);
+
+	vec2 tileFraction   = fract(lightSpace.xy / tileWorldSize);
+	vec2 borderDistance = min(tileFraction, 1.0 - tileFraction) * tileWorldSize;
+	float lineWidth     = max(texelWorldSize * 2.0, viewDepth * 0.002);
+	float borderMask    = 1.0 - smoothstep(0.0, lineWidth, min(borderDistance.x, borderDistance.y));
+
+	int  slotIndex = giShadowDebugSlot(worldPos);
+	vec3 slotColor = giShadowDebugHue(float(slotIndex) / float(GI_SHADOW_TILE_COUNT));
+
+	vec3 color;
+
+	if (dot(facingNormal, directionToLight) <= 0.0)
+	{
+		color = slotColor * 0.12;
+	}
+	else
+	{
+		float sunVisibility = giShadowVisibility(worldPos, facingNormal, directionToLight);
+
+		if (sunVisibility < 0.0)
+		{
+			bool hatch = (((px.x + px.y) >> 3) & 1) != 0;
+			color = slotColor * (hatch ? 0.45 : 0.08);
+		}
+		else
+		{
+			color = slotColor * (0.2 + 0.8 * sunVisibility);
+		}
+	}
+
+	color = mix(color, vec3(1.0), borderMask * 0.85);
+
+	return sRGBToLinear(color);
+}
+
 void main()
 {
 	SceneData    scene = getSceneData();
@@ -29,8 +173,6 @@ void main()
 	if (any(greaterThanEqual(gid, vpSize))) return;
 
 	if (debug.debugView == DBG_OFF) return;
-
-	bool temporalOn = (scene.taaMipParams.x < 0.0) && debugViewTemporal(debug.debugView);
 
 	ivec2 px = ivec2(gid);
 	vec2  uv = (vec2(gid) + 0.5) / vec2(vpSize);
@@ -43,47 +185,28 @@ void main()
 
 	if (!isSky)
 	{
+		DebugSurface surface = loadDebugSurface(scene, px, uv, rawDepth);
+
 		switch (debug.debugView)
 		{
+			// ------------------------------------------------------------ Material
 			case DBG_ALBEDO:
-				result = texelFetch(gbAlbedoRough, px, 0).rgb;
+				result = surface.albedo;
 				break;
 
 			case DBG_NORMALS:
-				result = unpackGBufferNormal(texelFetch(gbNormalMaterial, px, 0).r);
+				result = debugEncodeData(surface.N * 0.5 + 0.5);
 				break;
 
 			case DBG_ROUGHNESS:
-				result = vec3(texelFetch(gbAlbedoRough, px, 0).a);
+				result = debugEncodeData(surface.rough);
 				break;
 
 			case DBG_METALLIC:
-				result = vec3(unpackGBufferMetal(texelFetch(gbNormalMaterial, px, 0).r));
+				result = debugEncodeData(surface.metal);
 				break;
 
-//			case DBG_SSAO:
-//				result = temporalOn
-//					? vec3(texture(aoFinal, uv).a)
-//					: vec3(texelFetch(aoFinal, ivec2(uv * vec2(textureSize(aoFinal, 0))), 0).a);
-//				break;
-
-			case DBG_SS_SHADOWS:
-				result = vec3(texture(contactShadowMask, uv).r);
-				break;
-
-			case DBG_CASCADES:
-			{
-				ViewReconstructResult r = reconstructWorldPosFromDepth(
-					uv, rawDepth, scene.invProj, scene.invView);
-
-				ShadowCSM csm = getShadowCSM();
-				uint cascadeIdx = cascadeViewDepthSplit(
-					r.viewDepth, uint(csm.params.y), csm.cascadeSplits);
-
-				result = debugCascadeOverlay(texelFetch(gbAlbedoRough, px, 0).rgb, cascadeIdx);
-				break;
-			}
-
+			// ------------------------------------------------------------ Geometry
 			case DBG_VIS_INSTANCE:
 				result = debugHashColor(visInstanceID(ids.x));
 				break;
@@ -99,6 +222,160 @@ void main()
 			case DBG_MESHLETS:
 				result = debugHashColor(visMeshletID(ids.y));
 				break;
+
+			case DBG_MOTION_VECTORS:
+			{
+				vec2 velocityUV     = SampleTextureFetch(scene.renderTargetIDs.velocityID, px, 0).rg;
+				vec2 velocityPixels = velocityUV * vec2(vpSize);
+				result = debugMotionColor(velocityPixels, pc.motionFullScalePixels);
+				break;
+			}
+
+			// ------------------------------------------------------------ Shadows
+			case DBG_SS_SHADOWS:
+				result = debugEncodeData(texture(contactShadowMask, uv).r);
+				break;
+
+			case DBG_CASCADES:
+			{
+				ShadowCSM csm = getShadowCSM();
+				uint cascadeIdx = cascadeViewDepthSplit(
+					surface.viewDepth, uint(csm.params.y), csm.cascadeSplits);
+
+				result = debugCascadeOverlay(surface.albedo, cascadeIdx);
+				break;
+			}
+
+			case DBG_GI_SHADOW_VISIBILITY:
+			case DBG_GI_SHADOW_TILES:
+			{
+				if (!rtgiAvailable(debug))
+				{
+					result = debugUnavailable(px);
+					break;
+				}
+
+				vec3 viewNormal = octDecode(
+					SampleTextureFetch(scene.renderTargetIDs.viewNormalsID, px, 0).rg * 2.0 - 1.0);
+				vec3 geometricNormalWS = normalize(mat3(scene.invView) * viewNormal);
+				vec3 facingNormal = giShadowFacingNormal(
+					geometricNormalWS, surface.worldPos - scene.cameraPos.xyz);
+				vec3 directionToLight = normalize(scene.sunlightDirection.xyz);
+
+				if (debug.debugView == DBG_GI_SHADOW_TILES)
+				{
+					result = giShadowTilesOverlay(
+						scene, px, surface.worldPos, surface.viewDepth, facingNormal, directionToLight);
+				}
+				else
+				{
+					result = giShadowDebugColor(
+						GI_SHADOW_DEBUG_VISIBILITY,
+						surface.worldPos,
+						facingNormal,
+						directionToLight,
+						1.0);
+				}
+				break;
+			}
+
+			// ------------------------------------------------------------ Global illumination
+			case DBG_RTGI_RAW:
+			{
+				if (!rtgiAvailable(debug))
+				{
+					result = debugUnavailable(px);
+					break;
+				}
+
+				result = debugDisplayRadiance(resolveRTGIIncident(
+					scene, surface,
+					scene.renderTargetIDs.rtgiRadianceID,
+					scene.renderTargetIDs.rtgiRadianceSh1ID,
+					uv));
+				break;
+			}
+
+			case DBG_RTGI_HIT_DISTANCE:
+			{
+				if (!rtgiAvailable(debug))
+				{
+					result = debugUnavailable(px);
+					break;
+				}
+
+				NRD_SG signal = loadRTGISignal(
+					scene,
+					scene.renderTargetIDs.rtgiDenoisedID,
+					scene.renderTargetIDs.rtgiDenoisedSh1ID,
+					uv,
+					surface.viewDepth);
+
+				float hitDistance = REBLUR_GetHitDist(
+					signal.normHitDist, surface.viewDepth, NRD_DIFFUSE_HIT_DIST_PARAMS, 1.0);
+
+				result = debugHeatColor(hitDistance / max(pc.hitDistanceRange, 1e-3));
+				break;
+			}
+
+			case DBG_RESTIR_SAMPLE_COUNT:
+			{
+				if (!rtgiAvailable(debug))
+				{
+					result = debugUnavailable(px);
+					break;
+				}
+
+				float sampleCount = SampleTextureFetch(pc.restirRadianceID, halfResPixel(uv), 0).a;
+				result = debugHeatColor(sampleCount / RESTIR_GI_MAX_TEMPORAL_M);
+				break;
+			}
+
+			case DBG_RESTIR_VIRTUAL:
+			{
+				if (!rtgiAvailable(debug))
+				{
+					result = debugUnavailable(px);
+					break;
+				}
+
+				bool isVirtual = SampleTextureFetch(pc.restirAuxID, halfResPixel(uv), 0).w > 0.5;
+
+				vec3 sampleColor = isVirtual
+					? vec3(1.0, 0.45, 0.05)
+					: vec3(0.1, 0.45, 1.0);
+
+				float shade = 0.35 + 0.65 * saturate(dot(surface.N, surface.V));
+				result = sRGBToLinear(sampleColor * shade);
+				break;
+			}
+
+			// ------------------------------------------------------------ Reflections
+			case DBG_RT_REFLECT_HIT_DIST:
+			{
+				if (!rtReflectionsAvailable(debug))
+				{
+					result = debugUnavailable(px);
+					break;
+				}
+
+				vec4 packedReflection = SampleHalfResBilateral(
+					scene, scene.renderTargetIDs.rtReflectDenoisedID, uv, pc.halfTexel, surface.viewDepth);
+
+				float normHitDist = packedReflection.w;
+
+				if (normHitDist >= REFLECT_HIT_INFINITE_NORM)
+				{
+					result = vec3(0.6, 0.0, 0.8);
+					break;
+				}
+
+				float hitDistance = REBLUR_GetHitDist(
+					normHitDist, surface.viewDepth, NRD_HIT_DIST_PARAMS, surface.rough);
+
+				result = debugHeatColor(hitDistance / max(pc.hitDistanceRange, 1e-3));
+				break;
+			}
 
 			default:
 				break;

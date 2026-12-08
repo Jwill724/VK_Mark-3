@@ -11,8 +11,11 @@
 #include "../../../backend/ImageUtils.h"
 #include "../../../scene/Scene.h"
 #include "../../../backend/pipelines/PipelineManager.h"
+#include "../../../backend/BufferBarriers.h"
+#include "../../../frame/FrameContext.h"
 
 namespace I = ImageUtils;
+namespace B = BufferBarriers;
 
 static bool RTGIActive(const RenderPassExecutionContext& ctx)
 {
@@ -20,12 +23,20 @@ static bool RTGIActive(const RenderPassExecutionContext& ctx)
 		ctx.frameState->IsNRDActive() && ctx.frameState->RTGIEnabled();
 }
 
-// ReSTIR GI pass 1: initial sample + temporal reuse -> this frame's reservoir slot.
+static bool RTGIRadianceHashActive(const RenderPassExecutionContext& ctx)
+{
+	return RTGIActive(ctx) && (ctx.profiler->rtgiPush.flags & RTGI_FLAG_RADIANCE_HASH) != 0u;
+}
+
+// ReSTIR GI pass 1, dispatch split (all half resolution):
+//   raygen (per pixel: ray + screen trace) -> args -> RT trace (indirect over misses) -> temporal
+// The candidate lives in this frame's reservoir slot between stages; temporal replaces it with
+// the reservoir in place. See rtgi_common.glsl for the candidate layout.
 void RegisterRTGITracePass(RenderGraph& graph)
 {
 	graph.AddPass(
 		"RTGI_Trace",
-		{ RP::RTGITrace },
+		{ RP::RTGIRayGen, RP::RTRayArgs, RP::RTGIRayTrace, RP::RTGITemporal },
 		[&](RenderPassBuilder& builder)
 		{
 			builder
@@ -50,8 +61,8 @@ void RegisterRTGITracePass(RenderGraph& graph)
 				// Sun visibility cache, sampled bindless at hits.
 				.ReadResource(RD::Renderer_RenderTarget::GIShadowMap, RD::ImageAccess::ComputeRead)
 
-				// Both slots enter/exit as ComputeRead; the write slot is transitioned
-				// to ComputeWrite and back inside the record (same pattern as SSGI GI history).
+				// Both slots enter/exit as ComputeRead; the write slot is cycled through
+				// ComputeWrite -> Write (RW) -> ComputeRead inside the record.
 				.HistoryResource(RD::Renderer_RenderTarget::RestirGISampleA, RD::Renderer_RenderTarget::RestirGISampleB,
 					RD::ImageAccess::ComputeRead, RD::ImageAccess::ComputeRead, true, true)
 				.HistoryResource(RD::Renderer_RenderTarget::RestirGIRadianceA, RD::Renderer_RenderTarget::RestirGIRadianceB,
@@ -59,7 +70,7 @@ void RegisterRTGITracePass(RenderGraph& graph)
 				.HistoryResource(RD::Renderer_RenderTarget::RestirGIAuxA, RD::Renderer_RenderTarget::RestirGIAuxB,
 					RD::ImageAccess::ComputeRead, RD::ImageAccess::ComputeRead, true, true)
 
-				// Previous frame's diffuse outgoing radiance for the screen-trace front end.
+				// Previous frame's diffuse outgoing radiance for the screen trace.
 				.HistoryResource(RADIANCE_RESOLVED_A, RADIANCE_RESOLVED_B,
 					RD::ImageAccess::ComputeRead, RD::ImageAccess::ComputeRead, false)
 
@@ -70,12 +81,19 @@ void RegisterRTGITracePass(RenderGraph& graph)
 							*ctx.frameCtx, ctx.commandBuffer, RD::Renderer_Pass::RTGITrace,
 							pass.passName, ctx.threadSlot, ctx.scheduleInfo->queue);
 
+						VkCommandBuffer cmd = ctx.commandBuffer;
+
+						const auto& tracePush = ctx.profiler->rtgiPush;
+
 						const uint64_t frameIndex = static_cast<uint64_t>(ctx.frameState->GetTemporalIndex());
 
 						const auto sampleSlots = TemporalHistory::GetRestirGISampleSlots(frameIndex);
 						const auto radianceSlots = TemporalHistory::GetRestirGIRadianceSlots(frameIndex);
 						const auto auxSlots = TemporalHistory::GetRestirGIAuxSlots(frameIndex);
 						const auto diffuseSlots = TemporalHistory::GetDiffuseRadianceSlots(frameIndex);
+
+						const auto& indirectArgs = ctx.frameCtx->GetGPUBuffer(RD::Renderer_Buffer::DispatchIndirectArgs);
+						const auto& rtRayList = ctx.frameCtx->GetGPUBuffer(RD::Renderer_Buffer::RTRayList);
 
 						const auto& depth = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::DepthResolved);
 						const auto& normalMetal = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::GBufferNormalMaterial);
@@ -95,38 +113,98 @@ void RegisterRTGITracePass(RenderGraph& graph)
 						const auto nearestClamp = ctx.imageTable->GetSampler(RD::Renderer_Sampler::NearestClamp);
 						const auto linearClamp = ctx.imageTable->GetSampler(RD::Renderer_Sampler::LinearClamp);
 
-						pass.scope = ComputeScope{ { currentSample.Width(), currentSample.Height() }, WORKGROUP_8x8 };
+						const Extents2D halfExtent = { currentSample.Width(), currentSample.Height() };
+
+						pass.scope = ComputeScope{ halfExtent, WORKGROUP_8x8 };
 						auto& pso = std::get<ComputeScope>(pass.scope);
 
-						VkCommandBuffer cmd = ctx.commandBuffer;
+						auto transitionCurrent = [&](RD::ImageAccess from, RD::ImageAccess to)
+							{
+								I::TransitionLayoutCompute(cmd, currentSample, from, to);
+								I::TransitionLayoutCompute(cmd, currentRadiance, from, to);
+								I::TransitionLayoutCompute(cmd, currentAux, from, to);
+							};
 
-						I::TransitionLayoutCompute(cmd, currentSample, RD::ImageAccess::ComputeRead, RD::ImageAccess::ComputeWrite);
-						I::TransitionLayoutCompute(cmd, currentRadiance, RD::ImageAccess::ComputeRead, RD::ImageAccess::ComputeWrite);
-						I::TransitionLayoutCompute(cmd, currentAux, RD::ImageAccess::ComputeRead, RD::ImageAccess::ComputeWrite);
+						auto bindPrimaryAndHistory = [&]()
+							{
+								pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_1, depth, nearestClamp,
+									UINT32_MAX, RD::ImageAccess::DepthRead);
+								pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_2, normalMetal, nearestClamp);
+								pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_3, viewNormals, nearestClamp);
+								pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_4, prevDepth, nearestClamp,
+									UINT32_MAX, RD::ImageAccess::DepthRead);
+								pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_5, prevViewNormals, nearestClamp);
+								pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_6, prevSample, nearestClamp);
+								pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_7, prevRadiance, nearestClamp);
+								pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_8, prevAux, nearestClamp);
+							};
 
-						pso.SetPush(ctx.profiler->rtgiPush);
+						auto bindCurrent = [&]()
+							{
+								pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_1, currentSample);
+								pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_2, currentRadiance);
+								pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_3, currentAux);
+							};
 
-						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_1, depth, nearestClamp,
-							UINT32_MAX, RD::ImageAccess::DepthRead);
-						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_2, normalMetal, nearestClamp);
-						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_3, viewNormals, nearestClamp);
-						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_4, prevDepth, nearestClamp,
-							UINT32_MAX, RD::ImageAccess::DepthRead);
-						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_5, prevViewNormals, nearestClamp);
-						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_6, prevSample, nearestClamp);
-						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_7, prevRadiance, nearestClamp);
-						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_8, prevAux, nearestClamp);
+						// =================================
+						// Ray generation + screen trace
+						// =================================
+
+						transitionCurrent(RD::ImageAccess::ComputeRead, RD::ImageAccess::ComputeWrite);
+
+						pso.SetPush(tracePush);
+
+						bindPrimaryAndHistory();
 						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_9, prevDiffuseRadiance, linearClamp);
+						bindCurrent();
 
-						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_1, currentSample);
-						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_2, currentRadiance);
-						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_3, currentAux);
+						pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTGIRayGen), pass.pushWriter);
 
-						pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTGITrace), pass.pushWriter);
+						B::ComputeWriteToRead(cmd, rtRayList);
+						transitionCurrent(RD::ImageAccess::ComputeWrite, RD::ImageAccess::Write);
 
-						I::TransitionLayoutCompute(cmd, currentSample, RD::ImageAccess::ComputeWrite, RD::ImageAccess::ComputeRead);
-						I::TransitionLayoutCompute(cmd, currentRadiance, RD::ImageAccess::ComputeWrite, RD::ImageAccess::ComputeRead);
-						I::TransitionLayoutCompute(cmd, currentAux, RD::ImageAccess::ComputeWrite, RD::ImageAccess::ComputeRead);
+						// ==============
+						// Indirect args
+						// ==============
+
+						pso.SetPush(RTArgsPush{
+							RD::RT_RAY_SLOT_GI,
+							RD::INDIRECT_DISPATCH_SLOT_GI_RAYS,
+							64u,
+							tracePush.rayCapacity });
+
+						pso.UpdateWorkgroups(WORKGROUP_1, true);
+						pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTRayArgs), pass.pushWriter);
+
+						B::ComputeWriteToIndirectRead(cmd, indirectArgs);
+
+						// ==================================
+						// RT trace over screen-trace misses
+						// ==================================
+
+						pso.SetPush(tracePush);
+
+						bindCurrent();
+
+						pso.SetIndirect(indirectArgs.m_buffer, RD::DISPATCH_GI_RAYS_OFFSET_BYTES);
+						pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTGIRayTrace), pass.pushWriter);
+						pso.ClearIndirect();
+
+						transitionCurrent(RD::ImageAccess::Write, RD::ImageAccess::Write);
+
+						// =================
+						// Temporal reuse
+						// =================
+
+						pso.UpdateExtent(halfExtent);
+						pso.UpdateWorkgroups(WORKGROUP_8x8);
+
+						bindPrimaryAndHistory();
+						bindCurrent();
+
+						pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTGITemporal), pass.pushWriter);
+
+						transitionCurrent(RD::ImageAccess::Write, RD::ImageAccess::ComputeRead);
 					});
 		});
 }
@@ -169,6 +247,12 @@ void RegisterRTGISpatialPass(RenderGraph& graph)
 					RD::ImageAccess::ComputeWrite,
 					NRD_INPUT_ACCESS)
 
+				// Per-pixel radiance hash slot, sampled bindless by RTGI_HashGather.
+				.WriteResource(
+					RD::Renderer_RenderTarget::RTGIHashSlot,
+					RD::ImageAccess::ComputeWrite,
+					RD::ImageAccess::ComputeRead)
+
 				.SetRecord(
 					[](RenderPassExecutionContext& ctx, RenderPassDesc& pass)
 					{
@@ -192,13 +276,17 @@ void RegisterRTGISpatialPass(RenderGraph& graph)
 
 						const auto& radianceSh0 = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::RTGIRadiance);
 						const auto& radianceSh1 = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::RTGIRadianceSh1);
+						const auto& hashSlot = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::RTGIHashSlot);
+
+						const auto& hashKeys = ctx.frameCtx->GetGPUBuffer(RD::Renderer_Buffer::RadianceHashKeys);
+						const auto& hashValues = ctx.frameCtx->GetGPUBuffer(RD::Renderer_Buffer::RadianceHashValues);
 
 						const auto nearestClamp = ctx.imageTable->GetSampler(RD::Renderer_Sampler::NearestClamp);
 
 						const auto& tracePush = ctx.profiler->rtgiPush;
 						RTGISpatialPush push = ctx.profiler->rtgiSpatialPush;
 						push.halfResSize = tracePush.halfResSize;
-						push.halfResTexel = tracePush.halfResTexel;
+						push.halfResTexel = 1.0f / tracePush.halfResSize;
 						push.rayTMin = tracePush.shadow.rayTMin;
 						push.rayBias = tracePush.shadow.rayBias;
 						push.normalBias = tracePush.shadow.normalBias;
@@ -207,6 +295,19 @@ void RegisterRTGISpatialPass(RenderGraph& graph)
 
 						pass.scope = ComputeScope{ { radianceSh0.Width(), radianceSh0.Height() }, WORKGROUP_8x8 };
 						auto& pso = std::get<ComputeScope>(pass.scope);
+
+						VkCommandBuffer cmd = ctx.commandBuffer;
+
+						const bool bRadianceHash = (push.flags & RTGI_FLAG_RADIANCE_HASH) != 0u;
+
+						if (bRadianceHash)
+						{
+							pso.FillGpuBuffer(cmd, hashKeys, RD::RADIANCE_HASH_EMPTY_KEY);
+							pso.FillGpuBuffer(cmd, hashValues, 0u);
+
+							B::CmdFillToComputeRW(cmd, hashKeys);
+							B::CmdFillToComputeRW(cmd, hashValues);
+						}
 
 						pso.SetPush(push);
 
@@ -220,8 +321,72 @@ void RegisterRTGISpatialPass(RenderGraph& graph)
 
 						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_1, radianceSh0);
 						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_2, radianceSh1);
+						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_3, hashSlot);
 
-						pso.DispatchComputePass(ctx.commandBuffer, ctx.Pipe(RP::RTGISpatial), pass.pushWriter);
+						pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTGISpatial), pass.pushWriter);
+
+						if (bRadianceHash)
+						{
+							B::ComputeWriteToRead(cmd, hashValues);
+						}
+					});
+		});
+}
+
+// Radiance hash resolve: per-pixel slot -> bin mean written back into the REBLUR_DIFFUSE_SH inputs.
+// Registered between RTGI_Spatial and NRD_Denoise; reads and rewrites the spatial pass output in place.
+void RegisterRTGIHashGatherPass(RenderGraph& graph)
+{
+	graph.AddPass(
+		"RTGI_Hash_Gather",
+		{ RP::RTGIHashGather },
+		[&](RenderPassBuilder& builder)
+		{
+			builder
+				.RunOnAsyncCompute()
+
+				.SetExecutionCondition(
+					[](const RenderPassExecutionContext& ctx)
+					{
+						return RTGIRadianceHashActive(ctx);
+					})
+
+				.ReadResource(RD::Renderer_RenderTarget::RTGIHashSlot, RD::ImageAccess::ComputeRead)
+
+				// imageLoad + imageStore on the spatial output: Write carries STORAGE_READ | STORAGE_WRITE.
+
+				.WriteResource(
+					RD::Renderer_RenderTarget::RTGIRadiance,
+					RD::ImageAccess::Write,
+					NRD_INPUT_ACCESS)
+
+				.WriteResource(
+					RD::Renderer_RenderTarget::RTGIRadianceSh1,
+					RD::ImageAccess::Write,
+					NRD_INPUT_ACCESS)
+
+				.SetRecord(
+					[](RenderPassExecutionContext& ctx, RenderPassDesc& pass)
+					{
+						auto passScope = ctx.profiler->ProfilePass(
+							*ctx.frameCtx, ctx.commandBuffer, RD::Renderer_Pass::RTGIHashGather,
+							pass.passName, ctx.threadSlot, ctx.scheduleInfo->queue);
+
+						const auto& radianceSh0 = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::RTGIRadiance);
+						const auto& radianceSh1 = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::RTGIRadianceSh1);
+
+						RTGIHashGatherPush push = ctx.profiler->rtgiHashGatherPush;
+						push.halfResSize = ctx.profiler->rtgiPush.halfResSize;
+
+						pass.scope = ComputeScope{ { radianceSh0.Width(), radianceSh0.Height() }, WORKGROUP_8x8 };
+						auto& pso = std::get<ComputeScope>(pass.scope);
+
+						pso.SetPush(push);
+
+						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_1, radianceSh0);
+						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_2, radianceSh1);
+
+						pso.DispatchComputePass(ctx.commandBuffer, ctx.Pipe(RP::RTGIHashGather), pass.pushWriter);
 					});
 		});
 }

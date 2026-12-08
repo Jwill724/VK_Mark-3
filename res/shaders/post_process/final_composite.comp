@@ -7,6 +7,7 @@
 #include "../include/shadow.glsl"
 #include "../include/depth.glsl"
 #include "../include/debug_views.glsl"
+#include "../include/tonemap.glsl"
 
 layout(local_size_x = 16, local_size_y = 16) in;
 
@@ -15,43 +16,12 @@ layout(set = PUSH_SET, binding = PUSH_BINDING_READ_2) uniform sampler2D lensFlar
 layout(set = PUSH_SET, binding = PUSH_BINDING_READ_3) uniform sampler2D bloomImage;
 layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1) writeonly uniform image2D toneMapImage;
 
-const float GT_MAX_BRIGHTNESS   = 1.0;
-const float GT_CONTRAST         = 1.0;
-const float GT_LINEAR_START     = 0.22;
-const float GT_LINEAR_LENGTH    = 0.4;
-const float GT_BLACK_TIGHTNESS  = 1.33;
-const float GT_PEDESTAL         = 0.0;
-
-float GTCurve(float x)
+layout(push_constant) uniform CompositePush
 {
-	float P = GT_MAX_BRIGHTNESS;
-	float a = GT_CONTRAST;
-	float m = GT_LINEAR_START;
-	float l = GT_LINEAR_LENGTH;
-	float c = GT_BLACK_TIGHTNESS;
-	float b = GT_PEDESTAL;
-
-	float l0 = ((P - m) * l) / a;
-	float S0 = m + l0;
-	float S1 = m + a * l0;
-	float C2 = (a * P) / (P - S1);
-	float CP = -C2 / P;
-
-	float w0 = 1.0 - smoothstep(0.0, m, x);
-	float w2 = step(m + l0, x);
-	float w1 = 1.0 - w0 - w2;
-
-	float T = m * pow(x / m, c) + b;
-	float L = m + a * (x - m);
-	float S = P - (P - S1) * exp(CP * (x - S0));
-
-	return T * w0 + L * w1 + S * w2;
-}
-
-vec3 TonemapGT(vec3 c)
-{
-	return vec3(GTCurve(c.r), GTCurve(c.g), GTCurve(c.b));
-}
+	vec2  froxelClips;
+	uint  fogEnabled;
+	float debugDisplayExposure;
+} pc;
 
 // Scotopic luminance (Larson et al. 1997), normalized so D65 white keeps its photopic Y.
 // Rod/cone blend (Krawczyk et al. 2005) driven by absolute luminance.
@@ -94,6 +64,17 @@ void main()
 	vec3 hdrScene = texelFetch(inSceneHDR, pid, 0).rgb;
 
 	DebugToggles debug = getDebugToggles();
+
+	// TAA-resolved overlay: tonemap the resolved signal, skip bloom / flare / Purkinje.
+	if (debugViewResolvesThroughTAA(debug.debugView) && !DBG(enableWireframe))
+	{
+		vec3 overlay = debugViewIsData(debug.debugView)
+			? debugEncodeData(hdrScene.r)
+			: clamp(TonemapGT(max(hdrScene, 0.0) * pc.debugDisplayExposure), 0.0, 1.0);
+
+		imageStore(toneMapImage, pid, vec4(overlay, 1.0));
+		return;
+	}
 
 	if (debug.debugView != DBG_OFF || DBG(enableWireframe))
 	{

@@ -1159,7 +1159,7 @@
     <None Include="res\shaders\include\restir_gi.glsl">
       <Filter>res\shaders\include</Filter>
     </None>
-    <None Include="res\shaders\global_illumination\rtgi_trace.comp">
+    <None Include="res\shaders\global_illumination\rtgi_ray_trace.comp">
       <Filter>res\shaders\global_illumination</Filter>
     </None>
     <None Include="res\shaders\global_illumination\rtgi_spatial.comp">
@@ -1185,6 +1185,33 @@
     </None>
     <None Include="res\shaders\shadows\shadow_receiver_transparent.comp">
       <Filter>res\shaders\shadows</Filter>
+    </None>
+    <None Include="res\shaders\include\radiance_hashmap.glsl">
+      <Filter>res\shaders\include</Filter>
+    </None>
+    <None Include="res\shaders\global_illumination\rtgi_hash_gather.comp">
+      <Filter>res\shaders\global_illumination</Filter>
+    </None>
+    <None Include="res\shaders\global_illumination\rtgi_raygen.comp">
+      <Filter>res\shaders\global_illumination</Filter>
+    </None>
+    <None Include="res\shaders\global_illumination\rtgi_temporal.comp">
+      <Filter>res\shaders\global_illumination</Filter>
+    </None>
+    <None Include="res\shaders\include\rtgi_common.glsl">
+      <Filter>res\shaders\include</Filter>
+    </None>
+    <None Include="res\shaders\reflections\reflect_screen_trace.comp">
+      <Filter>res\shaders\reflections</Filter>
+    </None>
+    <None Include="res\shaders\include\world_probe_hits.glsl">
+      <Filter>res\shaders\include</Filter>
+    </None>
+    <None Include="res\shaders\include\tonemap.glsl">
+      <Filter>res\shaders\include</Filter>
+    </None>
+    <None Include="res\shaders\include\denoised_signals.glsl">
+      <Filter>res\shaders\include</Filter>
     </None>
   </ItemGroup>
 </Project>

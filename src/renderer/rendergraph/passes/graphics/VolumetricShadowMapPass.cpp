@@ -153,7 +153,7 @@ void RegisterVolumetricShadowMapPass(RenderGraph& graph)
 {
 	// Opaque casters: no fragment shader, early-Z, clears the map.
 	graph.AddPass(
-		"Volumetric_Shadow_Opaque",
+		"Vol_Shadow_Opaque",
 		{ RP::ShadowMeshOpaqueD16 },
 		[&](RenderPassBuilder& builder)
 		{
@@ -189,7 +189,7 @@ void RegisterVolumetricShadowMapPass(RenderGraph& graph)
 
 	// Max-depth pyramid of the opaque map, used to cull masked casters.
 	graph.AddPass(
-		"Volumetric_Shadow_HZB",
+		"Vol_Shadow_HZB",
 		{ RP::VolumetricShadowHiZBuild },
 		[&](RenderPassBuilder& builder)
 		{
@@ -238,7 +238,7 @@ void RegisterVolumetricShadowMapPass(RenderGraph& graph)
 
 	// Masked casters: loads the opaque depth, task stage culls against the HZB.
 	graph.AddPass(
-		"Volumetric_Shadow_Masked",
+		"Vol_Shadow_Masked",
 		{ RP::ShadowMeshMaskedD16 },
 		[&](RenderPassBuilder& builder)
 		{

@@ -463,16 +463,6 @@ void Profiler::InitTracyCompute(
 #endif
 }
 
-void Profiler::CollectTracyGraphics(VkCommandBuffer cmd)
-{
-#ifdef TRACY_ENABLE
-	if (m_tracyGraphicsContext == nullptr) return;
-	TracyVkCollect(static_cast<TracyVkCtx>(m_tracyGraphicsContext), cmd);
-#else
-	(void)cmd;
-#endif
-}
-
 void Profiler::CollectTracyCompute(VkCommandBuffer cmd)
 {
 #ifdef TRACY_ENABLE
@@ -483,6 +473,16 @@ void Profiler::CollectTracyCompute(VkCommandBuffer cmd)
 		if (ctx == nullptr) continue;
 		TracyVkCollect(static_cast<TracyVkCtx>(ctx), cmd);
 	}
+#else
+	(void)cmd;
+#endif
+}
+
+void Profiler::CollectTracyGraphics(VkCommandBuffer cmd)
+{
+#ifdef TRACY_ENABLE
+	if (m_tracyGraphicsContext == nullptr) return;
+	TracyVkCollect(static_cast<TracyVkCtx>(m_tracyGraphicsContext), cmd);
 #else
 	(void)cmd;
 #endif

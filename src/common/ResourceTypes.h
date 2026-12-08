@@ -30,6 +30,9 @@ struct VirtualInstance
 
 	uint32_t flagsForce = 0u;
 	uint32_t flagsMask = ~0u;
+
+	uint32_t rtCopyBudget = 0u;
+	uint32_t shadowCopyBudget = 0u;
 };
 
 struct BinKey
@@ -161,6 +164,9 @@ struct alignas(16) SceneInfo
 	RD::RenderTargetIDs renderTargetIDs{};
 	GIShadowInfoGPU giShadow{};
 };
+static_assert(offsetof(SceneInfo, renderTargetIDs) == 1216);
+static_assert(offsetof(SceneInfo, giShadow) == 1504, "std140: struct members start on 16-byte boundaries");
+static_assert(sizeof(SceneInfo) == 2624);
 
 struct alignas(16) DirectionalCSMInfo
 {

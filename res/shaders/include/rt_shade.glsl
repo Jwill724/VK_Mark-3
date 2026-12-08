@@ -205,9 +205,12 @@ vec3 rtShadeDiffuseGI(
 		s.position, facingShadingNormal, s.position + V,
 		s.albedo, s.metallic, s.roughness, s.mat, p.brdfID);
 
-	vec3 radiance = s.emissive;
-
 	bool pixelHit = hitMode == RT_GI_HIT_PIXEL;
+
+	// Rule: emission never enters the world probe cache. Probes are point samples interpolated
+	// across a cell, so a nearby emitter's solid angle and inverse-square irradiance get smeared
+	// over the whole cell. Emitters reach GI only through per-pixel near-field rays.
+	vec3 radiance = pixelHit ? s.emissive : vec3(0.0);
 
 	float bias = rtSurfaceBias(
 		p.shadow,
@@ -267,7 +270,7 @@ vec3 rtShadeDiffuseGI(
 	}
 
 	vec3 probeSky    = max(wp.sky, vec3(0.0)) * skyTrust;
-	vec3 probeBounce = max(wp.bounce, vec3(0.0)) * coverage;
+	vec3 probeBounce = wp.valid ? max(wp.bounce, vec3(0.0)) : vec3(0.0);
 
 	vec3 skyFallback = vec3(0.0);
 
@@ -368,6 +371,7 @@ float rtReflectSunVisibility(
 vec3 rtShadeAnalyticSampled(
 	HitSurface s,
 	vec3 rayDir,
+	float hitDistance,
 	RTShadeParams p,
 	vec2 sunNoise,
 	float pathRough,
@@ -416,27 +420,36 @@ vec3 rtShadeAnalyticSampled(
 		hs, localCandidates, shadowOrigin, p.shadow.rayTMin, true,
 		contributionScale, RT_REFLECT_LOCAL_SHADOW_SKIP_LUMINANCE, rngState);
 
-	// One probe gather: diffuse lobes along N, sky visibility along R for the terminal specular lobe.
 	vec3 R = reflect(-hs.V, hs.N);
 
+	// One probe gather, biased toward the ray origin with the RTGI pixel-hit rules.
+	// No cascade dither and no 1-spp sky ray: nothing behind a reflection averages that noise.
 	WPSampleParams sampleParams = wpDefaultSampleParams();
 	sampleParams.skyVisibilityDirection = R;
+	sampleParams.minWeightSum           = RT_GI_HIT_MIN_WEIGHT;
+	sampleParams.normalBiasScale        = RT_GI_PIXEL_NORMAL_BIAS;
+	sampleParams.viewBiasScale          = RT_GI_PIXEL_CAMERA_BIAS;
+	sampleParams.viewPoint              = s.position - rayDir * hitDistance;
 
 	WPLighting wp = wpSampleCascadesWith(s.position, hs.N, facingNormal, false, sampleParams);
 
 	float probeCoverage = wp.valid ? clamp(wp.coverage, 0.0, 1.0) : 0.0;
 
+	// Probes cannot resolve occlusion closer than about half their spacing.
+	float skyTrust =
+		probeCoverage *
+		rtGIHitDistanceOcclusion(hitDistance, wpBlendedCoveringSpacing(s.position));
+
 	// Probe sky and bounce are already in E / PI units.
-	vec3 sky         = max(wp.sky, vec3(0.0)) * probeCoverage;
-	vec3 bounceLight = probeBounceLighting(wp);
+	vec3 sky         = max(wp.sky, vec3(0.0)) * skyTrust;
+	vec3 bounceLight = wp.valid ? max(wp.bounce, vec3(0.0)) : vec3(0.0);
 
 	vec3 ambientDiffuse =
 		hs.kD *
 		hs.diffuseAlbedo *
 		(sky + bounceLight);
 
-	float skyVis = clamp(wp.skyVisibility, 0.0, 1.0) * probeCoverage;
-
+	float skyVis  = clamp(wp.skyVisibility, 0.0, 1.0) * skyTrust;
 	float horizon = clamp(1.0 + dot(R, facingNormal), 0.0, 1.0);
 
 	skyVis *= horizon * horizon;
@@ -468,7 +481,7 @@ vec3 rtShadeAnalytic(HitSurface s, vec3 rayDir, RTShadeParams p)
 		wpHash(floatBitsToUint(s.position.y) * 0x9E3779B9u) ^
 		wpHash(floatBitsToUint(s.position.z) * 0x85EBCA6Bu);
 
-	return rtShadeAnalyticSampled(s, rayDir, p, vec2(0.0), 1.0, 1u, 1.0, rngState);
+	return rtShadeAnalyticSampled(s, rayDir, p.shadow.rayTMax, p, vec2(0.0), 1.0, 1u, 1.0, rngState);
 }
 
 #endif

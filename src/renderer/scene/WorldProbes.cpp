@@ -19,9 +19,9 @@ struct WorldProbeBudget
 	float cascadePriorityFalloff;
 };
 
-// A sky revision change (sun moved, atmosphere edited) restarts a sweep: every probe gets a
-// full trace with flat cascade priority. Relight never refreshes sunlit hit texels, and far
-// cascades otherwise see a full trace only every few hundred frames.
+// A sky revision change (sun moved, atmosphere edited) restarts a sweep: cascade priority goes flat
+// so every probe is visited within one budget cycle. Relight reshades stored hits, so the normal
+// full/relight ratio holds; far cascades no longer wait hundreds of frames for a new sun.
 static WorldProbeBudget ResolveWorldProbeBudget(
 	const WorldProbeSettings& settings,
 	uint32_t skyRevision,
@@ -42,7 +42,7 @@ static WorldProbeBudget ResolveWorldProbeBudget(
 	if (updatesActive)
 		--sweep.framesRemaining;
 
-	return { 1.0f, 1.0f };
+	return { settings.fullUpdateRatio, 1.0f };
 }
 
 void Renderer::RequestWorldProbeReset() noexcept
@@ -133,38 +133,37 @@ void Renderer::UpdateWorldProbes(bool geometryDirty)
 		}
 	}
 
-	const uint32_t regular = s.enabled && !s.pauseUpdates ? s.probesPerFrame : 0u;
-	const WorldProbeBudget budget = ResolveWorldProbeBudget(
-		s, state.skyRevision, regular != 0u, state.lightingSweep);
-
-	const uint32_t full = regular == 0u ? 0u : std::clamp(
-		uint32_t(std::round(float(regular) * budget.fullUpdateRatio)), 1u, regular);
-	const auto fullCounts = DistributeWorldProbeBudget(full, budget.cascadePriorityFalloff);
-	const auto relightCounts = DistributeWorldProbeBudget(regular - full, budget.cascadePriorityFalloff);
-	h.schedule = glm::uvec4(regular, uint32_t(std::round(budget.fullUpdateRatio * 65535.0f)), RD::WORLD_PROBE_COUNT,
-		s.quarterResolutionScrollIn ? WORLD_PROBE_QUARTER_SCROLL : 0u);
-
 	const bool spacingChanged = state.hasSettings && old.cascades[0].originSpacing.w != s.baseSpacing;
 	if (state.hasSettings && (spacingChanged || (s.enabled && !state.wasEnabled) ||
 		old.cascades[0].trace.w != s.traceBias || old.relocation1.w != h.relocation1.w))
 		RequestWorldProbeReset();
 
+	const bool resetPending = s.enabled && state.resetRequested != state.resetSubmitted;
+
 	// Camera local -Z is forward; only horizontal XZ movement biases the lattice.
 	glm::vec3 forward = -glm::vec3(scene.invView[2]);
 	forward.y = 0.0f;
 	const float length2 = glm::dot(forward, forward);
+
 	if (length2 > 1e-8f) state.lastHorizontalForward = forward / std::sqrt(length2);
 	forward = state.lastHorizontalForward;
 	const glm::uvec3 dims(16u, 8u, 16u);
 	const glm::vec3 halfDims = 0.5f * glm::vec3(dims - glm::uvec3(1u));
+
+	// Pass 1: scroll the lattices and count the probes the GPU will treat as fresh.
+	uint32_t newProbeCount = 0u;
+
 	for (uint32_t c = 0; c < 5u; ++c)
 	{
 		auto& runtime = state.cascades[c];
-		auto& cascade = h.cascades[c];
 		const float spacing = s.baseSpacing * float(1u << c);
 		const glm::vec3 focus = (s.followCamera ? glm::vec3(scene.cameraPos) : s.anchor) +
 			s.centerBias + forward * (s.viewForwardBias * 8.0f * spacing);
 		const glm::vec3 cellFocus = focus / spacing;
+
+		const bool hadBase = runtime.hasBase && !spacingChanged;
+		const glm::ivec3 previousBase = runtime.baseCell;
+
 		if (!runtime.hasBase || spacingChanged)
 		{
 			runtime.baseCell = glm::ivec3(glm::floor(cellFocus - halfDims + 0.5f));
@@ -177,11 +176,53 @@ void Renderer::UpdateWorldProbes(bool geometryDirty)
 				if (std::abs(cellFocus[a] - center[a]) > 0.5f + s.scrollHysteresis)
 					runtime.baseCell[a] = int32_t(std::floor(cellFocus[a] - halfDims[a] + 0.5f));
 		}
+
+		if (resetPending || !hadBase)
+		{
+			newProbeCount += RD::WORLD_PROBES_PER_CASCADE;
+			continue;
+		}
+
+		const glm::ivec3 shift = glm::abs(runtime.baseCell - previousBase);
+
+		uint32_t overlap = 1u;
+		for (int a = 0; a < 3; ++a)
+			overlap *= uint32_t(std::max(int32_t(dims[a]) - shift[a], 0));
+
+		newProbeCount += RD::WORLD_PROBES_PER_CASCADE - overlap;
+	}
+
+	// Scroll-in traces come off the top of the budget, at quarter cost when quarter traced.
+	const uint32_t scrollCost = s.quarterResolutionScrollIn
+		? (newProbeCount * RD::WORLD_PROBE_RAYS_QUARTER + RD::WORLD_PROBE_RAYS_FULL - 1u) / RD::WORLD_PROBE_RAYS_FULL
+		: newProbeCount;
+
+	const uint32_t requested = s.enabled && !s.pauseUpdates ? s.probesPerFrame : 0u;
+	const uint32_t regular = requested > scrollCost ? requested - scrollCost : 0u;
+
+	const WorldProbeBudget budget = ResolveWorldProbeBudget(
+		s, state.skyRevision, regular != 0u, state.lightingSweep);
+
+	const uint32_t full = regular == 0u ? 0u : std::clamp(
+		uint32_t(std::round(float(regular) * budget.fullUpdateRatio)), 1u, regular);
+	const auto fullCounts = DistributeWorldProbeBudget(full, budget.cascadePriorityFalloff);
+	const auto relightCounts = DistributeWorldProbeBudget(regular - full, budget.cascadePriorityFalloff);
+	h.schedule = glm::uvec4(regular, uint32_t(std::round(budget.fullUpdateRatio * 65535.0f)), RD::WORLD_PROBE_COUNT,
+		s.quarterResolutionScrollIn ? WORLD_PROBE_QUARTER_SCROLL : 0u);
+
+	// Pass 2: cascade descriptors and round-robin cursors.
+	for (uint32_t c = 0; c < 5u; ++c)
+	{
+		auto& runtime = state.cascades[c];
+		auto& cascade = h.cascades[c];
+		const float spacing = s.baseSpacing * float(1u << c);
+
 		cascade.dimsCount = glm::uvec4(dims, c * 2048u);
 		cascade.originSpacing = glm::vec4(glm::vec3(runtime.baseCell) * spacing, spacing);
 		cascade.baseCell = glm::ivec4(runtime.baseCell, 2048);
 		cascade.trace = glm::vec4(s.maxTraceDistance, std::sqrt(3.0f) * spacing, s.cascadeEdgeFade, s.traceBias);
 		cascade.schedule = glm::uvec4(runtime.fullCursor, fullCounts[c], runtime.relightCursor, relightCounts[c]);
+
 		if (regular != 0u)
 		{
 			runtime.fullCursor = (runtime.fullCursor + fullCounts[c]) % 2048u;
@@ -195,6 +236,7 @@ void Renderer::UpdateWorldProbes(bool geometryDirty)
 			h.relocation1.x != old.relocation1.x || h.relocation1.y != old.relocation1.y ||
 			h.cascades[0].trace.x != old.cascades[0].trace.x;
 	}
+
 	if (geometryDirty) ++state.geometryRevision;
 	state.skyInputs = skyInputs;
 	state.hasSettings = true;

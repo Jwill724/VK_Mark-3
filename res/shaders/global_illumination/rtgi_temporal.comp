@@ -1,0 +1,186 @@
+#version 460
+
+#extension GL_GOOGLE_include_directive : require
+
+#include "../include/rtgi_common.glsl"
+
+// ReSTIR GI stage 3, per half-res pixel: merge this frame's candidate (screen or RT) with the
+// reprojected reservoir and write the reservoir back over the candidate texel.
+// Same resampling as the old single-dispatch rtgi_trace.comp; only the tracing moved out.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_1) uniform sampler2D  uDepth;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_2) uniform usampler2D uNormalMetal;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_3) uniform sampler2D  uViewNormals;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_4) uniform sampler2D  uPrevDepth;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_5) uniform sampler2D  uPrevViewNormals;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_6) uniform sampler2D  uPrevReservoirSample;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_7) uniform sampler2D  uPrevReservoirRadiance;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_8) uniform sampler2D  uPrevReservoirAux;
+
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1, rgba32f) uniform image2D uReservoirSample;
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_2, rgba16f) uniform image2D uReservoirRadiance;
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_3, rgba16f) uniform image2D uReservoirAux;
+
+const uint RTGI_TEMPORAL_SEED_SALT = 0xB5297A4Du;
+
+void rtgiStoreReservoir(ivec2 px, RestirGIReservoir reservoir, float freshHitDistance)
+{
+	imageStore(uReservoirSample, px, restirPackSample(reservoir));
+	imageStore(uReservoirRadiance, px, restirPackRadiance(reservoir));
+	imageStore(uReservoirAux, px, restirPackAux(reservoir, freshHitDistance));
+}
+
+void main()
+{
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(px, ivec2(gp.halfResSize)))) return;
+
+	SceneData sd = getSceneData();
+
+	ivec2 fullExtent = textureSize(uDepth, 0);
+	ivec2 source     = rtgiSourcePixel(px, fullExtent);
+	vec2  uv         = (vec2(source) + 0.5) / vec2(fullExtent);
+
+	RTGIPrimary primary = rtgiBuildPrimary(
+		texelFetch(uDepth, source, 0).r,
+		texelFetch(uNormalMetal, source, 0).r,
+		texelFetch(uViewNormals, source, 0).rg,
+		uv, sd);
+
+	// Raygen already wrote the final empty reservoir for these.
+	if (!primary.valid)
+		return;
+
+	vec3 P          = primary.position;
+	vec3 N          = primary.normal;
+	vec3 geometricN = primary.geometricNormal;
+
+	vec4 packedSample   = imageLoad(uReservoirSample, px);
+	vec4 packedRadiance = imageLoad(uReservoirRadiance, px);
+	vec4 packedAux      = imageLoad(uReservoirAux, px);
+
+	uint flags = rtgiDecodeCandidateFlags(packedAux.w);
+
+	bool  hasCandidate     = (flags & RTGI_CANDIDATE_PENDING_RT) == 0u;
+	float sourcePdf        = packedSample.w;
+	float freshHitDistance = packedAux.z;
+
+	RestirGISample candidate = hasCandidate
+		? rtgiUnpackCandidate(packedSample, packedRadiance, packedAux, flags)
+		: restirEmptySample();
+
+	uint rngState = rtgiPixelSeed(px, sd.temporal.x) ^ RTGI_TEMPORAL_SEED_SALT;
+
+	ivec2 prevPx;
+	bool  hasPrevious =
+		(flags & RTGI_CANDIDATE_DROP_PREVIOUS) == 0u &&
+		rtgiReprojectPrevious(P, geometricN, sd, uPrevDepth, uPrevViewNormals, prevPx);
+
+	RestirGIReservoir previous = restirEmptyReservoir();
+
+	if (hasPrevious)
+	{
+		previous = restirUnpack(
+			texelFetch(uPrevReservoirSample, prevPx, 0),
+			texelFetch(uPrevReservoirRadiance, prevPx, 0),
+			texelFetch(uPrevReservoirAux, prevPx, 0));
+
+		hasPrevious = previous.M > 0.0 && previous.W > 0.0;
+	}
+
+	float temporalCap = (gp.flags & RTGI_FLAG_LIGHTING_MOVE) != 0u
+		? RESTIR_GI_MAX_TEMPORAL_M_LIGHTING_MOVE
+		: RESTIR_GI_MAX_TEMPORAL_M;
+
+	float previousM = min(previous.M, temporalCap);
+
+	// Temporal validation: the candidate is a re-trace of the reservoir's own path. The stored
+	// radiance is otherwise never refreshed, so a light turning off keeps winning resampling
+	// against dark fresh candidates until M decays.
+	if ((flags & RTGI_CANDIDATE_VALIDATION) != 0u && hasPrevious && hasCandidate)
+	{
+		vec3 rayOrigin = primary.rayOrigin;
+
+		float expectedDistance  = distance(rayOrigin, previous.sampleData.position);
+		float validatedDistance = distance(rayOrigin, candidate.position);
+
+		bool sameSurface =
+			candidate.isVirtual == previous.sampleData.isVirtual &&
+			abs(validatedDistance - expectedDistance) <=
+				RESTIR_GI_VALIDATION_DISTANCE_TOLERANCE * expectedDistance;
+
+		RestirGIReservoir reservoir = restirEmptyReservoir();
+
+		if (sameSurface)
+		{
+			float similarity = restirRadianceSimilarity(
+				previous.sampleData.radiance, candidate.radiance);
+
+			RestirGISample refreshed = previous.sampleData;
+			refreshed.radiance = candidate.radiance;
+			refreshed.position = candidate.position;
+
+			float refreshedM      = max(1.0, previousM * similarity);
+			float refreshedTarget = restirTargetPdf(refreshed, P, N);
+
+			restirUpdate(
+				reservoir,
+				refreshed,
+				refreshedTarget * previous.W * refreshedM,
+				refreshedM,
+				0.0);
+
+			restirFinalize(reservoir, refreshedTarget);
+		}
+		else
+		{
+			float validatedTarget = restirTargetPdf(candidate, P, N);
+
+			restirUpdate(
+				reservoir,
+				candidate,
+				sourcePdf > 0.0 ? validatedTarget / sourcePdf : 0.0,
+				1.0,
+				0.0);
+
+			restirFinalize(reservoir, validatedTarget);
+		}
+
+		rtgiStoreReservoir(px, reservoir, freshHitDistance);
+		return;
+	}
+
+	RestirGIReservoir reservoir = restirEmptyReservoir();
+
+	if (hasCandidate)
+	{
+		float initialTarget = restirTargetPdf(candidate, P, N);
+		float initialWeight = sourcePdf > 0.0 ? initialTarget / sourcePdf : 0.0;
+
+		restirUpdate(reservoir, candidate, initialWeight, 1.0, rtRandom(rngState));
+	}
+	else
+	{
+		freshHitDistance = 0.0;
+	}
+
+	if (hasPrevious)
+	{
+		float previousTarget = restirTargetPdf(previous.sampleData, P, N);
+
+		restirUpdate(
+			reservoir,
+			previous.sampleData,
+			previousTarget * previous.W * previousM,
+			previousM,
+			rtRandom(rngState));
+	}
+
+	restirFinalize(
+		reservoir,
+		restirTargetPdf(reservoir.sampleData, P, N));
+
+	rtgiStoreReservoir(px, reservoir, freshHitDistance);
+}

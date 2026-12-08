@@ -17,7 +17,7 @@ void RegisterAtmosphereLUTUpdatePass(RenderGraph& graph)
 		[&](RenderPassBuilder& builder)
 		{
 			builder
-				.SetPhase(RenderPhase::Prepass)
+				.RunOnUpdateCompute()
 
 				.SetExecutionCondition(
 					[&](const RenderPassExecutionContext& ctx)
@@ -37,7 +37,9 @@ void RegisterAtmosphereLUTUpdatePass(RenderGraph& graph)
 							*ctx.frameCtx,
 							ctx.commandBuffer,
 							RD::Renderer_Pass::AtmosphereLUTUpdate,
-							pass.passName);
+							pass.passName,
+							ctx.threadSlot,
+							ctx.scheduleInfo->queue);
 
 						const auto& lut = ctx.imageTable->GetRenderTarget(
 							RD::Renderer_RenderTarget::AtmosphereTransmittance);
@@ -63,7 +65,7 @@ void RegisterAtmosphereSkyViewPass(RenderGraph& graph)
 		[&](RenderPassBuilder& builder)
 		{
 			builder
-				.SetPhase(RenderPhase::Prepass)
+				.RunOnUpdateCompute()
 
 				.SetExecutionCondition(
 					[](const RenderPassExecutionContext& ctx)
@@ -84,8 +86,12 @@ void RegisterAtmosphereSkyViewPass(RenderGraph& graph)
 					[&](RenderPassExecutionContext& ctx, RenderPassDesc& pass)
 					{
 						auto passScope = ctx.profiler->ProfilePass(
-							*ctx.frameCtx, ctx.commandBuffer,
-							RD::Renderer_Pass::AtmosphereSkyView, pass.passName);
+							*ctx.frameCtx,
+							ctx.commandBuffer,
+							RD::Renderer_Pass::AtmosphereSkyView,
+							pass.passName,
+							ctx.threadSlot,
+							ctx.scheduleInfo->queue);
 
 						const auto& target = ctx.imageTable->GetRenderTarget(
 							RD::Renderer_RenderTarget::AtmosphereSkyView);
@@ -110,7 +116,7 @@ void RegisterAtmosphereLightingPass(RenderGraph& graph)
 		[&](RenderPassBuilder& builder)
 		{
 			builder
-				.SetPhase(RenderPhase::Prepass)
+				.RunOnUpdateCompute()
 
 				.SetExecutionCondition(
 					[](const RenderPassExecutionContext& ctx)
@@ -134,7 +140,9 @@ void RegisterAtmosphereLightingPass(RenderGraph& graph)
 							*ctx.frameCtx,
 							ctx.commandBuffer,
 							RD::Renderer_Pass::AtmosphereLighting,
-							pass.passName);
+							pass.passName,
+							ctx.threadSlot,
+							ctx.scheduleInfo->queue);
 
 						const auto& target = ctx.imageTable->GetRenderTarget(
 							RD::Renderer_RenderTarget::AtmosphereLighting);

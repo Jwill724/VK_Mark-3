@@ -102,12 +102,12 @@ void RegisterTransparentForwardPass(RenderGraph& graph)
 						AttachmentDesc tAccumAttach{};
 						tAccumAttach.imageView = transparentAccum.m_imageView;
 						tAccumAttach.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-						tAccumAttach.SetColor({0.0f});
+						tAccumAttach.SetColor({ 0.0f });
 
 						AttachmentDesc tRevealAttach{};
 						tRevealAttach.imageView = transparentReveal.m_imageView;
 						tRevealAttach.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-						tRevealAttach.SetColor({ 1.0f, 0.0f, 0.0f, 0.0f });
+						tRevealAttach.SetColor({ 1.0f, 1.0f, 1.0f, 1.0f });
 
 						AttachmentDesc tVelocityAccumAttach{};
 						tVelocityAccumAttach.imageView = transparentVelocityAccum.m_imageView;

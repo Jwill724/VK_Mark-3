@@ -397,16 +397,25 @@
   <!-- ===================== Scripts / Resources ===================== -->
   <ItemGroup>
     <None Include="build_nrd.bat" />
+    <None Include="res\shaders\global_illumination\rtgi_hash_gather.comp" />
+    <None Include="res\shaders\global_illumination\rtgi_raygen.comp" />
+    <None Include="res\shaders\global_illumination\rtgi_temporal.comp" />
+    <None Include="res\shaders\include\denoised_signals.glsl" />
     <None Include="res\shaders\include\exposure_histogram.glsl" />
+    <None Include="res\shaders\include\radiance_hashmap.glsl" />
     <None Include="res\shaders\include\receiver_mask.glsl" />
     <None Include="res\shaders\include\restir_gi.glsl" />
+    <None Include="res\shaders\include\rtgi_common.glsl" />
     <None Include="res\shaders\include\ssgi_push.glsl" />
+    <None Include="res\shaders\include\tonemap.glsl" />
     <None Include="res\shaders\include\world_probe_cache.glsl" />
     <None Include="res\shaders\include\world_probe_cache_common.glsl" />
     <None Include="res\shaders\include\world_probe_coefficients.glsl" />
+    <None Include="res\shaders\include\world_probe_hits.glsl" />
     <None Include="res\shaders\include\world_probe_types.glsl" />
     <None Include="res\shaders\post_process\taa_depth_clear.comp" />
     <None Include="res\shaders\post_process\taa_depth_reconstruct.comp" />
+    <None Include="res\shaders\reflections\reflect_screen_trace.comp" />
     <None Include="res\shaders\shadows\shadow_receiver_mark.comp" />
     <None Include="res\shaders\shadows\shadow_receiver_reduce.comp" />
     <None Include="res\shaders\shadows\shadow_receiver_transparent.comp" />
@@ -414,7 +423,7 @@
     <None Include="res\shaders\ssgi\ao_temporal.comp" />
     <None Include="res\shaders\global_illumination\gi_shadow_trace.comp" />
     <None Include="res\shaders\global_illumination\rtgi_spatial.comp" />
-    <None Include="res\shaders\global_illumination\rtgi_trace.comp" />
+    <None Include="res\shaders\global_illumination\rtgi_ray_trace.comp" />
     <None Include="res\shaders\world_probes\wp_cache_fallback.comp" />
     <None Include="res\shaders\world_probes\wp_cache_resolve.comp" />
     <None Include="res\shaders\world_probes\wp_debug.comp" />

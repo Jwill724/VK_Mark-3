@@ -323,7 +323,7 @@ TransparentTap sampleTransparent(TAAInputs inputs, ivec2 pixel)
 	t.velocity = vec2(0.0);
 	t.coverage = 0.0;
 
-	float coverage = 1.0 - saturate(texelFetch(TEX2D(inputs.transparentReveal), pixel, 0).r);
+	float coverage = 1.0 - saturate(dot(texelFetch(TEX2D(inputs.transparentReveal), pixel, 0).rgb, vec3(1.0 / 3.0)));
 	if (coverage <= 1e-4) return t;
 
 	vec4 accum = texelFetch(TEX2D(inputs.transparentAccum), pixel, 0);

@@ -1,0 +1,339 @@
+#version 460
+
+#extension GL_GOOGLE_include_directive : require
+
+#include "../include/nrd_common.glsl"
+#include "../include/reflect_common.glsl"
+#include "../include/depth.glsl"
+
+// Reflection stage 2: indirect over RT_RAY_SLOT_REFLECT_SCREEN. Confident screen hits write the
+// final radiance; every other ray is appended to RT_RAY_SLOT_REFLECT for rt_reflect_trace.comp,
+// which therefore only ever runs BVH work in lockstep.
+
+layout(local_size_x = 64) in;
+
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_1) uniform sampler2D  uDepth;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_2) uniform sampler2D  uRoughness;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_3) uniform usampler2D uNormalMetal;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_4) uniform usampler2D uHiZ;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_5) uniform sampler2D  uViewNormals;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_6) uniform sampler2D  uPrevDepth;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_7) uniform sampler2D  uPrevColor;
+
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1, rgba16f) uniform writeonly image2D uRadiance;
+
+// Screen-space front end for the primary ray, same contract as the RTGI screen trace: a hit is
+// accepted only when it is certain, and anything uncertain falls back to the full RT path from the
+// original origin, so a failed march never changes the result versus RT alone. Certain means: the
+// ray reached a front-facing surface without passing behind anything thicker than the thickness
+// model, the surface is rough enough that last frame's camera-view color is a fair answer, and
+// that color reprojects cleanly. Coarse steps skip empty space against the nearest-depth Hi-Z;
+// any step that might touch geometry is walked pixel by pixel, so thin objects are never skipped.
+const float RT_REFLECT_SCREEN_MIN_HIT_ROUGHNESS = 0.25;
+const float RT_REFLECT_SCREEN_MAX_DISTANCE      = 80.0;
+const float RT_REFLECT_SCREEN_MIN_DISTANCE      = 0.02;
+const float RT_REFLECT_SCREEN_NEAR_DEPTH        = 0.05;
+const float RT_REFLECT_SCREEN_START_PIXELS      = 1.5;
+const float RT_REFLECT_SCREEN_COARSE_PIXELS     = 8.0;
+const uint  RT_REFLECT_SCREEN_COARSE_STEPS      = 48u;
+const uint  RT_REFLECT_SCREEN_FINE_BUDGET       = 96u;
+const float RT_REFLECT_SCREEN_THICKNESS         = 0.05;
+const float RT_REFLECT_SCREEN_THICKNESS_PER_M   = 0.01;
+const float RT_REFLECT_SCREEN_DEPTH_EPSILON     = 0.0005;
+const float RT_REFLECT_SCREEN_REPROJ_TOLERANCE  = 0.03;
+const float RT_REFLECT_SCREEN_MIN_FACING        = 0.05;
+
+// Nearest raw depth (largest under reverse-Z) over a full-res pixel box. The box is padded by a
+// pixel and the mip is picked so it spans at most 2x2 texels, so the four corner reads cover it.
+float rtReflectHiZNearestRaw(vec2 minPixel, vec2 maxPixel, vec2 hizExtent, float maxMip)
+{
+	vec2 paddedMin = max(minPixel - 1.0, vec2(0.0));
+	vec2 paddedMax = min(maxPixel + 1.0, hizExtent - 1.0);
+
+	vec2  boxSize = paddedMax - paddedMin;
+	float mip     = clamp(ceil(log2(max(max(boxSize.x, boxSize.y), 1.0))), 0.0, maxMip);
+
+	vec2 minUV = (paddedMin + 0.5) / hizExtent;
+	vec2 maxUV = (paddedMax + 0.5) / hizExtent;
+
+	float minDepth;
+	float maxDepth;
+	float nearestRaw = 0.0;
+
+	unpackHZB(textureLod(uHiZ, minUV, mip).r, minDepth, maxDepth);
+	nearestRaw = max(nearestRaw, maxDepth);
+
+	unpackHZB(textureLod(uHiZ, vec2(maxUV.x, minUV.y), mip).r, minDepth, maxDepth);
+	nearestRaw = max(nearestRaw, maxDepth);
+
+	unpackHZB(textureLod(uHiZ, vec2(minUV.x, maxUV.y), mip).r, minDepth, maxDepth);
+	nearestRaw = max(nearestRaw, maxDepth);
+
+	unpackHZB(textureLod(uHiZ, maxUV, mip).r, minDepth, maxDepth);
+	nearestRaw = max(nearestRaw, maxDepth);
+
+	return nearestRaw;
+}
+
+// Segment parameter where the screen-space ray leaves [0,1] uv.
+float rtReflectScreenExit(vec2 startUV, vec2 endUV)
+{
+	vec2  delta = endUV - startUV;
+	float exitParam = 1.0;
+
+	for (int axis = 0; axis < 2; ++axis)
+	{
+		if (delta[axis] > 1e-7)
+			exitParam = min(exitParam, (1.0 - startUV[axis]) / delta[axis]);
+		else if (delta[axis] < -1e-7)
+			exitParam = min(exitParam, -startUV[axis] / delta[axis]);
+	}
+
+	return max(exitParam, 0.0);
+}
+
+bool rtReflectScreenResolveHit(
+	ivec2 pixel,
+	float sceneRaw,
+	vec3 rayOrigin,
+	vec3 rayDir,
+	SceneData sd,
+	out vec3 hitRadiance,
+	out float hitDistance)
+{
+	hitRadiance = vec3(0.0);
+	hitDistance = 0.0;
+
+	vec2 fullExtent = vec2(textureSize(uDepth, 0));
+	vec2 hitUV      = (vec2(pixel) + 0.5) / fullExtent;
+
+	vec3 hitPosition = reconstructWorldPosFromDepth(hitUV, sceneRaw, sd.invProj, sd.invView).pos;
+
+	hitDistance = distance(rayOrigin, hitPosition);
+
+	if (hitDistance <= RT_REFLECT_SCREEN_MIN_DISTANCE)
+		return false;
+
+	vec3 hitViewNormal = octDecode(texelFetch(uViewNormals, pixel, 0).rg * 2.0 - 1.0);
+	vec3 hitNormal     = normalize(mat3(sd.invView) * hitViewNormal);
+
+	if (dot(hitNormal, -rayDir) <= RT_REFLECT_SCREEN_MIN_FACING)
+		return false;
+
+	// Smooth surfaces carry a reflection of what the CAMERA sees, not what this ray would see.
+	// Those hits go to RT, whose bounces shade them from the correct direction.
+	float storedRoughness = SampleTextureFetch(sd.renderTargetIDs.gBufferAlbedoRoughID, pixel, 0).a;
+	float hitRoughness    = storedRoughness * storedRoughness;
+
+	if (hitRoughness < RT_REFLECT_SCREEN_MIN_HIT_ROUGHNESS)
+		return false;
+
+	vec4 prevClip = sd.prevViewProjUnjittered * vec4(hitPosition, 1.0);
+
+	if (prevClip.w <= 0.0)
+		return false;
+
+	vec2 prevUV = GetPrevUV(prevClip);
+
+	if (any(lessThan(prevUV, vec2(0.0))) || any(greaterThanEqual(prevUV, vec2(1.0))))
+		return false;
+
+	float prevRaw = textureLod(uPrevDepth, prevUV, 0.0).r;
+
+	if (prevRaw <= 0.0)
+		return false;
+
+	float prevViewZ = screenToViewDepth(prevRaw, sd.depthLinearizeMult, sd.depthLinearizeAdd);
+
+	if (abs(prevViewZ - prevClip.w) > prevClip.w * RT_REFLECT_SCREEN_REPROJ_TOLERANCE)
+		return false;
+
+	vec3 prevColor = textureLod(uPrevColor, prevUV, 0.0).rgb / getPrevPreExposure();
+
+	hitRadiance = wpSanitizeRadiance(prevColor);
+	return true;
+}
+
+bool rtReflectScreenTrace(
+	vec3 rayOrigin,
+	vec3 rayDir,
+	SceneData sd,
+	float stepJitter,
+	out vec3 hitRadiance,
+	out float hitDistance)
+{
+	hitRadiance = vec3(0.0);
+	hitDistance = 0.0;
+
+	vec4 startClip = sd.viewProj * vec4(rayOrigin, 1.0);
+
+	if (startClip.w <= RT_REFLECT_SCREEN_NEAR_DEPTH)
+		return false;
+
+	float traceLength = min(RT_REFLECT_SCREEN_MAX_DISTANCE, rp.shadow.rayTMax);
+	vec4  endClip     = sd.viewProj * vec4(rayOrigin + rayDir * traceLength, 1.0);
+
+	// clip.w is linear in t, so rays heading toward the camera are clipped at the near depth.
+	if (endClip.w < RT_REFLECT_SCREEN_NEAR_DEPTH)
+	{
+		traceLength *=
+			(startClip.w - RT_REFLECT_SCREEN_NEAR_DEPTH) /
+			(startClip.w - endClip.w);
+
+		endClip = sd.viewProj * vec4(rayOrigin + rayDir * traceLength, 1.0);
+	}
+
+	if (traceLength <= RT_REFLECT_SCREEN_MIN_DISTANCE)
+		return false;
+
+	vec2 fullExtent = vec2(textureSize(uDepth, 0));
+	vec2 hizExtent  = vec2(textureSize(uHiZ, 0));
+	vec2 hizScale   = hizExtent / fullExtent;
+	float maxMip    = float(textureQueryLevels(uHiZ) - 1);
+
+	vec2 startUV = GetPrevUV(startClip);
+	vec2 endUV   = GetPrevUV(endClip);
+
+	vec2 startPixel = startUV * fullExtent;
+	vec2 endPixel   = endUV * fullExtent;
+
+	vec2  pixelDelta  = endPixel - startPixel;
+	float pixelLength = max(abs(pixelDelta.x), abs(pixelDelta.y));
+
+	if (pixelLength < 1.0)
+		return false;
+
+	// 1/w is linear in screen space; the ray's view depth at parameter s is 1 / mix(k0, k1, s).
+	float startInvDepth = 1.0 / startClip.w;
+	float endInvDepth   = 1.0 / endClip.w;
+
+	float exitParam     = rtReflectScreenExit(startUV, endUV);
+	float paramPerPixel = 1.0 / pixelLength;
+
+	float segmentStart = (RT_REFLECT_SCREEN_START_PIXELS + stepJitter) * paramPerPixel;
+	uint  fineBudget   = RT_REFLECT_SCREEN_FINE_BUDGET;
+
+	ivec2 maxPixel = ivec2(fullExtent) - 1;
+
+	for (uint coarseIndex = 0u;
+		coarseIndex < RT_REFLECT_SCREEN_COARSE_STEPS && segmentStart < exitParam;
+		++coarseIndex)
+	{
+		float segmentEnd = min(segmentStart + RT_REFLECT_SCREEN_COARSE_PIXELS * paramPerPixel, exitParam);
+
+		vec2 segmentStartPixel = mix(startPixel, endPixel, segmentStart);
+		vec2 segmentEndPixel   = mix(startPixel, endPixel, segmentEnd);
+
+		float nearestRaw = rtReflectHiZNearestRaw(
+			min(segmentStartPixel, segmentEndPixel) * hizScale,
+			max(segmentStartPixel, segmentEndPixel) * hizScale,
+			hizExtent,
+			maxMip);
+
+		bool mayTouchGeometry = false;
+
+		if (nearestRaw > 0.0)
+		{
+			float nearestSceneDepth = screenToViewDepth(nearestRaw, sd.depthLinearizeMult, sd.depthLinearizeAdd);
+
+			float farthestRayDepth = 1.0 / min(
+				mix(startInvDepth, endInvDepth, segmentStart),
+				mix(startInvDepth, endInvDepth, segmentEnd));
+
+			mayTouchGeometry =
+				farthestRayDepth >= nearestSceneDepth * (1.0 - RT_REFLECT_SCREEN_DEPTH_EPSILON);
+		}
+
+		if (mayTouchGeometry)
+		{
+			uint fineSteps = uint(ceil((segmentEnd - segmentStart) / paramPerPixel));
+
+			float previousRayDepth = 1.0 / mix(
+				startInvDepth, endInvDepth,
+				max(segmentStart - paramPerPixel, 0.0));
+
+			for (uint fineIndex = 0u; fineIndex < fineSteps; ++fineIndex)
+			{
+				if (fineBudget == 0u)
+					return false;
+
+				--fineBudget;
+
+				float fineParam = min(segmentStart + float(fineIndex) * paramPerPixel, segmentEnd);
+				float rayDepth  = 1.0 / mix(startInvDepth, endInvDepth, fineParam);
+
+				ivec2 pixel = clamp(ivec2(mix(startPixel, endPixel, fineParam)), ivec2(0), maxPixel);
+
+				float sceneRaw = texelFetch(uDepth, pixel, 0).r;
+
+				if (sceneRaw <= 0.0)
+				{
+					previousRayDepth = rayDepth;
+					continue;
+				}
+
+				float sceneDepth = screenToViewDepth(sceneRaw, sd.depthLinearizeMult, sd.depthLinearizeAdd);
+				float behind     = rayDepth - sceneDepth;
+
+				if (behind <= RT_REFLECT_SCREEN_DEPTH_EPSILON * sceneDepth)
+				{
+					previousRayDepth = rayDepth;
+					continue;
+				}
+
+				float thickness = max(
+					max(RT_REFLECT_SCREEN_THICKNESS, RT_REFLECT_SCREEN_THICKNESS_PER_M * sceneDepth),
+					abs(rayDepth - previousRayDepth));
+
+				// Passed behind something thicker than the thickness model: occlusion is unknown.
+				if (behind > thickness)
+					return false;
+
+				return rtReflectScreenResolveHit(pixel, sceneRaw, rayOrigin, rayDir, sd, hitRadiance, hitDistance);
+			}
+		}
+
+		segmentStart = segmentEnd;
+	}
+
+	return false;
+}
+
+void main()
+{
+	RTRayListBuffer rays = getRTRayListBuffer();
+
+	if (gl_GlobalInvocationID.x >= rtRayCount(rays, RT_RAY_SLOT_REFLECT_SCREEN, rp.rayCapacity)) return;
+
+	ivec2 px = ivec2(rtUnpackPixel(rays.payload[rp.screenRayBase + gl_GlobalInvocationID.x]));
+
+	SceneData sd = getSceneData();
+
+	RTReflectPrimary primary = rtReflectLoadPrimary(px, uDepth, uRoughness, uNormalMetal, sd);
+
+	uint shadeRngState = rtReflectShadeSeed(px, sd.temporal.x);
+
+	vec3  screenRadiance;
+	float screenHitDistance;
+
+	bool screenHit = rtReflectScreenTrace(
+		primary.rayOrigin, primary.direction, sd, rtRandom(shadeRngState),
+		screenRadiance, screenHitDistance);
+
+	if (screenHit)
+	{
+		imageStore(uRadiance, px,
+			rtReflectPackOutput(screenRadiance, screenHitDistance, primary.viewZ, primary.roughness));
+	}
+
+	// Subgroup operation: every lane that reached here takes part.
+	uint rtSlot = rtCompactAppend(rays, RT_RAY_SLOT_REFLECT, rp.rayBase, rp.rayCapacity, !screenHit);
+
+	if (!screenHit)
+	{
+		if (rtSlot != RT_INVALID_SLOT)
+			rays.payload[rtSlot] = rtPackPixel(uvec2(px));
+		else
+			imageStore(uRadiance, px, vec4(0.0));
+	}
+}

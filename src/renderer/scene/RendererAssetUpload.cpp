@@ -465,7 +465,7 @@ void Renderer::BatchUploadMaterials(
 
 			const bool hasEmissive = glm::dot(desc.emissiveColor, desc.emissiveColor) > 0.0f;
 			mat.emissiveStrength = hasEmissive
-				? desc.emissiveStrength * LightUnits::EM_LED_INDICATOR
+				? desc.emissiveStrength * batch.emissiveLuminance
 				: 0.0f;
 
 			mat.alphaCutoff = desc.alphaCutoff;

@@ -76,6 +76,21 @@ struct InstanceInput
 	uint flags;
 };
 
+bool hasInstanceFlags(InstanceInput instance, uint required)
+{
+	return (instance.flags & required) == required;
+}
+
+bool castsSunShadow(InstanceInput instance)
+{
+	return hasInstanceFlags(instance, PASS_OPAQUE | CAST_CSM);
+}
+
+bool castsFlashlightShadow(InstanceInput instance)
+{
+	return hasInstanceFlags(instance, PASS_OPAQUE | CAST_FLASHLIGHT);
+}
+
 struct VisibleInstance
 {
 	uint instanceID;

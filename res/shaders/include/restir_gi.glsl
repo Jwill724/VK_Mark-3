@@ -19,6 +19,7 @@ const uint RTGI_FLAG_SPATIAL        = 4u;
 const uint RTGI_FLAG_VALIDATION     = 8u;
 const uint RTGI_FLAG_SCREEN_TRACE   = 16u;
 const uint RTGI_FLAG_LIGHTING_MOVE = 32u;  // set by the CPU while the sun direction or color is changing
+const uint RTGI_FLAG_RADIANCE_HASH  = 64u;  // bin the spatial output into the radiance hash (GPU Zen 4 ch. 8)
 
 const float RESTIR_GI_MAX_TEMPORAL_M  = 20.0;
 
@@ -136,16 +137,29 @@ vec3 restirPrimaryRayOrigin(vec3 position, vec3 geometricNormal, vec3 cameraPosi
 		toCamera * RESTIR_GI_ORIGIN_CAMERA_BIAS;
 }
 
-// Primary normals must face the viewer. A double-sided surface seen from its back face
-// (or a mesh with outward-wound normals seen from inside) otherwise pushes the ray origin
-// through the surface and the hemisphere points away from the visible side.
+// Primary normals must face the viewer, or the ray origin is pushed through the surface and the
+// hemisphere points into it. The normal is an interpolated vertex normal stored as RG8 octahedral
+// in view space, and precision is worst at the fold edge where view-space z is near 0, i.e. at
+// grazing angles. There, quantization can decode a camera-facing normal as back-facing. Mirroring
+// it would flip both traces inside the surface, so anything not clearly camera-facing is rebuilt
+// just above the edge-on plane instead.
 void restirOrientPrimaryNormals(vec3 position, vec3 cameraPosition, inout vec3 geometricNormal, inout vec3 shadingNormal)
 {
-	if (dot(geometricNormal, cameraPosition - position) >= 0.0)
+	vec3  toCamera = normalize(cameraPosition - position);
+	float facing   = dot(geometricNormal, toCamera);
+
+	if (facing >= 0.02)
 		return;
 
-	geometricNormal = -geometricNormal;
-	shadingNormal   = -shadingNormal;
+	vec3 tangentialNormal = geometricNormal - toCamera * facing;
+	float tangentialLength2 = dot(tangentialNormal, tangentialNormal);
+
+	geometricNormal = tangentialLength2 > 1e-8
+		? normalize(tangentialNormal * inversesqrt(tangentialLength2) + toCamera * 0.02)
+		: toCamera;
+
+	if (dot(shadingNormal, geometricNormal) < 0.05)
+		shadingNormal = geometricNormal;
 }
 
 // Virtual samples (radiance cache end point, sky) hold radiance arriving along their original ray,

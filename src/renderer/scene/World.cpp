@@ -20,9 +20,12 @@ namespace World
 	{
 		RD::InstancingMethod drawType = RD::InstancingMethod::DrawStatic;
 		uint32_t instanceCount = 1;
+		uint32_t rtCopyBudget = 0;
+		uint32_t shadowCopyBudget = 0;
 	};
 
 	// TODO: Add more conditionals to cover counts, theres no safety
+
 	std::unordered_map<ModelID, SceneProfileEntry> _sceneProfiles
 	{
 		{ ModelID::Sponza,              {} },
@@ -34,8 +37,13 @@ namespace World
 		{ ModelID::Bistro,            {} },
 		{ ModelID::BistroExt,         {} },
 		{ ModelID::MRSpheres,         {} },
-		{ ModelID::Duck,              { RD::InstancingMethod::DrawMultiStatic, 200000 } },
-		{ ModelID::DamagedHelmet,     { RD::InstancingMethod::DrawStatic, 1 } },
+		{ ModelID::Duck, {
+			.drawType = RD::InstancingMethod::DrawMultiStatic,
+			.instanceCount = 20000,
+			.rtCopyBudget = RD::BUDGET_ALL_COPIES,
+			.shadowCopyBudget = 4096 } },
+
+		{ ModelID::DamagedHelmet,     { RD::InstancingMethod::DrawDynamic, 1 } },
 		{ ModelID::DragonAttenuation, {} },
 		{ ModelID::City,              {} },
 		{ ModelID::Structure,         {} },
@@ -133,9 +141,11 @@ void World::OnSceneLoaded(std::shared_ptr<ModelAsset> asset)
 	_loadedScenes[id] = asset;
 
 	const auto profileIt = _sceneProfiles.find(id);
-	const RD::InstancingMethod method = (profileIt != _sceneProfiles.end())
-		? profileIt->second.drawType
-		: RD::InstancingMethod::DrawStatic;
+	const SceneProfileEntry profile = (profileIt != _sceneProfiles.end())
+		? profileIt->second
+		: SceneProfileEntry{};
+
+	const RD::InstancingMethod method = profile.drawType;
 
 	const bool bDynamic =
 		method == RD::InstancingMethod::DrawDynamic ||
@@ -155,6 +165,8 @@ void World::OnSceneLoaded(std::shared_ptr<ModelAsset> asset)
 	asset->virtualInstance.firstTransform   = firstTransform;
 	asset->virtualInstance.instancingMethod = method;
 	asset->virtualInstance.instanceID       = static_cast<uint32_t>(_scene.GetVirtualInstances().size());
+	asset->virtualInstance.rtCopyBudget     = profile.rtCopyBudget;
+	asset->virtualInstance.shadowCopyBudget = profile.shadowCopyBudget;
 
 	_scene.GetVirtualInstances().push_back(asset->virtualInstance);
 
@@ -372,6 +384,9 @@ bool World::SyncGlobalInstancesAndTransforms(
 		ModelID sid = static_cast<ModelID>(inst.sceneID);
 		SceneProfileEntry& profile = sceneProfiles.at(sid);
 
+		inst.rtCopyBudget = profile.rtCopyBudget;
+		inst.shadowCopyBudget = profile.shadowCopyBudget;
+
 		if (profile.instanceCount == 1)
 		{
 			if (profile.drawType == RD::InstancingMethod::DrawStatic)
@@ -492,7 +507,7 @@ bool World::SyncGlobalInstancesAndTransforms(
 						MakeClusterTransform(
 							copyIndex,
 							desiredCapacityCopies,
-							100.0f);
+							45.0f);
 
 					for (uint32_t slot = 0; slot < transformsPerCopy; ++slot)
 					{

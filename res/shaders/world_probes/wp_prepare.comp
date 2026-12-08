@@ -132,7 +132,11 @@ void main()
 		b.probes[gid].meta.z = 0u;
 	}
 
-	if (wpRoundRobinContains(
+	// Relocation wiped this probe; retrace now instead of waiting for its round-robin window.
+	bool moved = (b.probes[gid].cell.w & WP_FLAG_MOVED) != 0;
+
+	if (moved ||
+		wpRoundRobinContains(
 			localId,
 			c.schedule.x,
 			c.schedule.y))

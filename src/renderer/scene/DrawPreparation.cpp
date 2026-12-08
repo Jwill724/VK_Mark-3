@@ -20,6 +20,49 @@ static constexpr bool IsDynamicMethod(const VirtualInstance& gi)
 		   gi.instancingMethod == RD::InstancingMethod::DrawMultiDynamic;
 }
 
+static constexpr bool IsMassInstanced(const VirtualInstance& gi)
+{
+	return gi.instancingMethod == RD::InstancingMethod::DrawMultiStatic ||
+		gi.instancingMethod == RD::InstancingMethod::DrawMultiDynamic;
+}
+
+static constexpr uint32_t BUDGETED_FLAGS =
+InstanceFlags::RT_VISIBLE |
+InstanceFlags::CAST_CSM |
+InstanceFlags::CAST_FLASHLIGHT;
+
+static uint32_t ResolveCopyBudgetFlags(
+	uint32_t flags,
+	uint32_t rowEligibility,
+	uint32_t copyIndex,
+	const VirtualInstance& gi)
+{
+	const bool massInstanced = IsMassInstanced(gi);
+	const bool alphaTested = (flags & InstanceFlags::ALPHA_TESTED) != 0u;
+
+	flags &= ~BUDGETED_FLAGS;
+
+	if (rowEligibility & ELIGIBLE_RT)
+	{
+		if (!massInstanced || copyIndex < gi.rtCopyBudget)
+			flags |= InstanceFlags::RT_VISIBLE;
+	}
+
+	if (rowEligibility & ELIGIBLE_CSM)
+	{
+		if (!massInstanced || alphaTested || copyIndex < gi.shadowCopyBudget)
+		{
+			flags |= InstanceFlags::CAST_CSM;
+			flags |= InstanceFlags::CAST_FLASHLIGHT;
+		}
+	}
+
+	const uint32_t maskedFlags = flags & (gi.flagsMask | ~BUDGETED_FLAGS);
+	const uint32_t forcedFlags = gi.flagsForce & BUDGETED_FLAGS;
+
+	return maskedFlags | forcedFlags;
+}
+
 static uint32_t AssignMeshletVisibilityOffsets(
 	std::vector<InstanceInput>& rows,
 	const std::vector<Mesh>& meshData)
@@ -89,6 +132,7 @@ static void BakeInstanceData(
 
 	const size_t newSize = static_cast<size_t>(outFirst + outCount);
 	vs.gpuInputs.resize(newSize);
+	vs.eligibility.resize(newSize, ELIGIBLE_NONE);
 
 	uint32_t writeIndex = outFirst;
 	const uint32_t usedEnd = slabBegin + gi.transformCount * copies;
@@ -118,6 +162,7 @@ static void BakeInstanceData(
 			const uint32_t matFlags = (matID < materialFlags.size()) ? materialFlags[matID] : 0u;
 
 			uint32_t flags = 0;
+			uint32_t rowEligibility = ELIGIBLE_NONE;
 
 			// --- Layer 1: pass routing (from primitive) ---
 			if (instDesc.passType == static_cast<uint32_t>(MaterialPass::Opaque))
@@ -141,27 +186,10 @@ static void BakeInstanceData(
 			if (matFlags & MATERIAL_FLAG_TRANSMISSIVE)
 				flags |= InstanceFlags::TRANSMISSIVE;
 
-			// sun shadow casting
-			// opaque only, stripped from BLEND MATERIALS and INSTANCING
-			// (alpha-tested instanced foliage still casts; masked streams cover cascades 0-1)
-			const bool massInstanced =
-				gi.instancingMethod == RD::InstancingMethod::DrawMultiStatic ||
-				gi.instancingMethod == RD::InstancingMethod::DrawMultiDynamic;
-
-			if ((flags & InstanceFlags::PASS_OPAQUE) &&
-				(matFlags & MATERIAL_FLAG_CASTS_SHADOWS) &&
-				(!massInstanced || (flags & InstanceFlags::ALPHA_TESTED)))
-			{
-				flags |= InstanceFlags::CAST_CSM;
-			}
-
 			if ((flags & InstanceFlags::PASS_OPAQUE) &&
 				(matFlags & MATERIAL_FLAG_CASTS_SHADOWS))
-			{
-				flags |= InstanceFlags::CAST_FLASHLIGHT;
-			}
+				rowEligibility |= ELIGIBLE_CSM;
 
-			// shadow receiving — all opaque geometry
 			if (flags & InstanceFlags::PASS_OPAQUE)
 				flags |= InstanceFlags::RECEIVE_SHADOW;
 
@@ -179,23 +207,14 @@ static void BakeInstanceData(
 			else
 				flags |= InstanceFlags::DYNAMIC_OBJECT;
 
-			// TLAS — opaque only, stripped from mass instancing
-			const bool rtMassInstanced =
-				gi.instancingMethod == RD::InstancingMethod::DrawMultiStatic ||
-				gi.instancingMethod == RD::InstancingMethod::DrawMultiDynamic;
+			if ((flags & InstanceFlags::PASS_OPAQUE) || (flags & InstanceFlags::TRANSMISSIVE))
+				rowEligibility |= ELIGIBLE_RT;
 
-			const bool rtEligible =
-				((flags & InstanceFlags::PASS_OPAQUE) || (flags & InstanceFlags::TRANSMISSIVE)) &&
-				!rtMassInstanced;
-
-			if (rtEligible)
-				flags |= InstanceFlags::RT_VISIBLE;
-
-			// all instances start active; lazy shrink clears this
 			flags |= InstanceFlags::INSTANCE_ACTIVE;
 
 			// --- Layer 3: runtime override from VirtualInstance ---
 			flags = (flags & gi.flagsMask) | gi.flagsForce;
+			flags = ResolveCopyBudgetFlags(flags, rowEligibility, copyIndex, gi);
 
 			InstanceInput row{};
 			row.meshID = meshID;
@@ -212,13 +231,17 @@ static void BakeInstanceData(
 			row.rtMeshID = RTMeshID(meshID, lods.lod1, lods.flags);
 
 			vs.gpuInputs[writeIndex] = row;
+			vs.eligibility[writeIndex] = rowEligibility;
 		}
 	}
 
 	vs.slabs[static_cast<ModelID>(gi.sceneID)] = {
 		.first = outFirst,
 		.stride = stride,
-		.usedCopies = copies
+		.usedCopies = copies,
+		.rtCopyBudget = gi.rtCopyBudget,
+		.shadowCopyBudget = gi.shadowCopyBudget,
+		.bMassInstanced = IsMassInstanced(gi)
 	};
 }
 
@@ -250,6 +273,36 @@ static bool SyncCopyCount(InstanceState& vs, CoreSlab& slab, const VirtualInstan
 	}
 
 	slab.usedCopies = gi.usedCopies;
+	return true;
+}
+
+static bool SyncCopyBudgets(InstanceState& vs, CoreSlab& slab, const VirtualInstance& gi)
+{
+	if (!slab.bMassInstanced)
+		return false;
+
+	const bool budgetsChanged =
+		slab.rtCopyBudget != gi.rtCopyBudget ||
+		slab.shadowCopyBudget != gi.shadowCopyBudget;
+
+	if (!budgetsChanged)
+		return false;
+
+	const uint32_t stride = slab.stride;
+
+	for (uint32_t copyIndex = 0; copyIndex < gi.capacityCopies; ++copyIndex)
+	{
+		uint32_t rowIndex = slab.first + copyIndex * stride;
+
+		for (uint32_t localIndex = 0; localIndex < stride; ++localIndex, ++rowIndex)
+		{
+			uint32_t& flags = vs.gpuInputs[rowIndex].flags;
+			flags = ResolveCopyBudgetFlags(flags, vs.eligibility[rowIndex], copyIndex, gi);
+		}
+	}
+
+	slab.rtCopyBudget = gi.rtCopyBudget;
+	slab.shadowCopyBudget = gi.shadowCopyBudget;
 	return true;
 }
 
@@ -293,46 +346,85 @@ static uint32_t RebuildActive(InstanceState& vs, const std::vector<uint64_t>& bl
 	vs.active.clear();
 	vs.rtRows.clear();
 
+	std::vector<ModelID> slabOrder;
+	slabOrder.reserve(vs.slabs.size());
+	for (const auto& [sceneID, slab] : vs.slabs)
+		slabOrder.push_back(sceneID);
+	std::sort(slabOrder.begin(), slabOrder.end());
+
 	uint32_t rtCandidates = 0;
 	uint32_t rtMissingBlas = 0;
+	uint32_t rtDroppedScene = 0;
+	uint32_t rtDroppedInstanced = 0;
 
-	for (auto& [sid, slab] : vs.slabs)
-	{
-		const uint32_t stride = slab.stride;
-		for (uint32_t c = 0; c < slab.usedCopies; ++c)
+	const auto tryPushRTRow = [&](uint32_t rowIndex, uint32_t& droppedCounter)
 		{
-			for (uint32_t local = 0; local < stride; ++local)
+			const InstanceInput& row = vs.gpuInputs[rowIndex];
+
+			constexpr uint32_t required = InstanceFlags::RT_VISIBLE | InstanceFlags::INSTANCE_ACTIVE;
+			if ((row.flags & required) != required)
+				return;
+
+			++rtCandidates;
+
+			if (row.rtMeshID >= blasAddresses.size() ||
+				blasAddresses[row.rtMeshID] == 0ull)
 			{
-				const uint32_t idx = slab.first + c * stride + local;
-				vs.active.push_back(idx);
-
-				const InstanceInput& row = vs.gpuInputs[idx];
-
-				constexpr uint32_t need = InstanceFlags::RT_VISIBLE | InstanceFlags::INSTANCE_ACTIVE;
-				if ((row.flags & need) != need) continue;
-
-				++rtCandidates;
-
-				if (row.rtMeshID >= blasAddresses.size() ||
-					blasAddresses[row.rtMeshID] == 0ull)
-				{
-					++rtMissingBlas;
-					continue;
-				}
-
-				if (vs.rtRows.size() < RD::MAX_RT_INSTANCES)
-					vs.rtRows.push_back(idx);
+				++rtMissingBlas;
+				return;
 			}
+
+			if (vs.rtRows.size() >= RD::MAX_RT_INSTANCES)
+			{
+				++droppedCounter;
+				return;
+			}
+
+			vs.rtRows.push_back(rowIndex);
+		};
+
+	for (const ModelID sceneID : slabOrder)
+	{
+		const CoreSlab& slab = vs.slabs.at(sceneID);
+		const uint32_t rowCount = slab.usedCopies * slab.stride;
+
+		for (uint32_t rowOffset = 0; rowOffset < rowCount; ++rowOffset)
+		{
+			const uint32_t rowIndex = slab.first + rowOffset;
+			vs.active.push_back(rowIndex);
+
+			if (!slab.bMassInstanced)
+				tryPushRTRow(rowIndex, rtDroppedScene);
 		}
+	}
+
+	const uint32_t freeAfterScene =
+		RD::MAX_RT_INSTANCES - static_cast<uint32_t>(vs.rtRows.size());
+
+	for (const ModelID sceneID : slabOrder)
+	{
+		const CoreSlab& slab = vs.slabs.at(sceneID);
+		if (!slab.bMassInstanced)
+			continue;
+
+		const uint32_t budgetCopies = std::min(slab.usedCopies, slab.rtCopyBudget);
+		const uint32_t rowCount = budgetCopies * slab.stride;
+
+		for (uint32_t rowOffset = 0; rowOffset < rowCount; ++rowOffset)
+			tryPushRTRow(slab.first + rowOffset, rtDroppedInstanced);
 	}
 
 	if (rtMissingBlas > 0)
 		fmt::println("[RT] {} of {} eligible instances have no BLAS for their RT mesh",
 			rtMissingBlas, rtCandidates);
 
-	if (rtCandidates - rtMissingBlas > RD::MAX_RT_INSTANCES)
-		fmt::println("[RT] {} eligible instances exceeds MAX_RT_INSTANCES ({}); clamping.",
-			rtCandidates - rtMissingBlas, RD::MAX_RT_INSTANCES);
+	if (rtDroppedScene > 0)
+		fmt::println("[RT] {} scene instances exceed MAX_RT_INSTANCES ({})",
+			rtDroppedScene, RD::MAX_RT_INSTANCES);
+
+	if (rtDroppedInstanced > 0)
+		fmt::println("[RT] {} budgeted instanced copies clamped, {} TLAS slots were left after scene rows",
+			rtDroppedInstanced, freeAfterScene);
 
 	return static_cast<uint32_t>(vs.rtRows.size());
 }
@@ -444,6 +536,7 @@ bool DrawPreparation::SyncInstanceInputs(
 		CoreSlab& slab = slabIt->second;
 
 		if (SyncCopyCount(vs, slab, gi)) gpuInputsDirty = true;
+		if (SyncCopyBudgets(vs, slab, gi)) gpuInputsDirty = true;
 
 		//UpdateWorldAABBsForDynamic(vs, gi, meshData, transforms);
 	}

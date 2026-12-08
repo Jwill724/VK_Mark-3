@@ -89,6 +89,7 @@ void main()
 	bool isAlphaMasked = (instance.flags & ALPHA_TESTED) != 0u;
 	bool isDoubleSided = (instance.flags & DOUBLE_SIDED) != 0u;
 	bool isFoliage     = (instance.flags & IS_TREE) != 0u;
+	bool isSunCaster   = castsSunShadow(instance);
 
 	if (survives)
 	{
@@ -110,8 +111,7 @@ void main()
 
 		// flashlight — opaque surviving only
 		if (DBG(enableShadows) && DBG(enableFlashlight) &&
-			(instance.flags & PASS_OPAQUE) != 0u &&
-			(instance.flags & CAST_FLASHLIGHT) != 0u)
+			castsFlashlightShadow(instance))
 		{
 			LocalLight flashlight = getLightBuffer().lights[LIGHT_LIST_SLOT_FLASHLIGHT];
 
@@ -140,8 +140,7 @@ void main()
 	if (DBG(enableShadows) &&
 		debug.sunShadowFilter != SUN_SHADOW_FILTER_RT_SOFT &&
 		!DBG(csmAtlasCached) &&
-		(instance.flags & PASS_OPAQUE) != 0u &&
-		(instance.flags & CAST_CSM) != 0u)
+		isSunCaster)
 	{
 		ShadowCullDataBuffer shadowCull = getShadowCullDataBuffer();
 
@@ -185,9 +184,7 @@ void main()
 	}
 
 	// Volumetric shadows
-	if (DBG(enableVolumetrics) &&
-		(instance.flags & PASS_OPAQUE) != 0u &&
-		(instance.flags & CAST_CSM) != 0u)
+	if (DBG(enableVolumetrics) && isSunCaster)
 	{
 		VolumetricShadowInfo volShadow = getVolumetricShadowInfo();
 

@@ -15,11 +15,17 @@
 namespace B = BufferBarriers;
 namespace I = ImageUtils;
 
+// Reflection dispatch split, all half resolution:
+//   classify -> [args -> screen trace] -> args -> RT trace
+// Classify routes each reflective pixel to REFLECT_SCREEN or REFLECT; the screen stage resolves
+// confident hits and appends its misses to REFLECT, so the RT trace only ever runs BVH work.
+static constexpr uint32_t REFLECT_FLAG_SCREEN_TRACE = 1u;
+
 void RegisterRTReflectionsPass(RenderGraph& graph)
 {
 	graph.AddPass(
 		"RT_Reflections",
-		{ RP::ReflectClassify, RP::RTRayArgs, RP::RTReflectTrace },
+		{ RP::ReflectClassify, RP::RTRayArgs, RP::ReflectScreenTrace, RP::RTReflectTrace },
 		[&](RenderPassBuilder& builder)
 		{
 			builder
@@ -43,6 +49,12 @@ void RegisterRTReflectionsPass(RenderGraph& graph)
 				.ReadResource(RD::Renderer_RenderTarget::GBufferAlbedoRough, RD::ImageAccess::Read)
 				.ReadResource(RD::Renderer_RenderTarget::GBufferNormalMaterial, RD::ImageAccess::Read)
 
+				// Screen stage inputs.
+				.ReadResource(RD::Renderer_RenderTarget::ViewNormals, RD::ImageAccess::Read)
+				.ReadResource(RD::Renderer_RenderTarget::PrevDepthResolved, RD::ImageAccess::DepthRead)
+				.HistoryResource(RD::Renderer_RenderTarget::ColorHistoryA, RD::Renderer_RenderTarget::ColorHistoryB,
+					RD::ImageAccess::ComputeRead, RD::ImageAccess::ComputeRead, false)
+
 				.InternalResource(RD::Renderer_RenderTarget::ReflectRoughness,
 					RD::ImageAccess::ComputeWrite, RD::ImageAccess::ComputeRead)
 
@@ -62,6 +74,7 @@ void RegisterRTReflectionsPass(RenderGraph& graph)
 
 						VkCommandBuffer cmd = ctx.commandBuffer;
 						const auto& frameCtx = ctx.frameCtx;
+						const auto& reflectPush = ctx.profiler->reflectPush;
 
 						const auto& drawExtent = graph.GetRenderExtent();
 						const Extents2D halfExtent = {
@@ -71,6 +84,11 @@ void RegisterRTReflectionsPass(RenderGraph& graph)
 						pass.scope = ComputeScope{ {halfExtent}, WORKGROUP_8x8 };
 						auto& pso = std::get<ComputeScope>(pass.scope);
 
+						const uint64_t frameIndex = static_cast<uint64_t>(ctx.frameState->GetTemporalIndex());
+						const auto colorSlots = TemporalHistory::GetColorHistorySlots(frameIndex);
+
+						const bool bScreenTrace = (reflectPush.flags & REFLECT_FLAG_SCREEN_TRACE) != 0u;
+
 						const auto& indirectArgs = frameCtx->GetGPUBuffer(RD::Renderer_Buffer::DispatchIndirectArgs);
 						const auto& rtRayList = frameCtx->GetGPUBuffer(RD::Renderer_Buffer::RTRayList);
 
@@ -78,18 +96,22 @@ void RegisterRTReflectionsPass(RenderGraph& graph)
 						const auto& hiZ = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::HiZ);
 						const auto& albedoRough = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::GBufferAlbedoRough);
 						const auto& normalMaterial = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::GBufferNormalMaterial);
+						const auto& viewNormals = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::ViewNormals);
+						const auto& prevDepth = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::PrevDepthResolved);
+						const auto& prevColor = ctx.imageTable->GetRenderTarget(colorSlots.read);
 
 						const auto& radiance = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::ReflectRadiance);
 						const auto& roughness = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::ReflectRoughness);
 
 						const auto depthPyramidSampler = ctx.imageTable->GetSampler(RD::Renderer_Sampler::HiZ);
 						const auto nearestClamp = ctx.imageTable->GetSampler(RD::Renderer_Sampler::NearestClamp);
+						const auto linearClamp = ctx.imageTable->GetSampler(RD::Renderer_Sampler::LinearClamp);
 
 						// =========
 						// Classify
 						// =========
 
-						pso.SetPush(ctx.profiler->reflectPush);
+						pso.SetPush(reflectPush);
 
 						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_1, depth, nearestClamp,
 							UINT32_MAX, RD::ImageAccess::DepthRead);
@@ -104,14 +126,57 @@ void RegisterRTReflectionsPass(RenderGraph& graph)
 						I::TransitionLayoutCompute(cmd, roughness,
 							RD::ImageAccess::ComputeWrite, RD::ImageAccess::ComputeRead);
 
-						// ==============
-						// Indirect args
-						// ==============
+						// ==================================
+						// Screen trace over REFLECT_SCREEN
+						// ==================================
+
+						if (bScreenTrace)
+						{
+							pso.SetPush(RTArgsPush{
+								RD::RT_RAY_SLOT_REFLECT_SCREEN,
+								RD::INDIRECT_DISPATCH_SLOT_REFLECT_SCREEN_RAYS,
+								64u,
+								reflectPush.rayCapacity });
+
+							pso.UpdateWorkgroups(WORKGROUP_1, true);
+							pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTRayArgs), pass.pushWriter);
+
+							B::ComputeWriteToIndirectRead(cmd, indirectArgs);
+
+							pso.SetPush(reflectPush);
+
+							pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_1, depth, nearestClamp,
+								UINT32_MAX, RD::ImageAccess::DepthRead);
+							pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_2, roughness, nearestClamp);
+							pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_3, normalMaterial, nearestClamp);
+							pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_4, hiZ, depthPyramidSampler);
+							pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_5, viewNormals, nearestClamp);
+							pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_6, prevDepth, nearestClamp,
+								UINT32_MAX, RD::ImageAccess::DepthRead);
+							pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_7, prevColor, linearClamp);
+
+							pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_1, radiance);
+
+							pso.SetIndirect(indirectArgs.m_buffer, RD::DISPATCH_REFLECT_SCREEN_RAYS_OFFSET_BYTES);
+							pso.DispatchComputePass(cmd, ctx.Pipe(RP::ReflectScreenTrace), pass.pushWriter);
+							pso.ClearIndirect();
+
+							// Misses were appended to REFLECT; screen hits and RT writes touch different texels
+							// of the radiance target but still need ordering for sync validation.
+							B::ComputeWriteToRW(cmd, rtRayList);
+							I::TransitionLayoutCompute(cmd, radiance,
+								RD::ImageAccess::ComputeWrite, RD::ImageAccess::ComputeWrite);
+						}
+
+						// =====================
+						// RT trace over REFLECT
+						// =====================
+
 						pso.SetPush(RTArgsPush{
 							RD::RT_RAY_SLOT_REFLECT,
 							RD::INDIRECT_DISPATCH_SLOT_REFLECT_RAYS,
 							64u,
-							ctx.profiler->reflectPush.rayCapacity });
+							reflectPush.rayCapacity });
 
 						pso.UpdateWorkgroups(WORKGROUP_1, true);
 						pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTRayArgs), pass.pushWriter);
@@ -119,17 +184,12 @@ void RegisterRTReflectionsPass(RenderGraph& graph)
 						B::ComputeWriteToIndirectRead(cmd, indirectArgs);
 						B::ComputeWriteToRead(cmd, rtRayList);
 
-						pso.SetPush(ctx.profiler->reflectPush);
-
-						// ==============
-						// Ray intersect
-						// ==============
+						pso.SetPush(reflectPush);
 
 						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_1, depth, nearestClamp,
 							UINT32_MAX, RD::ImageAccess::DepthRead);
 						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_2, roughness, nearestClamp);
 						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_3, normalMaterial, nearestClamp);
-						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_4, hiZ, depthPyramidSampler);
 
 						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_1, radiance);
 

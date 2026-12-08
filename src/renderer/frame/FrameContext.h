@@ -167,6 +167,11 @@ public:
 		return m_asyncComputeCmd;
 	}
 
+	VkCommandBuffer GetUpdateComputePrimary() const noexcept
+	{
+		return m_updateComputeCmd;
+	}
+
 	SecondaryCmdArena& GetSecondaryArena() { return m_secondaryArena; }
 
 	void SwapMeshletVisibility()
@@ -220,7 +225,8 @@ private:
 
 	std::array<VkCommandBuffer, RD::MAX_GRAPHICS_PRIMARIES> m_graphicsPrimaries{};
 
-	VkCommandBuffer m_asyncComputeCmd = VK_NULL_HANDLE; // async compute primary (C0)
+	VkCommandBuffer m_asyncComputeCmd = VK_NULL_HANDLE;  // async compute primary (C0)
+	VkCommandBuffer m_updateComputeCmd = VK_NULL_HANDLE; // async compute primary (U0)
 	SecondaryCmdArena m_secondaryArena;
 
 	uint32_t m_recentLightListCount = 0u;

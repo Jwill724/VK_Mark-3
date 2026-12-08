@@ -27,7 +27,7 @@ layout(location = 9) in vec4 inCurrClip;
 layout(location = 10) in vec4 inPrevClip;
 
 layout(location = 0) out vec4 outAccum;
-layout(location = 1) out float outReveal;
+layout(location = 1) out vec4 outReveal;    // 1 - transmittance per channel; blend multiplies dst by transmittance
 layout(location = 2) out vec2 outVelocity;
 
 layout(push_constant) uniform ForwardPush
@@ -118,9 +118,9 @@ void main()
 	}
 
 	LightSample sun = evaluateDirectional(surf, L, sunColor);
-	vec3 direct = (sun.diffuse + sun.specular) * sunShadow;
 
-	vec3 localLightColor = vec3(0.0);
+	vec3 diffuseLight  = sun.diffuse * sunShadow;
+	vec3 specularLight = sun.specular * sunShadow;
 	if (visibleLightCount > 0)
 	{
 		LightBuffer lightBuf = getLightBuffer();
@@ -167,7 +167,8 @@ void main()
 				}
 				atten *= inUV ? pow(SampleTexture(pc.flashlightCookieTexID, flashUV).r, 2.0) : 0.0;
 			}
-			localLightColor += (ls.diffuse + ls.specular) * atten;
+			diffuseLight  += ls.diffuse * atten;
+			specularLight += ls.specular * atten;
 		}
 	}
 
@@ -175,18 +176,55 @@ void main()
 	vec3 ambientSpecular;
 	evaluateAmbient(ambientDiffuse, ambientSpecular, surf, irradiance, cachedGI, skyVis, vec4(0.0));
 
-	vec3 color = direct + localLightColor + ambientDiffuse + ambientSpecular;
+	diffuseLight  += ambientDiffuse;
+	specularLight += ambientSpecular;
+
+	// Thin-walled glTF transmission. alpha stays coverage (holes in the surface); within the covered
+	// part, transmissionFactor of the diffuse base becomes light passing straight through, tinted
+	// by the base color and the volume attenuation and reduced by the reflected Fresnel share.
+	// Reflection is never scaled by transmission: glass keeps its full specular on top.
+	// Background blur for rough transmission is not modelled (no refraction lookup in WBOIT).
+	float transmission = mat.shadingModel == SHADING_MODEL_TRANSMISSION
+		? saturate(mat.transmissionFactor)
+		: 0.0;
+
+	vec3 fresnel = F_SchlickRoughness(surf.F0, surf.NdotV, surf.rough);
+
+	vec3 throughTint = albedo;
+
+	if (transmission > 0.0 && mat.attenuationDistance > 0.0)
+	{
+		throughTint *= pow(
+			max(mat.attenuationColor, vec3(1e-4)),
+			vec3(mat.thicknessFactor / mat.attenuationDistance));
+	}
+
+	vec3 surfaceTransmittance = transmission * throughTint * (vec3(1.0) - fresnel);
+
+	vec3 surfaceColor = diffuseLight * (1.0 - transmission) + specularLight;
+
+	// Background multiplier for this layer, and the scalar coverage WBOIT normalizes by.
+	vec3  transmittance = vec3(1.0 - alpha) + alpha * surfaceTransmittance;
+	float coverage      = max(1.0 - dot(transmittance, vec3(1.0 / 3.0)), 1e-4);
+
 	float preExposure = getPreExposure();
-	color *= preExposure;
-	emissive *= preExposure;
+
+	vec3 premultiplied = sanitizeHDR(
+		(surfaceColor * alpha + emissive) * preExposure,
+		COLOR_HISTORY_MAX / 3.0e3);
+
+	// McGuire & Bavoil weight with the color term, so bright reflections on near-clear glass are
+	// not drowned by low coverage.
+	float weightCoverage = max(min(1.0, max(premultiplied.r, max(premultiplied.g, premultiplied.b))), coverage);
 
 	float z = viewDepth;
-	float w = alpha * clamp(0.03 / (1e-5 + pow(z / pc.oitDepthScale, 4.0)), 1e-2, 3e3);
-	outAccum = vec4(sanitizeHDR(color * alpha + emissive, COLOR_HISTORY_MAX / 3.0e3), alpha) * w;
-	outReveal = alpha;
+	float w = weightCoverage * clamp(0.03 / (1e-5 + pow(z / pc.oitDepthScale, 4.0)), 1e-2, 3e3);
+
+	outAccum  = vec4(premultiplied, coverage) * w;
+	outReveal = vec4(vec3(1.0) - transmittance, 0.0);
 
 	vec2 currNdc = inCurrClip.xy / inCurrClip.w;
 	vec2 prevNdc = inPrevClip.xy / inPrevClip.w;
 	vec2 velocity = (currNdc - prevNdc) * vec2(0.5, -0.5);
-	outVelocity = velocity * (alpha * w);
+	outVelocity = velocity * (coverage * w);
 }

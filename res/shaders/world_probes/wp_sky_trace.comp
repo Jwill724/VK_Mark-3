@@ -6,6 +6,7 @@
 #include "../include/rt_shade.glsl"
 #include "../include/rt_sampling.glsl"
 #include "../include/world_probe_rt.glsl"
+#include "../include/world_probe_hits.glsl"
 
 const float WP_EMISSIVE_GI_SCALE = 0.0; // Emissives blow up the lighting at night.
 
@@ -49,9 +50,13 @@ shared vec4 encodedRadiance[64];
 shared uint insideProbe;
 shared float bounceHistoryScale;
 shared float emissiveLuminance[64];
+shared uint hitInstances[64];
+shared uint hitPrims[64];
+shared vec2 hitBarys[64];
 
 const float WP_BOUNCE_RESPONSE_START = 0.2;
 const float WP_BOUNCE_RESPONSE_END   = 0.6;
+const float WP_BOUNCE_RESPONSE_NOISE_SIGMAS = 3.0;
 
 float wpLuminance(vec3 value)
 {
@@ -62,14 +67,25 @@ float wpLuminance(vec3 value)
 // Without it, energy only drains at blend.x per update and recirculates through probeFeedback.
 // Emissive-dominated probes keep full hysteresis: their jittered texels need temporal
 // averaging to converge, and their changes are sampling noise rather than lighting events.
-float wpBounceHistoryResponse(float previousLuminance, float freshLuminance, float freshEmissive)
+// freshStandardError is the sampling error of the fresh mean: a 64-ray (16 on quarter) estimate
+// moves by about that much every trace with no lighting change at all. Only the change beyond
+// WP_BOUNCE_RESPONSE_NOISE_SIGMAS of it counts as a lighting event; noise keeps full hysteresis.
+float wpBounceHistoryResponse(
+	float previousLuminance,
+	float freshLuminance,
+	float freshEmissive,
+	float freshStandardError)
 {
 	float largest = max(previousLuminance, freshLuminance);
 
 	if (largest <= 1e-6)
 		return 1.0;
 
-	float relativeChange   = abs(freshLuminance - previousLuminance) / largest;
+	float significantChange = max(
+		abs(freshLuminance - previousLuminance) - WP_BOUNCE_RESPONSE_NOISE_SIGMAS * freshStandardError,
+		0.0);
+
+	float relativeChange   = significantChange / largest;
 	float emissiveFraction = clamp(freshEmissive / largest, 0.0, 1.0);
 
 	float response = 1.0 - smoothstep(WP_BOUNCE_RESPONSE_START, WP_BOUNCE_RESPONSE_END, relativeChange);
@@ -131,9 +147,7 @@ void main()
 		b.probes[id].state.z == h.revisions.z ?
 		h.blend.x : 0.0;
 
-	// Bounce was shaded under the sky revision stored in meta.x by the last full trace.
-	// Relight refreshes sky lobes and state.z without touching bounce, so state.z cannot
-	// tell whether the bounce history still belongs to the current sun.
+	// Bounce was shaded under the sky revision stored in meta.x by the last trace or relight.
 	bool bounceCurrent = b.probes[id].meta.x == h.revisions.z;
 
 	if (lane < uniqueCount)
@@ -200,6 +214,9 @@ void main()
 				radiance[i] = sky;
 				bounceRadiance[i] = bounce;
 				emissiveLuminance[i] = laneEmissive;
+				hitInstances[i] = hit.instanceID;
+				hitPrims[i] = hit.primID;
+				hitBarys[i] = hit.bary;
 			}
 		}
 		else
@@ -210,6 +227,9 @@ void main()
 			radiance[lane] = sky;
 			bounceRadiance[lane] = bounce;
 			emissiveLuminance[lane] = laneEmissive;
+			hitInstances[lane] = hit.instanceID;
+			hitPrims[lane] = hit.primID;
+			hitBarys[lane] = hit.bary;
 		}
 	}
 
@@ -274,19 +294,27 @@ void main()
 			1u : 0u;
 
 		float freshBounceLuminance   = 0.0;
+		float freshBounceSquares     = 0.0;
 		float freshEmissiveLuminance = 0.0;
 
 		for (uint i = 0u; i < 64u; ++i)
 		{
 			if (classes[i] == 1u)
 			{
-				freshBounceLuminance   += wpLuminance(bounceRadiance[i].rgb);
+				float rayLuminance = wpLuminance(bounceRadiance[i].rgb);
+
+				freshBounceLuminance   += rayLuminance;
+				freshBounceSquares     += rayLuminance * rayLuminance;
 				freshEmissiveLuminance += emissiveLuminance[i];
 			}
 		}
 
 		freshBounceLuminance   /= 64.0;
+		freshBounceSquares     /= 64.0;
 		freshEmissiveLuminance /= 64.0;
+
+		float freshBounceVariance = max(freshBounceSquares - freshBounceLuminance * freshBounceLuminance, 0.0);
+		float freshStandardError  = sqrt(freshBounceVariance / float(uniqueCount));
 
 		float previousBounceLuminance = 0.0;
 
@@ -298,12 +326,23 @@ void main()
 		previousBounceLuminance /= 6.0;
 
 		bounceHistoryScale = wpBounceHistoryResponse(
-			previousBounceLuminance, freshBounceLuminance, freshEmissiveLuminance);
+			previousBounceLuminance, freshBounceLuminance, freshEmissiveLuminance, freshStandardError);
 
 		getWorldProbeSummaryBuffer().summaries[id] = summary;
 	}
 
 	barrier();
+
+	// Probe G-buffer: one hit record per texel so relight can reshade without tracing.
+	{
+		WPHitRecord record;
+		record.instanceID = classes[lane] == 1u ? hitInstances[lane] : WP_HIT_INVALID;
+		record.primID     = hitPrims[lane];
+		record.bary       = packUnorm2x16(hitBarys[lane]);
+		record.distance   = distances[lane];
+
+		getWorldProbeHitBuffer().records[id * WP_RAYS_PER_PROBE + lane] = record;
+	}
 
 	vec3 destination = wpRayDirection(lane);
 

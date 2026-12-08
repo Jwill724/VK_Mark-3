@@ -1041,6 +1041,11 @@ namespace
 	static constexpr uint32_t kRTGIFlagSpatial = 4u;
 	static constexpr uint32_t kRTGIFlagTemporalValidation = 8u;
 	static constexpr uint32_t kRTGIFlagScreenTrace = 16u;
+	static constexpr uint32_t kRTGIFlagRadianceHash = RTGI_FLAG_RADIANCE_HASH;
+
+	static constexpr uint32_t kRadianceHashJitterPosition = 1u;
+	static constexpr uint32_t kRadianceHashJitterDirection = 2u;
+	static constexpr uint32_t kRadianceHashNormalBucket = 4u;
 
 	static bool s_rtgiDisabled = false;
 
@@ -1088,7 +1093,9 @@ namespace
 		if (ImGui::Button("Cache Only##rtgi")) trace.flags = kRTGIFlagRadianceCache;
 		ImGui::SetItemTooltip("Near-field ray + radiance cache, 1 spp, no ReSTIR.");
 		ImGui::SameLine();
-		if (ImGui::Button("Full ReSTIR##rtgi")) trace.flags = kRTGIFlagRadianceCache | kRTGIFlagTemporal | kRTGIFlagSpatial;
+		if (ImGui::Button("Full ReSTIR##rtgi"))
+			trace.flags = kRTGIFlagRadianceCache | kRTGIFlagTemporal | kRTGIFlagSpatial |
+			kRTGIFlagScreenTrace | kRTGIFlagRadianceHash;
 
 		if (ImGui::Button("Single Bounce##rtgi"))
 		{
@@ -1152,6 +1159,27 @@ namespace
 			UIWidgets::sliderU32("Neighbors##rtgi", &spatial.neighborCount, 0u, 8u);
 			ImGui::SliderFloat("Radius##rtgi", &spatial.spatialRadius, 2.0f, 32.0f, "%.1f px", ImGuiSliderFlags_AlwaysClamp);
 			ImGui::SetItemTooltip("Half-resolution pixels. At most one visibility ray per pixel regardless of count.");
+		}
+
+		UI::separatorText("Radiance Hash");
+
+		ImGui::CheckboxFlags("Radiance Binning##rtgi", &trace.flags, kRTGIFlagRadianceHash);
+		ImGui::SetItemTooltip("Bins the spatial output into world-space cells sized by hit distance, then resolves each pixel to its bin mean before NRD.");
+
+		{
+			auto& gather = profiler.rtgiHashGatherPush;
+
+			UI::DisabledScope disabled((trace.flags & kRTGIFlagRadianceHash) == 0u);
+			ImGui::SliderFloat("Voxel Size##rtgihash", &spatial.hashVoxelSize, 0.05f, 1.0f, "%.3f m", ImGuiSliderFlags_AlwaysClamp);
+			ImGui::SetItemTooltip("Cascade 0 cell side. Hits closer than 4 * sqrt(3) * this keep their per-pixel signal.");
+			UIWidgets::sliderU32("Cascades##rtgihash", &spatial.hashCascadeCount, 1u, 12u);
+			ImGui::SliderFloat("Blend##rtgihash", &gather.blend, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			UIWidgets::sliderU32("Min Samples##rtgihash", &gather.minSamples, 2u, 64u);
+			ImGui::CheckboxFlags("Jitter Position##rtgihash", &spatial.hashFlags, kRadianceHashJitterPosition);
+			ImGui::CheckboxFlags("Jitter Direction##rtgihash", &spatial.hashFlags, kRadianceHashJitterDirection);
+			ImGui::SetItemTooltip("Per-frame random rotation of the direction octants. Helps on blocky, axis-aligned geometry.");
+			ImGui::CheckboxFlags("Normal Bucket##rtgihash", &spatial.hashFlags, kRadianceHashNormalBucket);
+			ImGui::SetItemTooltip("Adds the dominant normal axis to the key so the faces of a corner never share a bin.");
 		}
 
 		const ImVec2 extent = ImVec2(trace.halfResSize.x, trace.halfResSize.y);
@@ -1311,6 +1339,9 @@ namespace
 
 		ImGui::SeparatorText("Ray");
 
+		static constexpr uint32_t kReflectFlagScreenTrace = 1u;
+		ImGui::CheckboxFlags("Screen Trace##rtr", &rs.flags, kReflectFlagScreenTrace);
+		ImGui::SetItemTooltip("Screen-space march before the primary RT ray. Confident hits reuse last frame's resolved color; misses fall back to RT from the original origin.");
 		ImGui::SliderFloat("Reflect Roughness Cutoff##rtr", &rs.reflectRoughnessCutoff, 0.05f, 1.0f);
 
 		int maxBouncesInt = static_cast<int>(rs.maxBounces);
@@ -1319,7 +1350,7 @@ namespace
 		}
 
 		int maxReflectLightsInt = static_cast<int>(rs.maxReflectLights);
-		if (ImGui::SliderInt("Max Reflected Lights##rtr", &maxReflectLightsInt, 50, 300)) {
+		if (ImGui::SliderInt("Max Reflected Lights##rtr", &maxReflectLightsInt, 1, 300)) {
 
 			rs.maxReflectLights = static_cast<uint32_t>(maxReflectLightsInt);
 		}
@@ -1581,6 +1612,12 @@ namespace
 
 		ImGui::SliderFloat("Angular Radius##cel", &sky.sunAngularRadiusDeg, 0.05f, 4.0f, "%.4f deg", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SetItemTooltip("Disc radiance adjusts with area to preserve illuminance.");
+
+		ImGui::SliderFloat("Aureole Weight##cel", &sky.aureoleWeight, 0.0f, 16.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+		ImGui::SetItemTooltip("Narrow aerosol forward lobe around the disc. Scales with the Mie column, so it grows toward the horizon.");
+
+		ImGui::SliderFloat("Aureole G##cel", &sky.aureoleG, 0.85f, 0.995f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::SetItemTooltip("Higher = tighter glow hugging the disc.");
 
 		if (ImGui::TreeNode("Solar Scale##cel"))
 		{
@@ -1849,45 +1886,192 @@ namespace
 		ImGui::Checkbox("Show Wireframe", &profiler.enableWireframeView);
 	}
 
+	// Returns why a view can't show live data right now, or nullptr when it can.
+	static const char* debugViewBlockReason(RD::DebugViewRequirement requirement, const RD::RenderToggles& dbg)
+	{
+		const bool rtShadowFilter =
+			dbg.sunShadowFilter == static_cast<uint32_t>(RD::SunShadowFilter::RT_SOFT);
+		const bool hasRTInstances = dbg.activeRTInstances > 0u;
+
+		switch (requirement)
+		{
+		case RD::DebugViewRequirement::RasterShadows:
+			if (!dbg.enableShadows) return "Sun shadows are off.";
+			if (rtShadowFilter) return "Sun shadows are ray traced (no cascades).";
+			return nullptr;
+
+		case RD::DebugViewRequirement::RTShadows:
+			if (!dbg.enableShadows) return "Sun shadows are off.";
+			if (!rtShadowFilter) return "Sun shadow filter is not RT Soft.";
+			if (!hasRTInstances) return "No ray-traced instances in the scene.";
+			return nullptr;
+
+		case RD::DebugViewRequirement::RTGI:
+			if (dbg.giMode != static_cast<uint32_t>(RD::GIMethod::RTGI)) return "RTGI is disabled.";
+			if (!hasRTInstances) return "No ray-traced instances in the scene.";
+			return nullptr;
+
+		case RD::DebugViewRequirement::RTReflections:
+			if (!dbg.enableRTReflections) return "RT reflections are off.";
+			if (!hasRTInstances) return "No ray-traced instances in the scene.";
+			return nullptr;
+
+		default:
+			return nullptr;
+		}
+	}
+
+	static void drawDebugViewDisplaySettings(RD::DebugViewDisplay display, DebugViewPush& push)
+	{
+		constexpr ImGuiSliderFlags kClamp = ImGuiSliderFlags_AlwaysClamp;
+		constexpr ImGuiSliderFlags kLog = ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic;
+
+		switch (display)
+		{
+		case RD::DebugViewDisplay::Radiance:
+		{
+			float exposureStops = std::log2(push.displayExposure);
+			if (ImGui::SliderFloat("Exposure##dbgview", &exposureStops, -8.0f, 8.0f, "%+.1f EV", kClamp)) {
+				push.displayExposure = std::exp2(exposureStops);
+			}
+			ImGui::SetItemTooltip("Relative to scene exposure. Tonemapped with the same GT curve as the final image.");
+
+			ImGui::SameLine();
+			if (ImGui::SmallButton("Reset##dbgviewexp")) {
+				push.displayExposure = 1.0f;
+			}
+			break;
+		}
+
+		case RD::DebugViewDisplay::Distance:
+			ImGui::SliderFloat("Range##dbgview", &push.hitDistanceRange, 0.25f, 200.0f, "%.2f m", kLog);
+			ImGui::SetItemTooltip("Distance mapped to the top of the heat ramp.");
+			break;
+
+		case RD::DebugViewDisplay::Motion:
+			ImGui::SliderFloat("Full Scale##dbgview", &push.motionFullScalePixels, 0.5f, 128.0f, "%.1f px", kLog);
+			ImGui::SetItemTooltip("Pixels of motion shown at full brightness.");
+			break;
+
+		default:
+			ImGui::TextDisabled("No display settings.");
+			break;
+		}
+	}
+
 	static void groupDebugViews(UIContext& ui)
 	{
 		RD::RenderToggles& dbg = *ui.dbg;
+		Profiler& profiler = *ui.profiler;
 
-		int current = static_cast<int>(dbg.debugView);
+		// Fall back to the final image if the active view lost its producer.
+		for (const RD::DebugViewEntry& entry : RD::DEBUG_VIEW_TABLE)
+		{
+			if (static_cast<uint32_t>(entry.view) == dbg.debugView &&
+				debugViewBlockReason(entry.requirement, dbg) != nullptr)
+			{
+				dbg.debugView = static_cast<uint32_t>(RD::DebugView::Off);
+				break;
+			}
+		}
 
-		constexpr int columns = 3;
-		int column = 0;
+		const RD::DebugViewEntry* activeEntry = &RD::DEBUG_VIEW_TABLE[0];
+		RD::DebugViewGroup currentGroup = RD::DebugViewGroup::None;
 
 		for (const RD::DebugViewEntry& entry : RD::DEBUG_VIEW_TABLE)
 		{
 			const uint32_t viewIndex = static_cast<uint32_t>(entry.view);
+			const bool isSelected = (dbg.debugView == viewIndex);
+			const char* blockReason = debugViewBlockReason(entry.requirement, dbg);
 
-			// Cascade visualization only applies to raster sun shadows.
-			if (entry.view == RD::DebugView::Cascades &&
-				(!dbg.enableShadows ||
-					dbg.sunShadowFilter == static_cast<uint32_t>(RD::SunShadowFilter::RT_SOFT)))
+			if (isSelected) {
+				activeEntry = &entry;
+			}
+
+			if (entry.group != currentGroup)
 			{
-				continue;
+				if (currentGroup != RD::DebugViewGroup::None) {
+					ImGui::Unindent();
+				}
+
+				currentGroup = entry.group;
+				UI::separatorText(RD::DebugViewGroupLabel(currentGroup));
+				ImGui::Indent();
 			}
 
-			if (column != 0) {
+			const std::string label = fmt::format("{}##dbgview{}", entry.label, viewIndex);
+
+			{
+				UI::DisabledScope disabled(blockReason != nullptr);
+
+				if (ImGui::Selectable(label.c_str(), isSelected, ImGuiSelectableFlags_AllowOverlap)) {
+					dbg.debugView = viewIndex;
+				}
+			}
+
+			if (blockReason != nullptr) {
+				ImGui::SetItemTooltip("%s\n%s", entry.tooltip, blockReason);
+			}
+			else {
+				ImGui::SetItemTooltip("%s", entry.tooltip);
+			}
+
+			if (RD::DebugViewResolvesThroughTAA(viewIndex))
+			{
 				ImGui::SameLine();
+				UI::textRightAligned("TAA", &Style::ACCENT);
 			}
-
-			const std::string label = fmt::format("{}##dbgview", entry.label);
-
-			if (ImGui::RadioButton(label.c_str(), &current, static_cast<int>(viewIndex))) {
-				dbg.debugView = static_cast<uint32_t>(current);
-			}
-
-			column = (column + 1) % columns;
-			if (column == 0) {
-				ImGui::NewLine();
+			else if (RD::DebugViewNeedsLitFrame(viewIndex))
+			{
+				ImGui::SameLine();
+				UI::textRightAligned("lit", &Style::MUTED);
 			}
 		}
 
-		if (column != 0) {
-			ImGui::NewLine();
+		if (currentGroup != RD::DebugViewGroup::None) {
+			ImGui::Unindent();
+		}
+
+		if (activeEntry->view == RD::DebugView::Off) {
+			return;
+		}
+
+		UI::separatorText("Display");
+
+		ImGui::TextColored(Style::ACCENT, "%s", activeEntry->label);
+		ImGui::SameLine();
+		const char* viewPath = "(fast path)";
+		if (RD::DebugViewResolvesThroughTAA(dbg.debugView)) {
+			viewPath = "(full frame, resolved through TAA)";
+		}
+		else if (RD::DebugViewNeedsLitFrame(dbg.debugView)) {
+			viewPath = "(full frame, drawn after TAA)";
+		}
+		ImGui::TextDisabled("%s", viewPath);
+
+		drawDebugViewDisplaySettings(activeEntry->display, profiler.debugViewPush);
+	}
+
+	static void groupGIShadowState(UIContext& ui)
+	{
+		const GIShadowMap& giShadow = World::GetScene().GetGIShadowMap();
+		const GIShadowInfoGPU& info = giShadow.GetGPUInfo();
+
+		uint32_t validTiles = 0u;
+		for (const GIShadowTileGPU& tile : info.tiles)
+		{
+			validTiles += (tile.originWS.w > 0.0f) ? 1u : 0u;
+		}
+
+		UI::MetricTable table("GIShadowState");
+		if (table)
+		{
+			UI::metric("Enabled (params.w)", info.params.w > 0.0f ? "yes" : "no",
+				info.params.w > 0.0f ? Style::GOOD : Style::BAD);
+			UI::metric("Tile world size", fmt::format("{:.2f} m", info.params.x));
+			UI::metric("Texel world size", fmt::format("{:.3f} m", info.params.y));
+			UI::metric("Valid tiles", fmt::format("{} / {}", validTiles, RD::GI_SHADOW_TILE_COUNT));
+			UI::metric("RT instances", fmt::format("{}", ui.dbg->activeRTInstances));
 		}
 	}
 
@@ -1939,6 +2123,7 @@ namespace
 	static const ControlGroup DEBUG_GROUPS[] = {
 		{ "Culling",             &groupCullingDebug, true  },
 		//{ "Global Illumination", &groupGIDebug,      false },
+		//{ "GI Shadow Map", &groupGIShadowState, false },
 		{ "Debug Draw",          &groupDebugDraw,    false },
 		{ "Shading Overlay",     &groupDebugViews,   false },
 	};

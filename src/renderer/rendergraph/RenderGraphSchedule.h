@@ -15,6 +15,7 @@ using TargetSet = std::bitset<RD::RENDER_TARGET_COUNT>;
 
 enum class RenderPhase : uint32_t
 {
+	Update,
 	Visibility,
 	Prepass,
 	AsyncWindow,
@@ -29,21 +30,23 @@ enum class RenderPhase : uint32_t
 
 enum class PassQueue : uint8_t
 {
-	Graphics     = 0,
+	Graphics = 0,
 	AsyncCompute = 1
 };
 
+// Array order is submit and bake order: U0 || G0 -> C0 || G1 -> G2.
 enum class BatchId : uint8_t
 {
-	G0 = 0,
-	C0 = 1,
-	G1 = 2,
-	G2 = 3,
+	U0 = 0,
+	G0 = 1,
+	C0 = 2,
+	G1 = 3,
+	G2 = 4,
 
 	Count
 };
 
-inline constexpr uint32_t MAX_SUBMIT_BATCHES     = static_cast<uint32_t>(BatchId::Count);
+inline constexpr uint32_t MAX_SUBMIT_BATCHES = static_cast<uint32_t>(BatchId::Count);
 inline constexpr uint32_t MAX_GRAPHICS_PRIMARIES = 3u;   // G0, G1, G2
 
 // ---------------------------------------------------------------------
@@ -62,7 +65,7 @@ struct BakedImageBarrier
 struct PassScheduleInfo
 {
 	uint32_t  passIndex = UINT32_MAX;
-	PassQueue queue     = PassQueue::Graphics;
+	PassQueue queue = PassQueue::Graphics;
 
 	// Cleared, never freed — capacity persists after frame 1, so steady
 	// state costs no allocation.
@@ -72,7 +75,7 @@ struct PassScheduleInfo
 	// Baked at compile time, so it is stable and safe to query from a record lambda.
 	TargetSet firstWriteTargets;
 
-	// Async passes only. Written by the record job, read by the
+	// Async passes only (U0 and C0). Written by the record job, read by the
 	// assembling thread AFTER the RunParallel join — no atomics needed.
 	VkCommandBuffer recordedCmd = VK_NULL_HANDLE;
 };
@@ -84,14 +87,15 @@ struct SubmitBatch
 	// Handoff transitions emitted at the END of this batch's primary.
 	// Used to fold C0's first-touch transitions back into G0, where the
 	// graphics-legal stage masks are valid and the timeline signal makes
-	// them visible to the waiting compute submit.
+	// them visible to the waiting compute submit. U0 has no graphics batch
+	// ahead of it and never folds; neither do C0 touches of U0 targets.
 	std::vector<BakedImageBarrier> tailBarriers;
 
-	PassQueue queue   = PassQueue::Graphics;
+	PassQueue queue = PassQueue::Graphics;
 	bool      bActive = false;
 
 	// Every target any pass in this batch declares. Debug only, for the
-	// C0 / G1 concurrency check.
+	// U0 / G0 and C0 / G1 concurrency checks.
 	TargetSet touchedTargets;
 
 	void Reset()
@@ -110,18 +114,23 @@ struct SubmitBatch
 	}
 };
 
+struct AsyncRecordEntry
+{
+	BatchId  batch = BatchId::C0;
+	uint32_t slot = UINT32_MAX;
+};
+
 struct CompiledSchedule
 {
 	std::array<SubmitBatch, MAX_SUBMIT_BATCHES> batches{};
 
-	// Flat list of C0 pass slots, for the single RunParallel dispatch.
-	// Indices into batches[C0].passes.
-	std::vector<uint32_t> asyncRecordList;
+	// Flat list of U0 and C0 pass slots, for the single RunParallel dispatch.
+	std::vector<AsyncRecordEntry> asyncRecordList;
 
-	uint64_t activeMask         = 0ull;
+	uint64_t activeMask = 0ull;
 	uint32_t graphicsBatchCount = 0u;
-	bool     bUsesAsyncCompute  = false;
-	bool     bValid             = false;
+	bool     bUsesAsyncCompute = false;
+	bool     bValid = false;
 
 	const SubmitBatch& Get(BatchId id) const noexcept
 	{
@@ -142,7 +151,7 @@ struct RecordHooks
 	// Last graphics primary only.
 	std::function<void(VkCommandBuffer)> onFrameEnd;
 
-	// Async compute primary only.
+	// Last active compute primary only (C0, or U0 when C0 is empty).
 	std::function<void(VkCommandBuffer)> onAsyncBatchEnd;
 
 	// Command buffer state does not inherit, so descriptor sets and the
@@ -150,7 +159,7 @@ struct RecordHooks
 	//   - once at the top of each graphics primary (nothing invalidates
 	//     it now that graphics primaries contain no ExecuteCommands)
 	//   - once at the top of each compute secondary
-	// The compute PRIMARY needs none: it holds only ExecuteCommands.
+	// The compute PRIMARIES need none: they hold only ExecuteCommands and barriers.
 	std::function<void(VkCommandBuffer, PassQueue)> bindPrologue;
 };
 

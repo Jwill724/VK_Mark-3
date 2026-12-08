@@ -176,6 +176,29 @@ uint wpHash(uint x)
 
 float wpRandom(uint x) { return float(wpHash(x) >> 8) / 16777216.0; }
 
+// Stratified jitter inside the ray's own octahedral texel (2x2 block for quarter traces).
+// A fixed texel-centre ray point samples small emitters: a hit paints the whole ~0.2 sr texel
+// at emitter radiance, a miss drops it. Jittered + hysteresis converges to the texel average.
+// traceRevision is the frame of the full trace that classified the rays (probe meta.y), so
+// relight regenerates the exact directions that rayClassMask describes.
+vec2 wpJitteredRayUV(uint ray, uint probeID, uint traceRevision)
+{
+	bool quarter = (ray & WP_QUARTER_DIRECTION) != 0u;
+	uint uniqueIndex = ray & ~WP_QUARTER_DIRECTION;
+
+	uint seed =
+		wpHash(probeID * 64u + uniqueIndex) ^
+		wpHash(traceRevision * 0x9E3779B9u + 0x85EBCA6Bu);
+
+	vec2 jitter = vec2(
+		float(wpHash(seed)) / 4294967295.0,
+		float(wpHash(seed ^ 0x68BC21EBu)) / 4294967295.0) - 0.5;
+
+	float texelSpan = quarter ? 2.0 / 8.0 : 1.0 / 8.0;
+
+	return clamp(wpRayUV(ray) + jitter * texelSpan, vec2(0.0), vec2(1.0));
+}
+
 float wpNormalWeight(vec3 n, uint axis)
 {
 	vec3 w = abs(n); w *= w; w *= w; w *= w;

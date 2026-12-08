@@ -6,10 +6,13 @@
 #include "../include/depth.glsl"
 #include "../include/rt_shade.glsl"
 #include "../include/restir_gi.glsl"
+#include "../include/radiance_hashmap.glsl"
 
 // ReSTIR GI pass 2: spatial reuse over this frame's temporal reservoirs, reconnection
 // visibility, then the demodulated SH signal for REBLUR_DIFFUSE_SH.
 // Output reservoirs are not fed back; temporal history stays the temporal pass output.
+// With RTGI_FLAG_RADIANCE_HASH the final signal is also binned into the radiance hash and the
+// slot written to uHashSlot; rtgi_hash_gather.comp resolves it back into the SH inputs.
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -22,6 +25,7 @@ layout(set = PUSH_SET, binding = PUSH_BINDING_READ_6) uniform sampler2D  uReserv
 
 layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1, rgba16f) uniform writeonly image2D uDiffSh0;
 layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_2, rgba16f) uniform writeonly image2D uDiffSh1;
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_3, r32ui)   uniform writeonly uimage2D uHashSlot;
 
 layout(push_constant) uniform RTGISpatialPush
 {
@@ -36,7 +40,12 @@ layout(push_constant) uniform RTGISpatialPush
 	uint  hilbertLutID;
 	uint  neighborCount;
 	uint  flags;           // RTGI_FLAG_*
+	uint  hashFlags;       // RADIANCE_HASH_FLAG_*
+
+	float hashVoxelSize;   // cascade 0 cell side, metres
+	uint  hashCascadeCount;
 	uint  pad0;
+	uint  pad1;
 } sp;
 
 const ivec2 RT_NOISE_OFFSET_GI_SPATIAL = ivec2(149, 37);
@@ -59,7 +68,7 @@ RTGIPrimary rtgiLoadPrimary(ivec2 pixel, SceneData sd)
 	primary.viewZ           = 0.0;
 	primary.valid           = false;
 
-	// Same full-res source pixel as rtgi_trace.comp (2h + 1).
+	// Same full-res source pixel as rtgi_raygen.comp (2h + 1).
 	ivec2 fullExtent = textureSize(uDepth, 0);
 	ivec2 source     = clamp(pixel * 2 + 1, ivec2(0), fullExtent - 1);
 	vec2  uv         = (vec2(source) + 0.5) / vec2(fullExtent);
@@ -142,7 +151,50 @@ bool rtgiSegmentVisible(vec3 origin, vec3 target)
 // Exposed-space ceiling for the denoiser input. One non-finite or extreme pixel poisons REBLUR history.
 const float RTGI_SIGNAL_MAX_EXPOSED_LUMINANCE = 64.0;
 
-void rtgiWriteSignal(ivec2 px, RestirGIReservoir reservoir, RTGIPrimary primary, float freshHitDistance)
+bool rtgiHashEnabled()
+{
+	return (sp.flags & RTGI_FLAG_RADIANCE_HASH) != 0u;
+}
+
+// Radiance hash pass 1 (GPU Zen 4, 8.3): key from the primary surface, the selected sample's
+// direction and its distance. Returns the slot the pixel resolves from, or uncached.
+uint rtgiBinSignal(
+	ivec2 px,
+	RestirGIReservoir reservoir,
+	RTGIPrimary primary,
+	vec3 exposedSignal,
+	vec3 direction,
+	vec3 exposedSh1,
+	SceneData sd)
+{
+	if (reservoir.M <= 0.0 || dot(direction, direction) < 0.5)
+		return RADIANCE_HASH_PIXEL_UNCACHED;
+
+	RadianceHashKeyParams params;
+	params.voxelSize    = sp.hashVoxelSize;
+	params.cascadeCount = sp.hashCascadeCount;
+	params.flags        = sp.hashFlags;
+	params.jitterSeed   = radianceHashCombine(uint(px.x) | (uint(px.y) << 16u), sd.temporal.x);
+	params.frameIndex   = sd.temporal.x;
+
+	float hitT = distance(primary.position, reservoir.sampleData.position);
+
+	uint key;
+
+	if (!radianceHashComputeKey(primary.position, direction, hitT, primary.geometricNormal, params, key))
+		return RADIANCE_HASH_PIXEL_UNCACHED;
+
+	uint slot = radianceHashAddKey(key);
+
+	if (slot == RADIANCE_HASH_INVALID_SLOT)
+		return RADIANCE_HASH_PIXEL_UNCACHED;
+
+	radianceHashAccumulate(slot, exposedSignal, exposedSh1);
+
+	return slot;
+}
+
+void rtgiWriteSignal(ivec2 px, RestirGIReservoir reservoir, RTGIPrimary primary, float freshHitDistance, SceneData sd)
 {
 	vec3 signal    = restirResolveSignal(reservoir, primary.position, primary.normal);
 	vec3 direction = restirSampleDirection(reservoir, primary.position);
@@ -161,6 +213,12 @@ void rtgiWriteSignal(ivec2 px, RestirGIReservoir reservoir, RTGIPrimary primary,
 
 	imageStore(uDiffSh0, px, sh0);
 	imageStore(uDiffSh1, px, sh1);
+
+	if (rtgiHashEnabled())
+	{
+		uint slot = rtgiBinSignal(px, reservoir, primary, signal, direction, sh1.xyz, sd);
+		imageStore(uHashSlot, px, uvec4(slot));
+	}
 }
 
 const float RTGI_SPATIAL_PLANE_TOLERANCE    = 0.01;
@@ -199,6 +257,10 @@ void main()
 	{
 		imageStore(uDiffSh0, px, vec4(0.0));
 		imageStore(uDiffSh1, px, vec4(0.0));
+
+		if (rtgiHashEnabled())
+			imageStore(uHashSlot, px, uvec4(RADIANCE_HASH_PIXEL_UNCACHED));
+
 		return;
 	}
 
@@ -207,7 +269,7 @@ void main()
 
 	if ((sp.flags & RTGI_FLAG_SPATIAL) == 0u || sp.neighborCount == 0u)
 	{
-		rtgiWriteSignal(px, center, primary, freshHitDistance);
+		rtgiWriteSignal(px, center, primary, freshHitDistance, sd);
 		return;
 	}
 
@@ -318,5 +380,5 @@ void main()
 	combined.M = generatingM;
 	restirFinalize(combined, selectedTarget);
 
-	rtgiWriteSignal(px, combined, primary, freshHitDistance);
+	rtgiWriteSignal(px, combined, primary, freshHitDistance, sd);
 }

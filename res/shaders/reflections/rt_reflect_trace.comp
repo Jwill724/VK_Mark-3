@@ -2,6 +2,9 @@
 
 #extension GL_GOOGLE_include_directive : require
 
+// Reflection stage 3: indirect over RT_RAY_SLOT_REFLECT (classify's RT-only pixels plus the
+// screen stage's misses). BVH bounce loop only; no screen-space branch.
+
 #include "../include/nrd_common.glsl"
 #include "../include/reflect_common.glsl"
 #include "../include/depth.glsl"
@@ -16,7 +19,6 @@ layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1, rgba16f) uniform writeonl
 
 const float RT_REFLECT_MIP_BIAS                 = 1.0;
 const float RT_REFLECT_BACKFACE_IGNORE_DISTANCE = 0.25;
-const uint  RT_REFLECT_SAMPLE_RETRIES           = 4u;
 
 const float RT_REFLECT_MIRROR_ROUGHNESS = 0.05;
 const float RT_REFLECT_RANGE_SCALE      = 100.0;
@@ -26,9 +28,7 @@ const float RT_REFLECT_GBUFFER_DEPTH_TOLERANCE = 0.02;
 const float RT_REFLECT_GBUFFER_MIN_TOLERANCE   = 0.05;
 const float RT_REFLECT_GBUFFER_MIN_NORMAL_COS  = 0.8;
 const bool  RT_REFLECT_GBUFFER_ALBEDO_SRGB     = false;
-
-const float RT_REFLECT_MAX_EXPOSED_LUMINANCE_SMOOTH = 4096.0;
-const float RT_REFLECT_MAX_EXPOSED_LUMINANCE_ROUGH  = 16.0;
+const float RT_REFLECT_GBUFFER_EDGE_FADE_PIXELS = 96.0;
 
 struct RTReflectHit
 {
@@ -92,33 +92,6 @@ RTReflectHit rtReflectTrace(vec3 origin, vec3 direction, float tMin, float tMax)
 	return rtReflectTraceSegment(origin, direction, cullEnd, tMax, gl_RayFlagsNoneEXT);
 }
 
-// Retries below-horizon VNDF samples, then falls back to the mirror direction,
-// so NRD never receives a black zero-distance sample at grazing angles.
-vec3 rtReflectSampleDirection(vec3 N, vec3 V, float alpha, ivec2 px, uint frameIndex)
-{
-	mat3 TBN    = buildTBN(N);
-	vec3 localV = normalize(V * TBN);
-
-	for (uint attempt = 0u; attempt < RT_REFLECT_SAMPLE_RETRIES; ++attempt)
-	{
-		ivec2 attemptOffset = ivec2(int(attempt) * 13, int(attempt) * 29);
-
-		vec2 xi = rtNoise(px + attemptOffset, rp.hilbertLutID, frameIndex, RT_NOISE_OFFSET_REFLECTION);
-		vec3 H  = TBN * sampleGGXVNDF(localV, alpha, xi);
-		vec3 L  = reflect(-V, H);
-
-		if (dot(N, L) > 0.0)
-			return L;
-	}
-
-	vec3 mirror = reflect(-V, N);
-	float below = dot(N, mirror);
-
-	return below > 0.0
-		? mirror
-		: normalize(mirror - N * (2.0 * below - 1e-3));
-}
-
 float rtReflectMaxRange(float pathRoughness)
 {
 	if (pathRoughness <= RT_REFLECT_MIRROR_ROUGHNESS)
@@ -131,7 +104,7 @@ float rtReflectMaxRange(float pathRoughness)
 		RT_REFLECT_RANGE_SCALE * (smoothness * smoothness + RT_REFLECT_RANGE_FLOOR));
 }
 
-bool rtReflectUseGBufferMaterial(inout HitSurface s)
+bool rtReflectUseGBufferMaterial(inout HitSurface s, inout uint rngState)
 {
 	SceneData sd = getSceneData();
 
@@ -148,6 +121,14 @@ bool rtReflectUseGBufferMaterial(inout HitSurface s)
 	uint  depthID    = sd.renderTargetIDs.depthResolvedID;
 	ivec2 fullExtent = SampleTextureSize(depthID, 0);
 	ivec2 pixel      = clamp(ivec2(uv * vec2(fullExtent)), ivec2(0), fullExtent - 1);
+
+	// G-buffer and BLAS materials never match exactly, so the switch is dithered across a band
+	// at the screen border. NRD turns that into a soft blend instead of a hard moving outline.
+	vec2  borderPixels = min(vec2(pixel), vec2(fullExtent - 1 - pixel));
+	float borderFade   = saturate(min(borderPixels.x, borderPixels.y) / RT_REFLECT_GBUFFER_EDGE_FADE_PIXELS);
+
+	if (rtRandom(rngState) >= borderFade)
+		return false;
 
 	float raw = SampleTextureFetch(depthID, pixel, 0).r;
 
@@ -176,32 +157,15 @@ bool rtReflectUseGBufferMaterial(inout HitSurface s)
 
 	vec4 albedoRough = SampleTextureFetch(sd.renderTargetIDs.gBufferAlbedoRoughID, pixel, 0);
 
-	s.albedo    = RT_REFLECT_GBUFFER_ALBEDO_SRGB ? sRGBToLinear(albedoRough.rgb) : albedoRough.rgb;
+	// Material resolve stores sqrt(albedo) as a precision encoding.
+	vec3 gbufferAlbedo = albedoRough.rgb * albedoRough.rgb;
+
+	s.albedo    = RT_REFLECT_GBUFFER_ALBEDO_SRGB ? sRGBToLinear(gbufferAlbedo) : gbufferAlbedo;
 	s.roughness = albedoRough.a * albedoRough.a;
 	s.metallic  = gbufferMetal;
 	s.normal    = gbufferNormal;
 
 	return true;
-}
-
-vec3 rtReflectClampRadiance(vec3 radiance, float roughness, float preExposure)
-{
-	float maxExposedLuminance = mix(
-		RT_REFLECT_MAX_EXPOSED_LUMINANCE_SMOOTH,
-		RT_REFLECT_MAX_EXPOSED_LUMINANCE_ROUGH,
-		smoothstep(0.1, 0.5, roughness));
-
-	float exposedLuminance = dot(radiance, vec3(0.2126, 0.7152, 0.0722)) * preExposure;
-
-	return exposedLuminance > maxExposedLuminance
-		? radiance * (maxExposedLuminance / exposedLuminance)
-		: radiance;
-}
-
-vec3 rtReflectCompressRadiance(vec3 radiance, float exponent)
-{
-	float maxComponent = max(max(radiance.r, radiance.g), max(radiance.b, 1e-7));
-	return radiance * pow(maxComponent, exponent - 1.0);
 }
 
 void main()
@@ -210,33 +174,17 @@ void main()
 
 	if (gl_GlobalInvocationID.x >= rtRayCount(rays, RT_RAY_SLOT_REFLECT, rp.rayCapacity)) return;
 
-	uint  idx = rp.rayBase + gl_GlobalInvocationID.x;
-	ivec2 px  = ivec2(rtUnpackPixel(rays.payload[idx]));
-	vec2  uv  = (vec2(px) + 0.5) * rp.halfResTexel;
+	ivec2 px = ivec2(rtUnpackPixel(rays.payload[rp.rayBase + gl_GlobalInvocationID.x]));
 
 	SceneData     sd    = getSceneData();
 	RTShadeParams shade = rtReflectParamsFromPush();
 
-	float depth     = textureLod(uDepth, uv, 0.0).r;
-	float roughness = textureLod(uRoughness, uv, 0.0).r;
-	float alpha     = max(roughness * roughness, 1e-3);
+	RTReflectPrimary primary = rtReflectLoadPrimary(px, uDepth, uRoughness, uNormalMetal, sd);
 
-	vec3 N = unpackGBufferNormal(textureLod(uNormalMetal, uv, 0.0).r);
+	float roughness = primary.roughness;
+	float viewZ     = primary.viewZ;
 
-	ViewReconstructResult vr = reconstructWorldPosFromDepth(uv, depth, sd.invProj, sd.invView);
-
-	vec3  P     = vr.pos;
-	float viewZ = vr.viewDepth;
-
-	vec3  toCam    = sd.cameraPos.xyz - P;
-	float viewDist = length(toCam);
-	vec3  V        = toCam / max(viewDist, 1e-6);
-
-	vec3 L = rtReflectSampleDirection(N, V, alpha, px, sd.temporal.x);
-
-	uint shadeRngState =
-		wpHash(uint(px.x) | (uint(px.y) << 16u)) ^
-		wpHash(sd.temporal.x * 0x27D4EB2Du);
+	uint shadeRngState = rtReflectShadeSeed(px, sd.temporal.x);
 
 	vec2  sunNoise    = rtNoise(px, rp.hilbertLutID, sd.temporal.x, RT_NOISE_OFFSET_SHADOW);
 	float preExposure = getPreExposure();
@@ -244,12 +192,12 @@ void main()
 	vec3  radiance  = vec3(0.0);
 	float firstHitT = rp.shadow.rayTMax;
 
-	vec3 rayOrigin = P + N * rtSurfaceBias(rp.shadow, viewDist);
-	vec3 rayDir    = L;
+	vec3 rayOrigin = primary.rayOrigin;
+	vec3 rayDir    = primary.direction;
 
 	vec3  throughput = vec3(1.0);
 	float pathRough  = roughness;
-	float pathDist   = viewDist;
+	float pathDist   = primary.viewDistance;
 
 	for (uint bounce = 0u; bounce < rp.maxBounces; ++bounce)
 	{
@@ -295,14 +243,14 @@ void main()
 
 		if (!s.frontFace && !doubleSided && !alphaCard) break;
 
-		rtReflectUseGBufferMaterial(s);
+		rtReflectUseGBufferMaterial(s, shadeRngState);
 
 		float contributionScale = rtMaxComp(throughput) * preExposure;
 
 		if ((bounce + 1u >= rp.maxBounces) || (s.roughness > rp.bounceRoughnessCutoff))
 		{
 			radiance += throughput * rtShadeAnalyticSampled(
-				s, rayDir, shade, sunNoise, pathRough, bounce,
+				s, rayDir, t, shade, sunNoise, pathRough, bounce,
 				contributionScale, shadeRngState);
 			break;
 		}
@@ -321,7 +269,7 @@ void main()
 		if (hitNoL <= 0.0)
 		{
 			radiance += throughput * rtShadeAnalyticSampled(
-				s, rayDir, shade, sunNoise, pathRough, bounce,
+				s, rayDir, t, shade, sunNoise, pathRough, bounce,
 				contributionScale, shadeRngState);
 			break;
 		}
@@ -342,10 +290,5 @@ void main()
 		rayDir    = nextDir;
 	}
 
-	radiance = rtReflectClampRadiance(radiance, roughness, preExposure);
-
-	float normHitDist = REBLUR_FrontEnd_GetNormHitDist(firstHitT, viewZ, roughness);
-	vec3 denoiseRadiance = rtReflectCompressRadiance(radiance * preExposure, RT_REFLECT_DENOISE_COMPRESSION);
-	imageStore(uRadiance, px,
-		REBLUR_FrontEnd_PackRadianceAndNormHitDist(denoiseRadiance, normHitDist));
+	imageStore(uRadiance, px, rtReflectPackOutput(radiance, firstHitT, viewZ, roughness));
 }

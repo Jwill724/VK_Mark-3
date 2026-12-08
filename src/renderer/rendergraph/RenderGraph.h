@@ -112,8 +112,8 @@ private:
 	void BuildBatches();
 	void BakeBarriers();
 
-	// Debug: C0 and G1 execute concurrently with nothing ordering them.
-	// Asserts their declared target sets are disjoint.
+	// Debug: U0 || G0 and C0 || G1 execute concurrently with nothing ordering them.
+	// Asserts each pair's declared target sets are disjoint.
 	void ValidateConcurrentBatches() const;
 
 	// --- execution (RenderGraphExecute.cpp) ---
@@ -135,12 +135,16 @@ private:
 		bool bFirstGraphicsBatch,
 		bool bLastGraphicsBatch);
 
+	// bLeadingMemoryBarrier: C0 after U0 on the same queue in separate submits.
+	// bRunEndHook: onAsyncBatchEnd runs on the last active compute primary only.
 	void AssembleComputeBatch(
 		SubmitBatch& batch,
 		VkCommandBuffer primary,
 		BindlessImageTable& imageTable,
 		const RecordHooks& hooks,
-		const char* batchName);
+		const char* batchName,
+		bool bLeadingMemoryBarrier,
+		bool bRunEndHook);
 
 	void FlushBakedBarriers(
 		VkCommandBuffer cmd,
@@ -155,11 +159,11 @@ private:
 
 	CompiledSchedule m_schedule;
 
-	uint64_t m_activeMask     = 0u;
+	uint64_t m_activeMask = 0u;
 	uint64_t m_prevActiveMask = ~0ull; // force first BuildBatches
 
 	bool m_bAsyncComputeEnabled = true;
-	bool m_bBatchesDirty        = true;
+	bool m_bBatchesDirty = true;
 
 	// Set at Build() time: false when the device exposes no queue family
 	// with COMPUTE that is distinct from the graphics family. Async then

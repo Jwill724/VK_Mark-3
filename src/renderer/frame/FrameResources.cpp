@@ -105,6 +105,13 @@ void Renderer::InitRenderSettings(
 void Renderer::ApplyPushConstantDefaults()
 {
 	{
+		auto& p = m_profiler.rtgiPush;
+
+		// radiance cache | temporal | spatial | screen trace | radiance hash
+		p.flags = 1u | 2u | 4u | 16u | RTGI_FLAG_RADIANCE_HASH;
+	}
+
+	{
 		auto& p = m_profiler.forwardPush;
 		p.oitDepthScale = 400.0f;
 		p.bounceFeedback = 0.6f;
@@ -381,6 +388,12 @@ void RTRayListLayout::Update(uint32_t screenWidth, uint32_t screenHeight)
 	capacities[RD::RT_RAY_SLOT_REFLECT] = halfPixels;
 	capacities[RD::RT_RAY_SLOT_TRANSPARENCY] = 0u;
 	capacities[RD::RT_RAY_SLOT_SHADOW] = fullPixels;
+
+	// Each reflective pixel lands in exactly one of REFLECT_SCREEN / REFLECT per stage, and the
+	// screen stage forwards at most one ray per pixel, so half res bounds both. The reflection
+	// push carries a single rayCapacity for the pair.
+	capacities[RD::RT_RAY_SLOT_REFLECT_SCREEN] = halfPixels;
+	capacities[RD::RT_RAY_SLOT_GI] = halfPixels;
 
 	uint32_t cursor = 0u;
 	for (uint32_t i = 0; i < RD::RT_RAY_SLOT_COUNT; ++i)

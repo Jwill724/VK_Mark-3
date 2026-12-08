@@ -22,7 +22,7 @@ namespace
 		fastgltf::Extensions::KHR_materials_sheen |
 		fastgltf::Extensions::KHR_materials_transmission |
 		fastgltf::Extensions::KHR_materials_volume;
-		//fastgltf::Extensions::KHR_texture_basisu;
+	//fastgltf::Extensions::KHR_texture_basisu;
 
 	constexpr auto kOptions =
 		fastgltf::Options::DontRequireValidAssetMember |
@@ -284,7 +284,7 @@ bool ImportGltf(const std::filesystem::path& file, const ImportOptions& opts, So
 					}
 				}, buf.data);
 			},[](auto&) {}
-		}, src.data);
+			}, src.data);
 
 		out.images.push_back(std::move(img));
 	}
@@ -397,6 +397,14 @@ bool ImportGltf(const std::filesystem::path& file, const ImportOptions& opts, So
 			desc.shadingModel = SHADING_MODEL_TRANSMISSION;
 			desc.transmissionFactor = mat.transmission->transmissionFactor;
 			desc.flags |= MATERIAL_FLAG_TRANSMISSIVE;
+
+			// Transmission needs the background, so it shades in the WBOIT pass whatever the
+			// alpha mode. Alpha-tested transmissive materials stay on the masked opaque path.
+			if ((desc.flags & MATERIAL_FLAG_ALPHA_MASKED) == 0u)
+			{
+				desc.passType = static_cast<uint32_t>(MaterialPass::Transparent);
+				desc.flags &= ~MATERIAL_FLAG_CASTS_SHADOWS;
+			}
 		}
 
 		out.materials.push_back(desc);

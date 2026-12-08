@@ -163,8 +163,8 @@ void PipelineTable::Build()
 		.Task("core/transparent_cull.spv")
 		.Mesh("core/transparent_draw.spv")
 		.Frag("core/transparent_forward.spv")
-		.Color(Fmt::RGBA16F, Fmt::R16F, Fmt::RG16F)
-		.Blend(Add(), InvSrc(Mask::R), Add(Mask::RG))
+		.Color(Fmt::RGBA16F, Fmt::RGBA16F, Fmt::RG16F)
+		.Blend(Add(), InvSrc(Mask::RGBA), Add(Mask::RG))
 		.DepthRead(Fmt::D32, Cmp::Greater);
 
 	Graphics(RP::LineDebug)
@@ -204,6 +204,7 @@ void PipelineTable::Build()
 	Compute(RP::VolumetricShadowHiZBuild, "shadows/vol_shadow_hzb.spv");
 
 	Compute(RP::ReflectClassify, "reflections/reflect_classify.spv");
+	Compute(RP::ReflectScreenTrace, "reflections/reflect_screen_trace.spv");
 	Compute(RP::RTReflectTrace, "reflections/rt_reflect_trace.spv");
 
 	//Compute(RP::HiZPrefilter, "ssgi/hi_z_prefilter.spv");
@@ -245,8 +246,11 @@ void PipelineTable::Build()
 	//Compute(RP::SHIrradiance, "environment/sh_irradiance.spv");
 	Compute(RP::BRDFLUT, "environment/brdf_lut.spv");
 
-	Compute(RP::RTGITrace, "global_illumination/rtgi_trace.spv");
+	Compute(RP::RTGIRayGen, "global_illumination/rtgi_raygen.spv");
+	Compute(RP::RTGIRayTrace, "global_illumination/rtgi_ray_trace.spv");
+	Compute(RP::RTGITemporal, "global_illumination/rtgi_temporal.spv");
 	Compute(RP::RTGISpatial, "global_illumination/rtgi_spatial.spv");
+	Compute(RP::RTGIHashGather, "global_illumination/rtgi_hash_gather.spv");
 	Compute(RP::GIShadowTrace, "global_illumination/gi_shadow_trace.spv");
 	Compute(RP::WorldProbesRelocate, "world_probes/wp_relocate.spv");
 	Compute(RP::WorldProbesRelight, "world_probes/wp_relight.spv");

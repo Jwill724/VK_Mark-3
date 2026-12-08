@@ -216,6 +216,11 @@ void Renderer::Init(
 			m_allocator);
 
 		m_globalAddressTable.AddGPUBufferToAddressTable(
+			RD::Renderer_Buffer::WorldProbeHits,
+			GetWorldProbeHitBytes(),
+			m_allocator);
+
+		m_globalAddressTable.AddGPUBufferToAddressTable(
 			RD::Renderer_Buffer::InstanceInputs,
 			GPU_BYTES_INSTANCE_INPUT,
 			m_allocator);
@@ -769,6 +774,9 @@ void Renderer::UpdateRendererContext(GLFWwindow* window)
 		reflectPush.shadow.sunDirectionWS = rtShadowPush.shadow.sunDirectionWS;
 		reflectPush.rayCapacity = m_rtRayListLayout.capacities[RD::RT_RAY_SLOT_REFLECT];
 		reflectPush.rayBase = m_rtRayListLayout.bases[RD::RT_RAY_SLOT_REFLECT];
+		reflectPush.screenRayBase = m_rtRayListLayout.bases[RD::RT_RAY_SLOT_REFLECT_SCREEN];
+
+		ASSERT(m_rtRayListLayout.capacities[RD::RT_RAY_SLOT_REFLECT_SCREEN] == reflectPush.rayCapacity);
 	}
 
 	// RTGI push
@@ -776,7 +784,8 @@ void Renderer::UpdateRendererContext(GLFWwindow* window)
 		constexpr uint32_t RTGI_FLAG_LIGHTING_MOVE = 32u;
 
 		rtgiPush.halfResSize = halfResSize;
-		rtgiPush.halfResTexel = halfResTexel;
+		rtgiPush.rayBase = m_rtRayListLayout.bases[RD::RT_RAY_SLOT_GI];
+		rtgiPush.rayCapacity = m_rtRayListLayout.capacities[RD::RT_RAY_SLOT_GI];
 		rtgiPush.shadow = rtShadowPush.shadow;
 
 		// Caps ReSTIR temporal M while the sun moves so old-sun reservoirs are replaced quickly.
@@ -943,7 +952,7 @@ void Renderer::UpdateRendererContext(GLFWwindow* window)
 			std::max(m_profiler.atmosphereSkySettings.ground.w, 0.0f));
 	}
 
-	UpdateWorldProbes(rtDirty);
+	UpdateWorldProbes(instanceUploadNeeded);
 
 	// ================================
 	// Scene uniform buffer creation
@@ -987,7 +996,9 @@ void Renderer::UpdateRendererContext(GLFWwindow* window)
 	async.bDedicatedQueue = m_renderGraph.HasDedicatedComputeQueue();
 	async.bActiveThisFrame = schedule.bUsesAsyncCompute;
 	async.graphicsBatchCount = schedule.graphicsBatchCount;
-	async.asyncPassCount = static_cast<uint32_t>(schedule.Get(BatchId::C0).passes.size());
+	async.asyncPassCount = static_cast<uint32_t>(
+		schedule.Get(BatchId::U0).passes.size() +
+		schedule.Get(BatchId::C0).passes.size());
 	async.overlapPassCount = static_cast<uint32_t>(schedule.Get(BatchId::G1).passes.size());
 }
 
@@ -1184,7 +1195,7 @@ bool Renderer::SubmitFrame()
 {
 	auto& frameCtx = GetCurrentFrame();
 
-	const uint64_t transferWaitForG1 = frameCtx.transferWaitValue;
+	const uint64_t frameTransferWait = frameCtx.transferWaitValue;
 
 	auto& graphicsQ = m_device->GetGraphicsQueue();
 	auto& transferQ = m_device->GetTransferQueue();
@@ -1229,10 +1240,16 @@ bool Renderer::SubmitFrame()
 			1,
 			&fence));
 
+		const uint64_t frameSignal = graphicsQ.AdvanceTimeline();
+		const VkSemaphoreSubmitInfo frameSignals[] = {
+			TimelineSignal(graphicsQ.GetTimelineSemaphore(), frameSignal)
+		};
+
 		auto gfxResult = graphicsQ.SubmitFrame(
 			firstBatchWaits,
 			frameCtx.GetGraphicsPrimary(0u),
 			renderSem,
+			frameSignals,
 			fence);
 
 		if (gfxResult == VK_ERROR_DEVICE_LOST)
@@ -1240,6 +1257,7 @@ bool Renderer::SubmitFrame()
 
 		if (gfxResult == VK_SUCCESS)
 		{
+			m_lastGraphicsFrameSignal = frameSignal;
 			m_atmosphereState.MarkSubmitted(m_frameNumber);
 			OnWorldProbesSubmitted();
 			World::GetScene().OnVolumetricShadowSubmitted(
@@ -1255,10 +1273,54 @@ bool Renderer::SubmitFrame()
 	}
 	else
 	{
-		// ============ G0 -> C0 || G1 -> G2 ============
+		// ============ U0 || G0 -> C0 || G1 -> G2 ============
 		ASSERT(schedule.graphicsBatchCount == MAX_GRAPHICS_PRIMARIES,
 			"Async path expects exactly %u graphics batches, got %u.",
 			MAX_GRAPHICS_PRIMARIES, schedule.graphicsBatchCount);
+
+		const bool bUpdateBatchActive = schedule.Get(BatchId::U0).bActive;
+		const bool bAsyncBatchActive = schedule.Get(BatchId::C0).bActive;
+
+		// ---- U0 ----
+		uint64_t u0 = UINT64_MAX;
+
+		if (bUpdateBatchActive)
+		{
+			std::vector<VkSemaphoreSubmitInfo> u0Waits;
+
+			// Instance inputs, RT rows, transforms, lights and the frame address table.
+			if (frameTransferWait != UINT64_MAX)
+			{
+				u0Waits.emplace_back(TimelineWait(
+					transferQ.GetTimelineSemaphore(),
+					frameTransferWait,
+					VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT));
+			}
+
+			// Last frame's G2 reads what U0 rewrites (probes, atmosphere, GI shadow map).
+			if (m_lastGraphicsFrameSignal != UINT64_MAX)
+			{
+				u0Waits.emplace_back(TimelineWait(
+					graphicsQ.GetTimelineSemaphore(),
+					m_lastGraphicsFrameSignal,
+					VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT));
+			}
+
+			u0 = computeQ.AdvanceTimeline();
+
+			const VkSemaphoreSubmitInfo signals[] = {
+				TimelineSignal(
+					computeQ.GetTimelineSemaphore(),
+					u0,
+					VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT)
+			};
+
+			computeQ.Submit2(
+				u0Waits,
+				frameCtx.GetUpdateComputePrimary(),
+				signals,
+				VK_NULL_HANDLE);
+		}
 
 		// ---- G0 ----
 		const uint64_t g0 = graphicsQ.AdvanceTimeline();
@@ -1274,9 +1336,13 @@ bool Renderer::SubmitFrame()
 				VK_NULL_HANDLE);
 		}
 
-		// ---- C0 ----
-		const uint64_t c0 = computeQ.AdvanceTimeline();
+		// ---- C0 ---- (same queue after U0; its leading barrier orders U0's writes)
+		uint64_t c0 = UINT64_MAX;
+
+		if (bAsyncBatchActive)
 		{
+			c0 = computeQ.AdvanceTimeline();
+
 			const VkSemaphoreSubmitInfo waits[] = {
 				TimelineWait(
 					graphicsQ.GetTimelineSemaphore(),
@@ -1302,11 +1368,20 @@ bool Renderer::SubmitFrame()
 		{
 			std::vector<VkSemaphoreSubmitInfo> g1Waits;
 
-			if (transferWaitForG1 != UINT64_MAX)
+			if (frameTransferWait != UINT64_MAX)
 			{
 				g1Waits.emplace_back(TimelineWait(
 					transferQ.GetTimelineSemaphore(),
-					transferWaitForG1,
+					frameTransferWait,
+					VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT));
+			}
+
+			// TLAS, probe data and atmosphere LUTs for G1's consumers.
+			if (u0 != UINT64_MAX)
+			{
+				g1Waits.emplace_back(TimelineWait(
+					computeQ.GetTimelineSemaphore(),
+					u0,
 					VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT));
 			}
 
@@ -1317,24 +1392,34 @@ bool Renderer::SubmitFrame()
 				VK_NULL_HANDLE);
 		}
 
-		// ---- G2  ----
+		// ---- G2 ----
 		{
-			const VkSemaphoreSubmitInfo waits[] = {
-				TimelineWait(
+			std::vector<VkSemaphoreSubmitInfo> g2Waits;
+
+			if (c0 != UINT64_MAX)
+			{
+				g2Waits.emplace_back(TimelineWait(
 					computeQ.GetTimelineSemaphore(), c0,
-					VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT),
-				BinaryWait(presentSem, kAcquireStages)
-			};
+					VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT));
+			}
+
+			g2Waits.emplace_back(BinaryWait(presentSem, kAcquireStages));
 
 			VK_CHECK(vkResetFences(
 				m_device->GetContext().device,
 				1,
 				&fence));
 
+			const uint64_t g2 = graphicsQ.AdvanceTimeline();
+			const VkSemaphoreSubmitInfo frameSignals[] = {
+				TimelineSignal(graphicsQ.GetTimelineSemaphore(), g2)
+			};
+
 			auto gfxResult = graphicsQ.SubmitFrame(
-				std::vector<VkSemaphoreSubmitInfo>(std::begin(waits), std::end(waits)),
+				g2Waits,
 				frameCtx.GetGraphicsPrimary(2u),
 				renderSem,
+				frameSignals,
 				fence);
 
 			if (gfxResult == VK_ERROR_DEVICE_LOST)
@@ -1342,6 +1427,7 @@ bool Renderer::SubmitFrame()
 
 			if (gfxResult == VK_SUCCESS)
 			{
+				m_lastGraphicsFrameSignal = g2;
 				m_atmosphereState.MarkSubmitted(m_frameNumber);
 				OnWorldProbesSubmitted();
 				World::GetScene().OnVolumetricShadowSubmitted(

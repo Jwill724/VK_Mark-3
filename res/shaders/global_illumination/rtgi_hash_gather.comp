@@ -1,0 +1,58 @@
+#version 460
+
+#extension GL_GOOGLE_include_directive : require
+
+#include "../include/nrd_common.glsl"
+#include "../include/common.glsl"
+#include "../include/textures.glsl"
+#include "../include/radiance_hashmap.glsl"
+
+// Radiance hash pass 2 (GPU Zen 4, 8.4): resolve each pixel's slot back into the
+// REBLUR_DIFFUSE_SH inputs. The slot index comes straight from RTGIHashSlot, so no key is
+// rebuilt here. normHitDist stays per pixel; only radiance and SH1 are binned.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1, rgba16f) uniform image2D uDiffSh0;
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_2, rgba16f) uniform image2D uDiffSh1;
+
+layout(push_constant) uniform RTGIHashGatherPush
+{
+	vec2  halfResSize;
+	float blend;        // 0 = per-pixel signal, 1 = bin mean
+	uint  minSamples;   // bins with fewer samples keep the per-pixel signal
+} gp;
+
+void main()
+{
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(px, ivec2(gp.halfResSize)))) return;
+
+	SceneData sd = getSceneData();
+
+	uint slot = SampleTexelFetch(sd.renderTargetIDs.rtgiHashSlotID, px, 0).r;
+
+	if (slot == RADIANCE_HASH_PIXEL_UNCACHED)
+		return;
+
+	vec3 binnedRadiance;
+	vec3 binnedSh1;
+	uint sampleCount;
+
+	if (!radianceHashResolve(slot, binnedRadiance, binnedSh1, sampleCount))
+		return;
+
+	if (sampleCount < max(gp.minSamples, 2u))
+		return;
+
+	vec4 sh0 = imageLoad(uDiffSh0, px);
+	vec4 sh1 = imageLoad(uDiffSh1, px);
+
+	vec3 binnedYCoCg = NRD_LinearToYCoCg(binnedRadiance);
+
+	sh0.xyz = mix(sh0.xyz, binnedYCoCg, gp.blend);
+	sh1.xyz = mix(sh1.xyz, binnedSh1, gp.blend);
+
+	imageStore(uDiffSh0, px, sh0);
+	imageStore(uDiffSh1, px, sh1);
+}

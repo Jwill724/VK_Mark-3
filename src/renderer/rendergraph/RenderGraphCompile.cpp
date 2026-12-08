@@ -89,7 +89,8 @@ void RenderGraph::EvaluateActivePasses(const RenderPassExecutionContext& ctx)
 }
 
 // =====================================================================
-// BuildBatches — fixed four-slot layout, no allocation past frame 1.
+// BuildBatches — fixed five-slot layout (U0, G0, C0, G1, G2), no
+// allocation past frame 1.
 // =====================================================================
 void RenderGraph::BuildBatches()
 {
@@ -126,11 +127,13 @@ void RenderGraph::BuildBatches()
 
 	anyAsync = anyAsync && anyOverlap;
 
+	SubmitBatch& u0 = m_schedule.Get(BatchId::U0);
 	SubmitBatch& g0 = m_schedule.Get(BatchId::G0);
 	SubmitBatch& c0 = m_schedule.Get(BatchId::C0);
 	SubmitBatch& g1 = m_schedule.Get(BatchId::G1);
 	SubmitBatch& g2 = m_schedule.Get(BatchId::G2);
 
+	u0.queue = PassQueue::AsyncCompute;
 	g0.queue = PassQueue::Graphics;
 	c0.queue = PassQueue::AsyncCompute;
 	g1.queue = PassQueue::Graphics;
@@ -153,6 +156,7 @@ void RenderGraph::BuildBatches()
 			}
 		};
 
+	// Single-batch fallback: registration order, so update passes run first in G0.
 	if (!anyAsync)
 	{
 		for (size_t i = 0; i < m_passes.size(); i++)
@@ -173,13 +177,25 @@ void RenderGraph::BuildBatches()
 
 		if (pass.bAsyncCompute)
 		{
-			ASSERT(pass.phase == RenderPhase::AsyncWindow &&
-				"Async pass not in the AsyncWindow phase");
+			if (pass.phase == RenderPhase::Update)
+			{
+				m_schedule.asyncRecordList.push_back({
+					BatchId::U0,
+					static_cast<uint32_t>(u0.passes.size()) });
 
-			m_schedule.asyncRecordList.push_back(
-				static_cast<uint32_t>(c0.passes.size()));
+				push(u0, i, PassQueue::AsyncCompute);
+			}
+			else
+			{
+				ASSERT(pass.phase == RenderPhase::AsyncWindow &&
+					"Async pass not in the AsyncWindow or Update phase");
 
-			push(c0, i, PassQueue::AsyncCompute);
+				m_schedule.asyncRecordList.push_back({
+					BatchId::C0,
+					static_cast<uint32_t>(c0.passes.size()) });
+
+				push(c0, i, PassQueue::AsyncCompute);
+			}
 		}
 		else if (pass.phase <= RenderPhase::Prepass)
 		{
@@ -207,92 +223,30 @@ void RenderGraph::BuildBatches()
 	ValidateConcurrentBatches();
 }
 
-bool RenderGraph::FindImageUse(
-	const SubmitBatch& batch,
-	RD::Renderer_RenderTarget target,
-	ImageUse& out) const
-{
-	for (const auto& info : batch.passes)
-	{
-		const RenderPassDesc& pass = m_passes[info.passIndex];
-
-		for (const auto& res : pass.resources)
-		{
-			if (!IsResourceActive(res))
-				continue;
-
-			if (res.target != target)
-				continue;
-
-			out.access = res.enterAccess;
-			out.bWrite = res.bIsWrite || res.bManualExitTransition;
-			out.passName = pass.passName.c_str();
-			return true;
-		}
-	}
-
-	return false;
-}
-
-void RenderGraph::ValidateConcurrentBatches() const
-{
-	const SubmitBatch& c0 = m_schedule.Get(BatchId::C0);
-	const SubmitBatch& g1 = m_schedule.Get(BatchId::G1);
-
-	if (!c0.bActive || !g1.bActive) return;
-
-	for (size_t t = 0; t < RD::RENDER_TARGET_COUNT; ++t)
-	{
-		const auto target = static_cast<RD::Renderer_RenderTarget>(t);
-
-		ImageUse computeUse{};
-		ImageUse graphicsUse{};
-
-		if (!FindImageUse(c0, target, computeUse))  continue;
-		if (!FindImageUse(g1, target, graphicsUse)) continue;
-
-		const bool bEitherWrites =
-			computeUse.bWrite || graphicsUse.bWrite;
-
-		const bool bLayoutMismatch =
-			computeUse.access != graphicsUse.access;
-
-		if (!bEitherWrites && !bLayoutMismatch) continue;
-
-		if (bEitherWrites)
-		{
-			fmt::print(
-				"RenderGraph concurrent batch write mismatch: {}\n",
-				static_cast<uint32_t>(target)
-			);
-			ASSERT(false);
-		}
-		else
-		{
-			fmt::print(
-				"RenderGraph concurrent batch layout mismatch on image: {}\n",
-				static_cast<uint32_t>(target)
-			);
-
-			ASSERT(false);
-		}
-	}
-}
-
 // =====================================================================
 // BakeBarriers
 //
-// Walks batches in array order G0, C0, G1, G2 and simulates layouts
+// Walks batches in array order U0, G0, C0, G1, G2 and simulates layouts
 // against the persistent tracker.
 //
-// Walking C0 before G1 is valid precisely BECAUSE they are disjoint
-// (enforced above) — with no shared targets, the relative order of the
-// two concurrent batches cannot change the result.
+// Walking U0 before G0 and C0 before G1 is valid precisely BECAUSE each
+// concurrent pair is disjoint (enforced in ValidateConcurrentBatches) —
+// with no shared targets, the relative order of two concurrent batches
+// cannot change the result.
+//
+// U0 runs first with no graphics batch ahead of it, so its first touches
+// stay in-batch (compute-safe, ordered by the wait on last frame's G2).
+// C0 first touches fold into G0's tail, except targets U0 touched: G0 may
+// still overlap U0, so those stay on the compute cmd after the leading
+// barrier.
 // =====================================================================
 void RenderGraph::BakeBarriers()
 {
 	// Frame-local first-writer tracking.
 	TargetSet writtenThisFrame;
+
+	// Targets U0 touched. C0 must not fold these into G0's tail: G0 runs concurrently with U0.
+	TargetSet touchedByUpdateBatch;
 
 	SubmitBatch* lastGraphicsBatch = nullptr;
 
@@ -305,6 +259,7 @@ void RenderGraph::BakeBarriers()
 		if (!batch.bActive) continue;
 
 		const bool bAsyncBatch = (batch.queue == PassQueue::AsyncCompute);
+		const bool bUpdateBatch = (b == static_cast<uint32_t>(BatchId::U0));
 
 		// Targets already transitioned inside this batch. An async
 		// batch's FIRST touch of a target is folded into the previous
@@ -362,7 +317,15 @@ void RenderGraph::BakeBarriers()
 						res.target, current, res.enterAccess,
 						res.baseMip, res.mipCount };
 
-					if (bAsyncBatch && !touchedThisBatch.test(t))
+					// U0 has no graphics batch ahead of it this frame; its first touch replays
+					// compute-safe in-batch, ordered by the wait on last frame's G2.
+					const bool bFoldIntoGraphicsTail =
+						bAsyncBatch &&
+						!bUpdateBatch &&
+						!touchedThisBatch.test(t) &&
+						!touchedByUpdateBatch.test(t);
+
+					if (bFoldIntoGraphicsTail)
 					{
 						ASSERT(lastGraphicsBatch != nullptr);
 
@@ -407,6 +370,9 @@ void RenderGraph::BakeBarriers()
 				m_trackedLayouts[t] = res.exitAccess;
 			}
 		}
+
+		if (bUpdateBatch)
+			touchedByUpdateBatch |= touchedThisBatch;
 
 		if (!bAsyncBatch)
 			lastGraphicsBatch = &batch;

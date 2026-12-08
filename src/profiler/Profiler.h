@@ -33,15 +33,15 @@ public:
 		ScopedPass() = default;
 
 		ScopedPass(
-			Profiler&         profiler,
-			FrameContext&     frameCtx,
+			Profiler& profiler,
+			FrameContext& frameCtx,
 			VkCommandBuffer   cmd,
 			RD::Renderer_Pass trackingID,
 			std::string_view  passName,
 			uint32_t          threadSlot = 0u,
-			PassQueue         queue      = PassQueue::Graphics);
+			PassQueue         queue = PassQueue::Graphics);
 
-		ScopedPass(const ScopedPass&)            = delete;
+		ScopedPass(const ScopedPass&) = delete;
 		ScopedPass& operator=(const ScopedPass&) = delete;
 
 		ScopedPass(ScopedPass&&) noexcept;
@@ -50,11 +50,11 @@ public:
 		~ScopedPass();
 
 	private:
-		Profiler*         m_profiler      = nullptr;
-		FrameContext*     m_frameCtx      = nullptr;
-		VkCommandBuffer   m_cmd           = VK_NULL_HANDLE;
-		RD::Renderer_Pass m_trackingID    = RD::Renderer_Pass::Count;
-		void*             m_gpuZone       = nullptr;
+		Profiler* m_profiler = nullptr;
+		FrameContext* m_frameCtx = nullptr;
+		VkCommandBuffer   m_cmd = VK_NULL_HANDLE;
+		RD::Renderer_Pass m_trackingID = RD::Renderer_Pass::Count;
+		void* m_gpuZone = nullptr;
 		int64_t           m_cpuStartTicks = 0;
 
 		VkQueryPool       m_timestampPool = VK_NULL_HANDLE;
@@ -64,7 +64,7 @@ public:
 		bool              m_bLabelBegun = false;
 
 		uint32_t          m_threadSlot = 0u;
-		PassQueue         m_queue      = PassQueue::Graphics;
+		PassQueue         m_queue = PassQueue::Graphics;
 	};
 
 	Profiler();
@@ -74,12 +74,12 @@ public:
 	void EndFrame();
 
 	[[nodiscard]] ScopedPass ProfilePass(
-		FrameContext&     frameCtx,
+		FrameContext& frameCtx,
 		VkCommandBuffer   cmd,
 		RD::Renderer_Pass trackingID,
 		std::string_view  passName,
 		uint32_t          threadSlot = 0u,
-		PassQueue         queue      = PassQueue::Graphics);
+		PassQueue         queue = PassQueue::Graphics);
 
 	void AddGpuPassTime(RD::Renderer_Pass trackingID, float milliseconds);
 
@@ -87,7 +87,7 @@ public:
 
 	const std::array<PassTimingStats, RD::PASS_COUNT>& GetAllPassStats() const { return m_passStats; }
 	const PassTimingStats& GetPassStats(RD::Renderer_Pass trackingID) const;
-	PassTimingStats&       GetPassStats(RD::Renderer_Pass trackingID);
+	PassTimingStats& GetPassStats(RD::Renderer_Pass trackingID);
 
 	const char* GetPassName(RD::Renderer_Pass trackingID) const
 	{
@@ -124,20 +124,20 @@ public:
 	bool IsTracyComputeActive()  const noexcept;
 	bool IsTracyCompiledIn()     const;
 
-	VkCommandBuffer GetTracyGraphicsCmd() const            { return m_tracyGraphicsCmdBuffer; }
+	VkCommandBuffer GetTracyGraphicsCmd() const { return m_tracyGraphicsCmdBuffer; }
 	void            SetTracyGraphicsCmd(VkCommandBuffer c) { m_tracyGraphicsCmdBuffer = c; }
 
-	VkCommandBuffer GetTracyComputeCmd() const             { return m_tracyComputeCmdBuffer; }
-	void            SetTracyComputeCmd(VkCommandBuffer c)  { m_tracyComputeCmdBuffer = c; }
+	VkCommandBuffer GetTracyComputeCmd() const { return m_tracyComputeCmdBuffer; }
+	void            SetTracyComputeCmd(VkCommandBuffer c) { m_tracyComputeCmdBuffer = c; }
 
 	void  StartTimer();
 	float EndTimerMS()  const;
 	float EndTimerSec() const;
 
-	FrameStats&       getStats();
+	FrameStats& getStats();
 	const FrameStats& getStats() const;
 
-	void SetGPUName(std::string name)  { m_stats.gpuName = std::move(name); }
+	void SetGPUName(std::string name) { m_stats.gpuName = std::move(name); }
 	void SetVRAMUsage(VRAMStats stats) { m_stats.vramStats = stats; }
 
 	void EnablePlatformTimerPrecision();
@@ -161,6 +161,7 @@ public:
 	SSGIPush            ssgiSettings{};
 	RTGIPush            rtgiPush{};
 	RTGISpatialPush     rtgiSpatialPush{};
+	RTGIHashGatherPush  rtgiHashGatherPush{};
 	WPTracePush         wpTracePush{};
 	TAAPush             taaSettings{};
 	FroxelPush          froxelSettings{};
@@ -170,6 +171,7 @@ public:
 	LumaExposurePush    lumaExposureSettings{};
 	BloomPush           bloomPush{};
 	ChromaticAberrationPush caPush{};
+	DebugViewPush       debugViewPush{};
 	ForwardPush         forwardPush{};
 	BindlessAccessPush  smaaTexturesIds{};
 	ReflectPush         reflectPush{};
@@ -206,18 +208,18 @@ private:
 	std::array<PassTimingStats, RD::PASS_COUNT> m_passStats{};
 
 	VkCommandBuffer m_tracyGraphicsCmdBuffer = VK_NULL_HANDLE;
-	VkCommandBuffer m_tracyComputeCmdBuffer  = VK_NULL_HANDLE;
+	VkCommandBuffer m_tracyComputeCmdBuffer = VK_NULL_HANDLE;
 
-	int64_t m_qpcFrequency     = 0;
+	int64_t m_qpcFrequency = 0;
 	int64_t m_framePeriodTicks = 0;
-	int64_t m_nextFrameTick    = 0;
-	int64_t m_startTimerTick   = 0;
+	int64_t m_nextFrameTick = 0;
+	int64_t m_startTimerTick = 0;
 
-	double m_qpcInverse     = 0.0;
+	double m_qpcInverse = 0.0;
 	double m_frameStartTime = 0.0;
-	double m_lastFrameTime  = 0.0;
+	double m_lastFrameTime = 0.0;
 
-	void*              m_tracyGraphicsContext = nullptr;
+	void* m_tracyGraphicsContext = nullptr;
 	std::vector<void*> m_tracyComputeContexts;
 
 	const Device* m_device = nullptr;

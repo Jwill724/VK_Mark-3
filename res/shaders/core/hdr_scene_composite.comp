@@ -6,6 +6,8 @@
 #include "../include/common.glsl"
 #include "../include/depth.glsl"
 #include "../include/froxel.glsl"
+#include "../include/shadow.glsl"
+#include "../include/debug_views.glsl"
 
 const int FOG_REACTIVE_TAPS = 4;
 
@@ -48,6 +50,14 @@ void main()
 	if (any(greaterThanEqual(coord, dim))) return;
 
 	float depth = texelFetch(sceneDepth, coord, 0).r;
+
+	// Overlay signal from opaque lighting goes to TAA untouched: no sky, transparents or fog.
+	if (debugViewResolvesThroughTAA(getDebugToggles().debugView))
+	{
+		if (depth == 0.0)
+			imageStore(hdrSceneComposite, coord, vec4(0.0));
+		return;
+	}
 
 	vec4 current;
 	if (depth == 0.0)

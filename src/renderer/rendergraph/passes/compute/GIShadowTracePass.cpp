@@ -25,7 +25,7 @@ void RegisterGIShadowTracePass(RenderGraph& graph)
 		[&](RenderPassBuilder& builder)
 		{
 			builder
-				.RunOnAsyncCompute()
+				.RunOnUpdateCompute()
 
 				.SetExecutionCondition(
 					[](const RenderPassExecutionContext& ctx)

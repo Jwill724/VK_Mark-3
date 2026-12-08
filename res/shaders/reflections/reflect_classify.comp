@@ -5,6 +5,9 @@
 #include "../include/nrd_common.glsl"
 #include "../include/reflect_common.glsl"
 
+// Routes every reflective pixel to exactly one stage: screen-eligible pixels to the screen trace
+// (which forwards its misses to RT), the rest straight to the RT trace.
+
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(set = PUSH_SET, binding = PUSH_BINDING_READ_1) uniform sampler2D uDepth;
@@ -38,9 +41,20 @@ void main()
 	if (inBounds && !reflective)
 		imageStore(uRadiance, px, vec4(0.0));
 
+	bool screenCandidate =
+		reflective &&
+		rtReflectScreenTraceEnabled() &&
+		roughness <= RT_REFLECT_SCREEN_MAX_ROUGHNESS;
+
+	bool rtCandidate = reflective && !screenCandidate;
+
 	RTRayListBuffer rays = getRTRayListBuffer();
 
-	uint slot = rtCompactAppend(rays, RT_RAY_SLOT_REFLECT, rp.rayBase, rp.rayCapacity, reflective);
+	// Both appends run on every lane: they are subgroup operations.
+	uint screenSlot = rtCompactAppend(rays, RT_RAY_SLOT_REFLECT_SCREEN, rp.screenRayBase, rp.rayCapacity, screenCandidate);
+	uint rtSlot     = rtCompactAppend(rays, RT_RAY_SLOT_REFLECT, rp.rayBase, rp.rayCapacity, rtCandidate);
+
+	uint slot = screenCandidate ? screenSlot : rtSlot;
 
 	if (reflective)
 	{

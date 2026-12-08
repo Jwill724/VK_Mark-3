@@ -38,8 +38,13 @@ vec3 wpDebugShade(uint id, vec3 n, vec3 rd)
 	uint cascade = id / WP_PER_CASCADE;
 	WPCascadeDesc c = h.cascades[cascade];
 	int flags = b.probes[id].cell.w;
-	bool traced = b.probes[id].meta.x == pc.mode.z;
-	bool relit = b.probes[id].meta.y == pc.mode.z;
+
+	uint localId = id % WP_PER_CASCADE;
+	bool traced = b.probes[id].meta.y == pc.mode.z;
+	bool relit =
+		!traced &&
+		!wpRoundRobinContains(localId, c.schedule.x, c.schedule.y) &&
+		wpRoundRobinContains(localId, c.schedule.z, c.schedule.w);
 
 	if (pc.mode.x == 5u)
 		return WP_CASCADE_COLORS[cascade];

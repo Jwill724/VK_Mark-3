@@ -6,7 +6,7 @@
 #include "../RendererDefinitions.h"
 
 // Mirrors GIShadowTile / GIShadowInfo in common.glsl (std140, vec4-only).
-struct GIShadowTileGPU
+struct alignas(16) GIShadowTileGPU
 {
 	glm::vec4 originWS{ 0.0f };    // xyz pivot, w = valid
 	glm::vec4 tangentWS{ 0.0f };   // xyz, w = tile min u
@@ -14,7 +14,7 @@ struct GIShadowTileGPU
 	glm::vec4 directionWS{ 0.0f }; // xyz toward light
 };
 
-struct GIShadowInfoGPU
+struct alignas(16) GIShadowInfoGPU
 {
 	glm::vec4 originWS{ 0.0f };
 	glm::vec4 tangentWS{ 0.0f };

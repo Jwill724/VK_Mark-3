@@ -230,6 +230,9 @@ struct SceneUploadBatch
 	// Lifetime hint from AssetManager -> Renderer
 	RD::ResourceLifetime lifetime = RD::ResourceLifetime::Asset;
 
+	// From ImportOptions; not serialized by SceneCache, set before load/import.
+	float emissiveLuminance = 0.0f;
+
 	bool IsComplete() const noexcept
 	{
 		return !vertices.empty()

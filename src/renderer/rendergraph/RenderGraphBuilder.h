@@ -34,6 +34,7 @@ struct RenderPassDesc
 	// The single scheduling flag. Implies BOTH:
 	//   - executes on the compute queue (GPU overlap)
 	//   - recorded into a secondary on a worker (CPU overlap)
+	// phase picks the batch: Update -> U0, AsyncWindow -> C0.
 	bool bAsyncCompute = false;
 
 	bool bForceExecution = false;
@@ -99,11 +100,20 @@ public:
 		uint32_t baseMip = 0,
 		uint32_t mipCount = 1);
 
-	// Marks the pass async-capable. Sets the phase itself, so async passes never need SetPhase.
+	// Async compute concurrent with G1 (C0). Sets the phase itself, so async passes never need SetPhase.
 	RenderPassBuilder& RunOnAsyncCompute()
 	{
 		m_desc.bAsyncCompute = true;
-		m_desc.phase         = RenderPhase::AsyncWindow;
+		m_desc.phase = RenderPhase::AsyncWindow;
+		return *this;
+	}
+
+	// Async compute at frame start, concurrent with G0 (U0). Only for passes that read
+	// no depth, G-buffer or any other same-frame raster output.
+	RenderPassBuilder& RunOnUpdateCompute()
+	{
+		m_desc.bAsyncCompute = true;
+		m_desc.phase = RenderPhase::Update;
 		return *this;
 	}
 
