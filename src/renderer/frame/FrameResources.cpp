@@ -85,7 +85,7 @@ void Renderer::InitRenderSettings(
 	toggles.enableVolumetrics = enableVolumetrics ? 1u : 0u;
 	toggles.enableRTReflections = enableRTReflections ? 1u : 0u;
 
-	toggles.bloomIntensity = 0.02f;
+	toggles.bloomIntensity = 0.015f;
 
 	toggles.aaMode = static_cast<uint32_t>(aaMode);
 	toggles.giMode = static_cast<uint32_t>(giMode);
@@ -273,7 +273,7 @@ void Renderer::ApplyPushConstantDefaults()
 	{
 		auto& p = m_profiler.bloomPush;
 		p.filterRadius = 1.0f;
-		p.bloomThreshold = 6.0f;
+		p.bloomThreshold = 10.0f;
 		p.bloomKnee = 3.0f;
 	}
 

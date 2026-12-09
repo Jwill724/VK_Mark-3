@@ -1719,7 +1719,7 @@ namespace
 
 		auto& bloom = profiler.bloomPush;
 		ImGui::SliderFloat("Bloom Intensity", &profiler.debugToggles.bloomIntensity, 0.001f, 0.1f, "%.3f");
-		ImGui::SliderFloat("Bloom Threshold", &bloom.bloomThreshold, 0.01f, 10.0f, "%.2f");
+		ImGui::SliderFloat("Bloom Threshold", &bloom.bloomThreshold, 0.1f, 20.0f, "%.2f");
 		ImGui::SliderFloat("Bloom Knee", &bloom.bloomKnee, 0.01f, 5.0f, "%.2f");
 	}
 
