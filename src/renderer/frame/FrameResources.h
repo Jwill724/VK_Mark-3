@@ -211,6 +211,32 @@ struct RTRayListLayout
 	void Update(uint32_t screenWidth, uint32_t screenHeight);
 };
 
+// One global queue shared by RT reflections and RTGI (both async compute,
+// serialized by the leading barrier each pass records). Header = control + bin counts + bin offsets;
+// data = hit records, sorted indices, then the reflection wavefront's two path lists and path state.
+struct RTHitQueueLayout
+{
+	static constexpr uint32_t CONTROL_UINTS = 8u;
+	static constexpr uint32_t RECORD_UINTS = 6u;
+	static constexpr uint32_t PATH_LIST_COUNT = 2u;
+	static constexpr uint32_t REFLECT_PATH_UINTS = 14u;
+
+	// records + sorted + path lists + path state, per unit of capacity
+	static constexpr uint32_t DATA_UINTS_PER_RAY = RECORD_UINTS + 1u + PATH_LIST_COUNT + REFLECT_PATH_UINTS;
+
+	static constexpr uint64_t CONTROL_BYTES = CONTROL_UINTS * sizeof(uint32_t);
+	static constexpr uint64_t BIN_BYTES = RD::RT_HIT_BIN_COUNT * sizeof(uint32_t);
+	static constexpr uint64_t HEADER_BYTES = CONTROL_BYTES + 2u * BIN_BYTES;
+
+	// control and binCounts are contiguous, so one fill resets both at the start of a pass
+	static constexpr uint64_t RESET_BYTES = CONTROL_BYTES + BIN_BYTES;
+
+	uint32_t capacity = 0;
+	size_t totalBytes = 0;
+
+	void Update(uint32_t screenWidth, uint32_t screenHeight);
+};
+
 struct SunBasis
 {
 	glm::vec3 direction{ 0.0f };
@@ -280,6 +306,8 @@ struct alignas(16) ForwardPush
 	uint32_t specularID = UINT32_MAX;
 	uint32_t brdfID = UINT32_MAX;
 
+	uint32_t shadowSTBNID = UINT32_MAX;
+
 	float oitDepthScale = 0.0f;
 	float bounceFeedback = 0.0f;
 	float giIntensity = 0.0f;
@@ -288,7 +316,6 @@ struct alignas(16) ForwardPush
 	uint32_t flashlightCookieTexID = UINT32_MAX;
 	float reflectRoughFade = 0.0f;
 	float reflectRoughCutoff = 0.0f;
-	float pad0 = 0.0f;
 };
 
 struct alignas(16) SSGIPush
@@ -472,8 +499,21 @@ struct alignas(16) SSSPush
 	float surfaceThickness = 0.0f;
 	float bilinearThreshold = 0.0f;
 	float shadowContrast = 0.0f;
+	float contactGapBase = 0.0f;
+
+	float contactGapSlope = 0.0f;
+	float creaseCosFull = 0.0f;
+	float creaseCosZero = 0.0f;
+	float contactMinNdotL = 0.0f;
+
+	uint32_t contactGateFlags = 0u;
+	float fullDetailStart = 0.0f;
+	float fullDetailEnd = 0.0f;
 	float pad0 = 0.0f;
 };
+
+inline constexpr uint32_t SSS_CONTACT_GATE_DISTANCE = 1u;
+inline constexpr uint32_t SSS_CONTACT_GATE_CREASE = 2u;
 
 struct alignas(16) CMAA2Push
 {
@@ -554,7 +594,8 @@ struct alignas(16) NRDPush
 	glm::vec2 resSize{ 0.0f };
 	glm::vec2 resTexel{ 0.0f };
 	uint32_t writeMotion = 0u;
-	uint32_t pad0[3]{};
+	uint32_t geometricNormals = 0u;
+	uint32_t pad0[2]{};
 };
 
 struct alignas(16) RTArgsPush
@@ -587,11 +628,35 @@ struct alignas(16) RTShadowPush
 
 	uint32_t rayBase = 0u;
 	uint32_t rayCapacity = 0u;
-	uint32_t shadowStbnID = UINT32_MAX;
 
-	float    saturationEps = 0.0f;
-	float    disocclusionScale = 0.0f;
-	uint32_t pad0[3]{};
+	// Rays per pixel in penumbra tiles (8x8 tiles whose base rays disagree, plus neighbours).
+	// 1 = base ray only.
+	uint32_t penumbraRays = 1u;
+
+	// Receivers past this view depth get no ray (raster far field). 0 = unlimited.
+	float    maxReceiverDistance = 0.0f;
+
+	uint32_t shadowSTBNID = UINT32_MAX;
+
+	// Tiles whose narrowest base penumbra is at least this wide (pixels) skip refine. 0 = always refine.
+	float    refineMaxRadiusPx = 0.0f;
+
+	// Base-ray variation range a tile is ramped across, from 1 ray to penumbraRays.
+	float    refineVariationLow = 0.0f;
+	float    refineVariationHigh = 0.0f;
+};
+
+// RT sun shadow settings. With rasterFarField on, rays stop at rtRange and the last
+// cascades (PCSS) shade past it; off, everything inside the camera range is ray traced.
+struct RTSunShadowSettings
+{
+	bool     rasterFarField = false;
+	float    rtRange = 40.0f;      // view depth where rays stop when rasterFarField is on (m)
+	float    blendBand = 40.0f;     // cascades fade in over this band before rtRange (m)
+	uint32_t penumbraRays = 1u;    // rays per pixel in penumbra tiles
+	float    refineMaxRadiusPx = 4.0f; // penumbras at least this wide (pixels) are left to SIGMA. 0 = always refine
+	float    refineVariationLow = 0.12f;  // base-ray variation where tiles start getting extra rays
+	float    refineVariationHigh = 0.35f; // variation where tiles reach penumbraRays
 };
 
 struct alignas(16) ReflectPush
@@ -619,6 +684,39 @@ struct alignas(16) ReflectPush
 	uint32_t rayBase = 0u;
 
 	float shadowSkipThreshold = 0.0f;
-	uint32_t flags = 1u;            // REFLECT_FLAG_SCREEN_TRACE
+	uint32_t flags = 0u;            // REFLECT_FLAG_SCREEN_TRACE | REFLECT_FLAG_EMISSION_TAIL
 	uint32_t screenRayBase = 0u;    // RT_RAY_SLOT_REFLECT_SCREEN; capacity shared with rayCapacity
+
+	float screenMaxRoughness = 0.0f;
+	float screenRoughnessFade = 0.0f;
+	float screenHitRoughnessMin = 0.0f;
+	float screenHitRoughnessMinMetal = 0.0f;
+
+	float screenHitRoughnessFade = 0.0f;
+	float screenViewAgreementCos = 0.0f;
+	float screenEdgeFadePixels = 0.0f;
+	float screenMaxDistance = 0.0f;
+
+	float screenThickness = 0.0f;
+	float screenThicknessPerMeter = 0.0f;
+	float screenReprojTolerance = 0.0f;
+	float screenMinFacing = 0.0f;
+
+	uint32_t screenCoarseSteps = 0u;
+	uint32_t screenFineBudget = 0u;
+	float screenCoarsePixels = 0.0f;
+	float screenStartPixels = 0.0f;
 };
+static_assert(offsetof(ReflectPush, screenMaxRoughness) == 160);
+static_assert(offsetof(ReflectPush, screenCoarseSteps) == 208);
+static_assert(sizeof(ReflectPush) == 224);
+
+// Copies the per-frame sun basis but keeps the target's own ray offsets.
+// .w of direction/tangent carry the target's rayTMin/rayTMax, matching the RT shadow packing.
+inline void CopySunBasis(RTShadowParams& target, const RTShadowParams& source)
+{
+	target.sunDirectionWS = glm::vec4(glm::vec3(source.sunDirectionWS), target.rayTMin);
+	target.sunTangentWS = glm::vec4(glm::vec3(source.sunTangentWS), target.rayTMax);
+	target.sunBitangentWS = source.sunBitangentWS;
+	target.sunDirectionVS = source.sunDirectionVS;
+}

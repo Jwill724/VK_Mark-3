@@ -18,6 +18,7 @@
 #include "backend/shaders/ShaderHotReload.h"
 #include "scene/AtmosphereState.h"
 #include "scene/WorldProbeTypes.h"
+#include "scene/OpacityMicromaps.h"
 
 namespace RD = RendererDefinitions;
 
@@ -152,6 +153,10 @@ private:
 
 	std::vector<uint64_t> BuildMeshBLAS(VkCommandBuffer cmd, AllocatedBuffer& outScratch);
 
+	// Collects alpha-tested RT meshes from the uploaded assets and queues their OMM build.
+	void CollectOpacityMicromapCandidates(const std::vector<std::shared_ptr<ModelAsset>>& assets);
+	void QueueOpacityMicromapBuild(bool forceBake = false);
+
 	void FreeAllAssetTextures();
 
 	void TimestampPoolStart(FrameContext& frameCtx, VkCommandBuffer cmd);
@@ -201,6 +206,7 @@ private:
 
 	ClusterBufferSizes m_clusterBufferSizes;
 	RTRayListLayout m_rtRayListLayout;
+	RTHitQueueLayout m_rtHitQueueLayout;
 
 	NRDContext m_nrdReflectContext;
 	NRDContext m_nrdShadowContext;
@@ -210,9 +216,15 @@ private:
 
 	std::vector<uint64_t> m_blasAddresses;
 
+	OpacityMicromapSystem m_opacityMicromaps;
+	std::vector<OpacityMicromapSystem::Candidate> m_opacityMicromapCandidates;
+	std::string m_opacityMicromapCacheName;
+
 	Profiler m_profiler;
 
 	RD::ShadowQuality m_currentShadowQuality;
+	uint32_t m_lastSunShadowFilter = UINT32_MAX;
+	bool m_bLastRTRasterFarField = false;
 
 	void InitRenderSettings(
 		bool enableLensFlare,

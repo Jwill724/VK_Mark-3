@@ -1,0 +1,83 @@
+#version 460
+
+#extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+#include "../include/rt_hit_queue.glsl"
+#include "../include/rt_hit_push.glsl"
+
+// One workgroup: exclusive prefix over the bins. Sorts deferred hits (countSource 0) or, for the
+// RTGI ray sort, the rays of an RT ray slot (countSource = slot + 1); the args it writes size the
+// next dispatch over the same items. Counts are zeroed as they are
+// consumed so the next wave (or frame) starts clean, and the continuation list the shade stage
+// is about to fill is reset here.
+
+const uint RT_HIT_SCAN_THREADS     = 1024u;
+const uint RT_HIT_BINS_PER_THREAD  = RT_HIT_BIN_COUNT / RT_HIT_SCAN_THREADS;
+const uint RT_HIT_SCAN_MAX_SUBGROUPS = 128u;
+
+layout(local_size_x = 1024) in;
+
+shared uint sSubgroupPrefix[RT_HIT_SCAN_MAX_SUBGROUPS];
+
+void main()
+{
+	RTHitQueueBuffer queue = getRTHitQueueBuffer();
+
+	uint firstBin = gl_LocalInvocationIndex * RT_HIT_BINS_PER_THREAD;
+
+	uint localCounts[RT_HIT_BINS_PER_THREAD];
+	uint threadTotal = 0u;
+
+	for (uint binIndex = 0u; binIndex < RT_HIT_BINS_PER_THREAD; ++binIndex)
+	{
+		localCounts[binIndex] = queue.binCounts[firstBin + binIndex];
+		threadTotal += localCounts[binIndex];
+	}
+
+	uint subgroupPrefix = subgroupExclusiveAdd(threadTotal);
+	uint subgroupTotal  = subgroupAdd(threadTotal);
+
+	if (subgroupElect())
+		sSubgroupPrefix[gl_SubgroupID] = subgroupTotal;
+
+	barrier();
+
+	if (gl_LocalInvocationIndex == 0u)
+	{
+		uint running = 0u;
+
+		for (uint subgroupIndex = 0u; subgroupIndex < gl_NumSubgroups; ++subgroupIndex)
+		{
+			uint subgroupCount = sSubgroupPrefix[subgroupIndex];
+			sSubgroupPrefix[subgroupIndex] = running;
+			running += subgroupCount;
+		}
+	}
+
+	barrier();
+
+	uint running = sSubgroupPrefix[gl_SubgroupID] + subgroupPrefix;
+
+	for (uint binIndex = 0u; binIndex < RT_HIT_BINS_PER_THREAD; ++binIndex)
+	{
+		queue.binOffsets[firstBin + binIndex] = running;
+		queue.binCounts[firstBin + binIndex]  = 0u;
+		running += localCounts[binIndex];
+	}
+
+	if (gl_LocalInvocationIndex == 0u)
+	{
+		RTHitControl control = queue.control;
+
+		uint itemCount = hp.countSource == 0u
+			? min(control.hitCount, hp.capacity)
+			: rtRayCount(getRTRayListBuffer(), hp.countSource - 1u, hp.capacity);
+
+		uint groups = (itemCount + hp.groupSize - 1u) / hp.groupSize;
+
+		getIndirectDispatchBuffer().args[hp.argsSlot] = uvec4(max(groups, 1u), 1u, 1u, 0u);
+
+		queue.control.pathCount[control.readList ^ 1u] = 0u;
+	}
+}

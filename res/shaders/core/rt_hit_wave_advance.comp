@@ -1,0 +1,27 @@
+#version 460
+
+#extension GL_GOOGLE_include_directive : require
+
+#include "../include/rt_hit_queue.glsl"
+#include "../include/rt_hit_push.glsl"
+
+// Single lane between wavefront iterations: the list the last shade wave filled becomes the read
+// list, the hit queue is emptied, and the next trace dispatch is sized from the live path count.
+
+layout(local_size_x = 1) in;
+
+void main()
+{
+	RTHitQueueBuffer queue = getRTHitQueueBuffer();
+
+	uint readList = queue.control.readList ^ 1u;
+
+	queue.control.readList = readList;
+	queue.control.hitCount = 0u;
+	queue.control.wave    += 1u;
+
+	uint liveCount = min(queue.control.pathCount[readList], hp.capacity);
+	uint groups    = (liveCount + hp.groupSize - 1u) / hp.groupSize;
+
+	getIndirectDispatchBuffer().args[hp.argsSlot] = uvec4(max(groups, 1u), 1u, 1u, 0u);
+}

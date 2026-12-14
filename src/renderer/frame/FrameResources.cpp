@@ -109,6 +109,21 @@ void Renderer::ApplyPushConstantDefaults()
 
 		// radiance cache | temporal | spatial | screen trace | radiance hash
 		p.flags = 1u | 2u | 4u | 16u | RTGI_FLAG_RADIANCE_HASH;
+
+		p.shadow.rayTMin = 0.001f;
+		p.shadow.rayTMax = 100.0f;
+		p.shadow.rayBias = 1e-4f;
+		p.shadow.normalBias = 0.03f;
+
+		p.screenSteps = 12u;
+		p.screenMaxDistance = 1.5f;
+		p.screenMinDistance = 0.05f;
+		p.screenEdgeFadePixels = 96.0f;
+
+		p.screenThickness = 0.2f;
+		p.screenThicknessPerMeter = 0.02f;
+		p.screenReprojTolerance = 0.05f;
+		p.screenMinFacing = 0.05f;
 	}
 
 	{
@@ -267,7 +282,16 @@ void Renderer::ApplyPushConstantDefaults()
 		auto& p = m_profiler.contactShadowsSettings;
 		p.surfaceThickness = 0.005f;
 		p.bilinearThreshold = 0.1f;
-		p.shadowContrast = 4.0f;
+		p.shadowContrast = 2.0f;
+
+		p.contactGapBase = 0.01f;
+		p.contactGapSlope = 0.005f;
+		p.contactMinNdotL = 0.8f;
+		p.creaseCosFull = 0.0f;
+		p.creaseCosZero = 0.25f;
+		p.contactGateFlags = SSS_CONTACT_GATE_DISTANCE;
+		p.fullDetailStart = 40.0f;
+		p.fullDetailEnd = 50.0f;
 	}
 
 	{
@@ -296,15 +320,15 @@ void Renderer::ApplyPushConstantDefaults()
 	{
 		auto& p = m_profiler.rtShadowPush;
 		p.shadow.rayTMin = 0.001f;
-		p.shadow.rayTMax = 100.0f;
+		p.shadow.rayTMax = 250.0f;
 		p.shadow.rayBias = 1e-4f;
 		p.shadow.normalBias = 0.03f;
-
-		p.saturationEps = 0.02f;
-		p.disocclusionScale = 0.05f;
 	}
 
 	{
+		constexpr uint32_t REFLECT_FLAG_SCREEN_TRACE = 1u;
+		constexpr uint32_t REFLECT_FLAG_EMISSION_TAIL = 2u;
+
 		auto& p = m_profiler.reflectPush;
 		p.shadow.rayTMin = 0.001f;
 		p.shadow.rayTMax = 60.0f;
@@ -319,6 +343,28 @@ void Renderer::ApplyPushConstantDefaults()
 		p.maxBounces = 3u;
 		p.maxReflectLights = 50u;
 		p.shadowSkipThreshold = 0.01f;
+
+		p.flags = REFLECT_FLAG_SCREEN_TRACE | REFLECT_FLAG_EMISSION_TAIL;
+
+		p.screenMaxRoughness = 0.45f;
+		p.screenRoughnessFade = 0.15f;
+		p.screenHitRoughnessMin = 0.15f;
+		p.screenHitRoughnessMinMetal = 0.35f;
+
+		p.screenHitRoughnessFade = 0.20f;
+		p.screenViewAgreementCos = 0.985f;
+		p.screenEdgeFadePixels = 96.0f;
+		p.screenMaxDistance = 80.0f;
+
+		p.screenThickness = 0.05f;
+		p.screenThicknessPerMeter = 0.01f;
+		p.screenReprojTolerance = 0.03f;
+		p.screenMinFacing = 0.05f;
+
+		p.screenCoarseSteps = 128u;
+		p.screenFineBudget = 96u;
+		p.screenCoarsePixels = 8.0f;
+		p.screenStartPixels = 1.5f;
 	}
 }
 
@@ -403,6 +449,20 @@ void RTRayListLayout::Update(uint32_t screenWidth, uint32_t screenHeight)
 	}
 
 	totalBytes = HEADER_BYTES + cursor * sizeof(uint32_t);
+}
+
+void RTHitQueueLayout::Update(uint32_t screenWidth, uint32_t screenHeight)
+{
+	const uint32_t halfWidth = (screenWidth + 1u) / 2u;
+	const uint32_t halfHeight = (screenHeight + 1u) / 2u;
+
+	// Every user traces at most one ray per half-res pixel per wave, so the ray capacity
+	// bounds both the hit records and the reflection path state.
+	capacity = halfWidth * halfHeight;
+
+	totalBytes =
+		HEADER_BYTES +
+		static_cast<size_t>(capacity) * DATA_UINTS_PER_RAY * sizeof(uint32_t);
 }
 
 

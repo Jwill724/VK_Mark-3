@@ -77,6 +77,13 @@ void main()
 	bool reshadeBounce = hitsCurrent && bounceStale;
 	bool relightHit = rayClass == 1u && reshadeBounce;
 
+	bool skyCurrent = b.probes[id].state.z == h.revisions.z;
+
+	// Same jittered directions (meta.y) under the same sky revision reproduce the stored texels exactly.
+	// Workgroup-uniform (one probe per group), so returning before the barrier is safe.
+	if (skyCurrent && !reshadeBounce)
+		return;
+
 	float skyHistory = b.probes[id].state.z == h.revisions.z ? h.blend.x : 0.0;
 
 	vec3 sky = miss ? wpSkyAt(position, dir, h) : vec3(0);

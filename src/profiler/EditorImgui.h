@@ -27,6 +27,7 @@ public:
 		Render,
 		SkyWeather,
 		Lighting,
+		RayTracing,
 		PostFX,
 		Pipelines,
 		Debug,

@@ -69,7 +69,7 @@ float rtShadowFirstHit(vec3 origin, vec3 dir, float tMin, float tMax, float mipB
 // SIGMA uses distance to determine its penumbra/filter footprint.
 // Continue traversal to obtain the closest accepted blocker, including alpha test.
 // This is still ONE ray query per traced pixel.
-float rtShadowClosestHit(vec3 origin, vec3 dir, float tMin, float tMax, float mipBias)
+float rtShadowClosestHit(vec3 origin, vec3 dir, float tMin, float tMax, float footprintWS)
 {
 	rayQueryEXT q;
 	rayQueryInitializeEXT(q, sceneTLAS,
@@ -85,7 +85,7 @@ float rtShadowClosestHit(vec3 origin, vec3 dir, float tMin, float tMax, float mi
 		uint primID = rayQueryGetIntersectionPrimitiveIndexEXT(q, false);
 		vec2 bary = rayQueryGetIntersectionBarycentricsEXT(q, false);
 
-		if (rtAlphaTestPasses(instanceID, primID, bary, mipBias))
+		if (rtAlphaTestPassesFootprint(instanceID, primID, bary, dir, footprintWS))
 			rayQueryConfirmIntersectionEXT(q);
 	}
 

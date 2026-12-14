@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 
 #include "../include/common.glsl"
+#include "../include/textures.glsl"
 #include "../include/depth.glsl"
 #include "../include/nrd_common.glsl"
 
@@ -21,6 +22,7 @@ layout(push_constant) uniform NRDPush
 	vec2 resSize;
 	vec2 resTexel;
 	uint writeMotion;
+	uint geometricNormals;
 } pc;
 
 void main()
@@ -30,12 +32,17 @@ void main()
 
 	SceneData sd = getSceneData();
 
-	vec2  uv       = (vec2(px) + 0.5) * pc.resTexel;
-	float depthRaw = textureLod(uDepth, uv, 0.0).r;
+	ivec2 fullExtent  = textureSize(uDepth, 0);
+	bool  halfRes     = any(lessThan(ivec2(pc.resSize), fullExtent));
+	ivec2 sourcePixel = halfRes
+		? clamp(px * 2 + 1, ivec2(0), fullExtent - 1)
+		: px;
+
+	float depthRaw = texelFetch(uDepth, sourcePixel, 0).r;
 
 	if (pc.writeMotion != 0u)
 	{
-		imageStore(uMotion, px, vec4(-textureLod(uVelocity, uv, 0.0).rg, 0.0, 0.0));
+		imageStore(uMotion, px, vec4(-texelFetch(uVelocity, sourcePixel, 0).rg, 0.0, 0.0));
 	}
 
 	if (depthRaw <= 0.0)
@@ -48,8 +55,21 @@ void main()
 	float viewZ = screenToViewDepth(depthRaw, sd.depthLinearizeMult, sd.depthLinearizeAdd);
 	imageStore(uViewZ, px, vec4(viewZ));
 
-	vec3  N = unpackGBufferNormal(textureLod(uNormalMetal, uv, 0.0).r);
-	float r = textureLod(uAlbedoRough, uv, 0.0).a;
+	vec3 N;
+
+	if (pc.geometricNormals != 0u)
+	{
+		vec3 normalVS = octDecode(
+			SampleTextureFetch(sd.renderTargetIDs.viewNormalsID, sourcePixel, 0).rg * 2.0 - 1.0);
+
+		N = normalize(mat3(sd.invView) * normalVS);
+	}
+	else
+	{
+		N = unpackGBufferNormal(texelFetch(uNormalMetal, sourcePixel, 0).r);
+	}
+
+	float r = texelFetch(uAlbedoRough, sourcePixel, 0).a;
 
 	imageStore(uNormalRoughness, px, NRD_PackNormalAndRoughness(N, r * r));
 }

@@ -1,11 +1,6 @@
 #pragma once
 
-#include "renderer/RendererDefinitions.h"
-namespace RD = RendererDefinitions;
-
-#include "../backend/VulkanTypes.h"
 #include "../backend/descriptors/DescriptorWriter.h"
-
 #include <variant>
 #include <functional>
 #include "scopes/ComputeScope.h"

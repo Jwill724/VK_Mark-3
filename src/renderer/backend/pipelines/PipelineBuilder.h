@@ -32,6 +32,11 @@ public:
 		m_rasterizer.depthBiasClamp = 0.0f;
 	}
 
+	void DepthClampConfig(bool enable) noexcept
+	{
+		m_rasterizer.depthClampEnable = enable ? VK_TRUE : VK_FALSE;
+	}
+
 	void RasterizerConfig(
 		VkPolygonMode   mode,
 		VkCullModeFlags cullMode,

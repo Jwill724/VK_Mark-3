@@ -52,6 +52,9 @@ public:
 	bool IsActive() const noexcept { return m_activeMask != 0u; }
 	Extents2D GetExtent() const noexcept { return m_extent; }
 
+	// Caps NRD's denoising range (view Z). 0 = camera far plane.
+	void SetDenoisingRange(float range) noexcept { m_denoisingRangeOverride = range; }
+
 private:
 	struct IOViews
 	{
@@ -65,6 +68,7 @@ private:
 		VkImageView diffSh0Out = VK_NULL_HANDLE;
 		VkImageView diffSh1Out = VK_NULL_HANDLE;
 		VkImageView penumbra = VK_NULL_HANDLE;
+		VkImageView translucency = VK_NULL_HANDLE;
 		VkImageView shadowOut = VK_NULL_HANDLE;
 	};
 
@@ -106,6 +110,8 @@ private:
 
 	std::vector<VkDescriptorSetLayout> m_resourceSetLayouts;
 
+	uint32_t m_nrdFrameIndex = 0u;
+
 	uint32_t m_setCount = 1u;
 	uint32_t m_cbSetIndex = 0u;
 	uint32_t m_resourceSetIndex = 0u;
@@ -126,6 +132,7 @@ private:
 	glm::mat4 m_prevProjUnjittered{ 1.0f };
 
 	float m_smoothedDeltaSeconds = 0.0f;
+	float m_denoisingRangeOverride = 0.0f;
 
 	uint32_t m_maxPushDescriptors = 0u;
 

@@ -85,6 +85,7 @@ void PM::ConfigureGraphics(PipelineBuilder& builder, const PipelineDef& def)
 		builder.DepthBiasConfig(def.biasConstant, def.biasSlope);
 
 	builder.RasterizerConfig(def.polygon, def.cull, def.frontFace);
+	builder.DepthClampConfig(def.depthClamp);
 	builder.MultisamplingConfig();
 	builder.AttachmentConfig(def.color, def.blend, def.colorCount, def.depth);
 	builder.DepthStencilConfig(def.depthTest, def.depthWrite, def.depthCompare);

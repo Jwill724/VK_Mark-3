@@ -1,0 +1,29 @@
+#version 460
+
+#extension GL_GOOGLE_include_directive : require
+
+#include "../include/rt_hit_queue.glsl"
+#include "../include/rt_hit_push.glsl"
+
+// Counting-sort scatter: each record lands at its bin offset plus the rank the trace stage
+// took from the bin atomic. Indirect over the hit count.
+
+layout(local_size_x = 64) in;
+
+void main()
+{
+	RTHitQueueBuffer queue = getRTHitQueueBuffer();
+
+	uint hitCount    = min(queue.control.hitCount, hp.capacity);
+	uint recordIndex = gl_GlobalInvocationID.x;
+
+	if (recordIndex >= hitCount)
+		return;
+
+	RTHitRecord record = rtHitLoadRecord(queue, recordIndex);
+
+	uint key         = rtHitBinKey(record.instanceID);
+	uint sortedIndex = queue.binOffsets[key] + record.binRank;
+
+	rtHitStoreSorted(queue, hp.capacity, sortedIndex, recordIndex);
+}

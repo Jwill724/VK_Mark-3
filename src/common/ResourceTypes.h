@@ -92,12 +92,12 @@ struct Node
 
 // For use in bend studios screen space contact shadows
 struct DispatchData {
-	glm::ivec3 waveCount{0};   // Dispatch values passed to compute scope
-	glm::ivec2 waveOffset{0};  // Offset passed to push constant equivalent
+	glm::ivec3 waveCount{ 0 };   // Dispatch values passed to compute scope
+	glm::ivec2 waveOffset{ 0 };  // Offset passed to push constant equivalent
 };
 // For use in bend studios screen space contact shadows
 struct DispatchList {
-	glm::vec4 lightCoords{0.0f}; // Same between all disptaches
+	glm::vec4 lightCoords{ 0.0f }; // Same between all disptaches
 
 	DispatchData dispatch[8]{};
 	int dispatchCount = 0;
@@ -106,41 +106,41 @@ struct DispatchList {
 // UNIFORM BUFFER TYPES
 struct alignas(16) SceneInfo
 {
-	glm::mat4 view = glm::mat4{1.0f};
-	glm::mat4 proj = glm::mat4{1.0f};
-	glm::mat4 projUnjittered{1.0f};
-	glm::mat4 invView{1.0f};
-	glm::mat4 prevInvView{1.0f};
-	glm::mat4 invProj{1.0f};
-	glm::mat4 viewProj{1.0f};
-	glm::mat4 prevViewProjUnjittered{1.0f};
-	glm::mat4 prevView{1.0f};
-	glm::mat4 viewProjUnjittered{1.0f};
+	glm::mat4 view = glm::mat4{ 1.0f };
+	glm::mat4 proj = glm::mat4{ 1.0f };
+	glm::mat4 projUnjittered{ 1.0f };
+	glm::mat4 invView{ 1.0f };
+	glm::mat4 prevInvView{ 1.0f };
+	glm::mat4 invProj{ 1.0f };
+	glm::mat4 viewProj{ 1.0f };
+	glm::mat4 prevViewProjUnjittered{ 1.0f };
+	glm::mat4 prevView{ 1.0f };
+	glm::mat4 viewProjUnjittered{ 1.0f };
 	// x = frameNumber, y = historyValid (0/1), z = Hi-Z valid(0/1)
-	glm::uvec4 temporal{0};
+	glm::uvec4 temporal{ 0 };
 	// x = current jitter x ndc
 	// y = current jitter y
 	// z = previous jitter x
 	// w = previous jitter y
-	glm::vec4 temporalJitter{0.0f};
-	glm::vec4 taaMipParams{0.0f}; // .x = bias (negative, 0 = off), .y = fade start lod, .z = 1 / fade span
-	glm::vec4 sunlightDirection{0.0f};
+	glm::vec4 temporalJitter{ 0.0f };
+	glm::vec4 taaMipParams{ 0.0f }; // .x = bias (negative, 0 = off), .y = fade start lod, .z = 1 / fade span
+	glm::vec4 sunlightDirection{ 0.0f };
 	// w for sun power
-	glm::vec4 sunlightColor{0.0f};
-	glm::vec4 cameraPos{0.0f};         // xyz pos
-	glm::vec4 cameraClips{0.0f};       // .x near and .y far
+	glm::vec4 sunlightColor{ 0.0f };
+	glm::vec4 cameraPos{ 0.0f };         // xyz pos
+	glm::vec4 cameraClips{ 0.0f };       // .x near and .y far
 
-	glm::vec4 renderExtentSize{0.0f}; // .x and .y for width and height, .z for pixel count
-	glm::vec4 displayExtentSize{0.0f};
-	glm::vec4 renderPixelSizes{0.0f}; // .x/.y = (1 / full extent) .z/.w = (1 / half extent)
-	glm::vec4 displayPixelSizes{0.0f};
+	glm::vec4 renderExtentSize{ 0.0f }; // .x and .y for width and height, .z for pixel count
+	glm::vec4 displayExtentSize{ 0.0f };
+	glm::vec4 renderPixelSizes{ 0.0f }; // .x/.y = (1 / full extent) .z/.w = (1 / half extent)
+	glm::vec4 displayPixelSizes{ 0.0f };
 
 	glm::vec2 tanHalfFov;              // 1 / proj[0][0], 1 / proj[1][1]
 	float depthLinearizeMult;          // -proj[3][2]
 	float depthLinearizeAdd;           //  proj[2][2]
 	glm::vec2 ndcToViewMult;           // tanHalfFov.x *  2, tanHalfFov.y * -2
 	glm::vec2 ndcToViewAdd;            // tanHalfFov.x * -1, tanHalfFov.y *  1
-	glm::mat4 flashlightVP{0.0f};
+	glm::mat4 flashlightVP{ 0.0f };
 
 	glm::vec4 atmosphereRayleigh{ 0.0f };
 	glm::vec4 atmosphereMie{ 0.0f };
@@ -170,22 +170,24 @@ static_assert(sizeof(SceneInfo) == 2624);
 
 struct alignas(16) DirectionalCSMInfo
 {
-	glm::mat4 cascadeVP[RD::MAX_SHADOW_CASCADES]{0.0f};
-	glm::mat4 cascadeLightViews[RD::MAX_SHADOW_CASCADES]{0.0f};
-	glm::mat4 cascadeInvTransVP[RD::MAX_SHADOW_CASCADES]{0.0f};
-	glm::vec4 cascadeSplits{0.0f};
+	glm::mat4 cascadeVP[RD::MAX_SHADOW_CASCADES]{ 0.0f };
+	glm::mat4 cascadeLightViews[RD::MAX_SHADOW_CASCADES]{ 0.0f };
+	glm::mat4 cascadeInvTransVP[RD::MAX_SHADOW_CASCADES]{ 0.0f };
+	glm::vec4 cascadeSplits{ 0.0f };
 	// x=shadowAtlasID, y=cascadeCount, z=atlasTexelSize, w=eplison
 	glm::vec4 params{ 0.0f };
 	// xy = uvScale, zw = uvOffset (per cascade)
 	glm::vec4 atlasUV[RD::MAX_SHADOW_CASCADES]{};
-	glm::vec4 maxPcfFilterRadiusTexels{0.0f};
-	glm::vec4 maxPcssFilterRadiusTexels{0.0f};
-	glm::vec4 cascadeWorldTexels{0.0f};
+	glm::vec4 maxPcfFilterRadiusTexels{ 0.0f };
+	glm::vec4 maxPcssFilterRadiusTexels{ 0.0f };
+	glm::vec4 cascadeWorldTexels{ 0.0f };
 	// x = tan(sunAngularRadius), y = minFilterRadiusTexels,
 	// z = searchRadiusScale, w = maxNormalOffsetTexels
 	glm::vec4 pcss{ 0.0f };
 	// x = contactOffsetTexels, y = offsetGapFraction, z = tan(sunAngularRadius) unscaled
 	glm::vec4 pcssBias{ 0.0f };
+	// Shadow LOD per cascade: 0 = shadowLod0, 1 = shadowLod1, 2 = shadowLod2
+	glm::uvec4 cascadeShadowLod{ 0u, 0u, 1u, 2u };
 };
 
 struct alignas(16) VolumetricShadowInfo
@@ -207,28 +209,28 @@ struct alignas(16) VolumetricShadowInfo
 
 struct ShadowControl
 {
-	float splitLambda                = 0.96f;
-	float bias                       = 0.0001f;
-	float shadowFar                  = 1000.0f;
-	float lsEpsilon                  = 1.0f;
-	float minCasterReachWorld        = 200.0f;
+	float splitLambda = 0.95f;
+	float bias = 0.0001f;
+	float shadowFar = 500.0f;
+	float lsEpsilon = 1.0f;
+	float minCasterReachWorld = 200.0f;
 
 	float volShadowRefreshIntervalMs = 33.3f;
 
-	float volShadowDistance = 30.0f;
+	float volShadowDistance = 60.0f;
 
-	float sunAngularRadiusDeg        = 1.5f;
-	float minFilterRadiusTexels      = 0.75f;
-	float searchRadiusScale          = 1.0f;
-	float maxNormalOffsetTexels      = 4.0f;
+	float sunAngularRadiusDeg = 1.5f;
+	float minFilterRadiusTexels = 0.75f;
+	float searchRadiusScale = 1.0f;
+	float maxNormalOffsetTexels = 6.0f;
 
 	float pcssContactOffsetTexels = 1.0f;
 	float pcssOffsetGapFraction = 0.25f;
 
-	glm::vec4 pcssMaxRadiusTexels = { 9.0f, 6.0f, 3.0f, 2.0f };
+	glm::vec4 pcssMaxRadiusTexels = { 18.0f, 5.0f, 3.0f, 1.0f };
 
-	// Doubles the far depth range
-	bool enableShadowDepthExtendHack = false;
+	// Shadow LOD per cascade (0..2 -> shadowLod0..2). Alpha-tested trees still get one level finer.
+	glm::uvec4 cascadeShadowLod = { 0u, 0u, 1u, 2u };
 };
 
 // Some chunk of a flat array that needs to go

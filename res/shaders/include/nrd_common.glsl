@@ -99,6 +99,16 @@ float SIGMA_FrontEnd_PackPenumbra(float distanceToOccluder, float tanOfLightAngu
 }
  
 float SIGMA_BackEnd_UnpackShadow(float shadow) { return shadow * shadow; }
+
+// SIGMA_SHADOW_TRANSLUCENCY input: x = fully lit flag, yzw = translucency (visible fraction).
+vec4 SIGMA_FrontEnd_PackTranslucency(float distanceToOccluder, vec3 translucency)
+{
+	return vec4(
+		distanceToOccluder >= NRD_FP16_MAX ? 1.0 : 0.0,
+		clamp(translucency, vec3(0.0), vec3(1.0)));
+}
+
+vec4 SIGMA_BackEnd_UnpackShadowTranslucency(vec4 shadowTranslucency) { return shadowTranslucency * shadowTranslucency; }
  
  
 // =====================================================================

@@ -15,12 +15,14 @@
 namespace B = BufferBarriers;
 namespace I = ImageUtils;
 
+// RT sun shadows: NRD prep -> base ray per pixel (8x8 tile classification) ->
+// penumbra tile list -> indirect refine with more rays in penumbra tiles.
+// Output: RTShadowPenumbra + RTShadowTranslucency for SIGMA_SHADOW_TRANSLUCENCY.
 void RegisterRTShadowsPass(RenderGraph& graph)
 {
 	graph.AddPass(
 		"RT_Shadows",
-		{ RP::NRDPrepare, RP::RTShadowVolumeBuild, RP::RTShadowInvalidMask,
-		RP::RTShadowClassify, RP::RTRayArgs, RP::RTShadowTrace },
+		{ RP::NRDPrepare, RP::RTShadowBase, RP::RTShadowTiles, RP::RTRayArgs, RP::RTShadowRefine },
 		[&](RenderPassBuilder& builder)
 		{
 			builder
@@ -36,16 +38,16 @@ void RegisterRTShadowsPass(RenderGraph& graph)
 					})
 
 				.ReadResource(RD::Renderer_RenderTarget::DepthResolved, RD::ImageAccess::DepthRead)
-				.ReadResource(RD::Renderer_RenderTarget::PrevDepthResolved, RD::ImageAccess::DepthRead)
 				.ReadResource(RD::Renderer_RenderTarget::GBufferAlbedoRough, RD::ImageAccess::Read)
 				.ReadResource(RD::Renderer_RenderTarget::GBufferNormalMaterial, RD::ImageAccess::Read)
 				.ReadResource(RD::Renderer_RenderTarget::ViewNormals, RD::ImageAccess::Read)
 				.ReadResource(RD::Renderer_RenderTarget::Velocity, RD::ImageAccess::Read)
-				.ReadResource(RD::Renderer_RenderTarget::RTShadowDenoised, RD::ImageAccess::Read)
 
-				.InternalResource(RD::Renderer_RenderTarget::ShadowInvalidMask, RD::ImageAccess::ComputeWrite, RD::ImageAccess::ComputeRead)
+				.InternalResource(RD::Renderer_RenderTarget::RTShadowTileMask, RD::ImageAccess::ComputeWrite, RD::ImageAccess::ComputeRead)
 
 				.WriteResource(RD::Renderer_RenderTarget::RTShadowPenumbra,
+					RD::ImageAccess::ComputeWrite, NRD_INPUT_ACCESS)
+				.WriteResource(RD::Renderer_RenderTarget::RTShadowTranslucency,
 					RD::ImageAccess::ComputeWrite, NRD_INPUT_ACCESS)
 
 				.WriteResource(RD::Renderer_RenderTarget::NRDShadowNormalRoughness,
@@ -71,24 +73,21 @@ void RegisterRTShadowsPass(RenderGraph& graph)
 
 						const auto& indirectArgs = ctx.frameCtx->GetGPUBuffer(RD::Renderer_Buffer::DispatchIndirectArgs);
 						const auto& rtRayList = ctx.frameCtx->GetGPUBuffer(RD::Renderer_Buffer::RTRayList);
-						const auto& shadowVolumes = ctx.frameCtx->GetGPUBuffer(RD::Renderer_Buffer::ShadowInvalidVolumes);
 
 						const auto& depth = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::DepthResolved);
-						const auto& prevDepth = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::PrevDepthResolved);
 						const auto& viewNormals = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::ViewNormals);
 						const auto& albedoRough = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::GBufferAlbedoRough);
 						const auto& normalMaterial = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::GBufferNormalMaterial);
 						const auto& velocity = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::Velocity);
 						const auto& penumbra = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::RTShadowPenumbra);
-						const auto& shadowPrev = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::RTShadowDenoised);
-						const auto& invalidMask = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::ShadowInvalidMask);
+						const auto& translucency = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::RTShadowTranslucency);
+						const auto& tileMask = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::RTShadowTileMask);
 
 						const auto nearestClamp = ctx.imageTable->GetSampler(RD::Renderer_Sampler::NearestClamp);
-						const auto linearClamp = ctx.imageTable->GetSampler(RD::Renderer_Sampler::LinearClamp);
 
 						const auto& drawExtent = graph.GetRenderExtent();
 
-						const Extents2D eighthExtent = {
+						const Extents2D tileExtent = {
 							(drawExtent.Width() + 7u) / 8u,
 							(drawExtent.Height() + 7u) / 8u };
 
@@ -96,7 +95,10 @@ void RegisterRTShadowsPass(RenderGraph& graph)
 						// NRD Prep
 						// =========
 
-						pso.SetPush(ctx.profiler->nrdShadowPush);
+						NRDPush shadowPrepPush = ctx.profiler->nrdShadowPush;
+						shadowPrepPush.geometricNormals = 1u;
+
+						pso.SetPush(shadowPrepPush);
 
 						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_1, depth, nearestClamp,
 							UINT32_MAX, RD::ImageAccess::DepthRead);
@@ -114,67 +116,48 @@ void RegisterRTShadowsPass(RenderGraph& graph)
 
 						pso.DispatchComputePass(cmd, ctx.Pipe(RP::NRDPrepare), pass.pushWriter);
 
-						// =======================
-						// Dynamic caster volumes
-						// =======================
-
-						pso.FillGpuBuffer(cmd, shadowVolumes, 0u, 0, RD::SHADOW_INVALID_VOLUME_HEADER_BYTES);
-						B::CmdFillToComputeRW(cmd, shadowVolumes);
-
-						pso.SetPush(ctx.frameState->GetInstanceCount());
-
-						pso.UpdateExtent({ ctx.frameState->GetInstanceCount(), 1u });
-						pso.UpdateWorkgroups(WORKGROUP_256);
-
-						pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTShadowVolumeBuild), pass.pushWriter);
-
-						B::ComputeWriteToRead(cmd, shadowVolumes);
-
-						// ====================
-						// Invalidation mask
-						// ====================
+						// ===========================================
+						// Base: one ray per pixel, 8x8 tile classify
+						// ===========================================
 
 						pso.SetPush(ctx.profiler->rtShadowPush);
 
-						pso.UpdateExtent(eighthExtent);
+						pso.UpdateExtent(drawExtent);
 						pso.UpdateWorkgroups(WORKGROUP_8x8);
 
 						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_1, depth, nearestClamp,
 							UINT32_MAX, RD::ImageAccess::DepthRead);
-
-						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_1, invalidMask);
-
-						pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTShadowInvalidMask), pass.pushWriter);
-						I::TransitionLayoutCompute(cmd, invalidMask, RD::ImageAccess::ComputeWrite, RD::ImageAccess::ComputeRead);
-
-						// =============
-						// Ray classify
-						// =============
-
-						pso.UpdateExtent(drawExtent);
-
-						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_1, depth, nearestClamp,
-							UINT32_MAX, RD::ImageAccess::DepthRead);
 						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_2, viewNormals, nearestClamp);
-						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_3, velocity, nearestClamp);
-						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_4, prevDepth, linearClamp,
-							UINT32_MAX, RD::ImageAccess::DepthRead);
-						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_5, shadowPrev, nearestClamp);
-						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_6, invalidMask, nearestClamp);
 
 						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_1, penumbra);
+						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_2, translucency);
+						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_3, tileMask);
 
-						pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTShadowClassify), pass.pushWriter);
+						pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTShadowBase), pass.pushWriter);
+
+						I::TransitionLayoutCompute(cmd, tileMask, RD::ImageAccess::ComputeWrite, RD::ImageAccess::ComputeRead);
+
+						// ======================================================
+						// Tiles: penumbra tiles and their neighbours -> ray list
+						// ======================================================
+
+						pso.UpdateExtent(tileExtent);
+						pso.UpdateWorkgroups(WORKGROUP_8x8);
+
+						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_1, tileMask, nearestClamp);
+
+						pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTShadowTiles), pass.pushWriter);
 
 						B::ComputeWriteToRW(cmd, rtRayList);
 
-						// ==============
-						// Indirect args
-						// ==============
+						// ======================================
+						// Indirect args: one group per tile
+						// ======================================
+
 						pso.SetPush(RTArgsPush{
 							RD::RT_RAY_SLOT_SHADOW,
 							RD::INDIRECT_DISPATCH_SLOT_SHADOW_RAYS,
-							64u,
+							1u,
 							ctx.profiler->rtShadowPush.rayCapacity });
 
 						pso.UpdateWorkgroups(WORKGROUP_1, true);
@@ -183,21 +166,29 @@ void RegisterRTShadowsPass(RenderGraph& graph)
 						B::ComputeWriteToIndirectRead(cmd, indirectArgs);
 						B::ComputeWriteToRead(cmd, rtRayList);
 
-						// ==============
-						// Ray intersect
-						// ==============
+						// ==========================================================
+						// Refine: penumbra rays per pixel, overwrites base results
+						// ==========================================================
+
+						// Refine reads the base result of its own pixel and overwrites it.
+						I::TransitionLayoutCompute(cmd, penumbra, RD::ImageAccess::ComputeWrite, RD::ImageAccess::ComputeReadStorage);
+						I::TransitionLayoutCompute(cmd, penumbra, RD::ImageAccess::ComputeWrite, RD::ImageAccess::ComputeWrite);
+						I::TransitionLayoutCompute(cmd, translucency, RD::ImageAccess::ComputeWrite, RD::ImageAccess::ComputeReadStorage);
+						I::TransitionLayoutCompute(cmd, translucency, RD::ImageAccess::ComputeWrite, RD::ImageAccess::ComputeWrite);
 
 						pso.SetPush(ctx.profiler->rtShadowPush);
 
 						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_1, depth, nearestClamp,
 							UINT32_MAX, RD::ImageAccess::DepthRead);
 						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_2, viewNormals, nearestClamp);
+						pso.BindReadImage(pass.pushWriter, RD::PUSH_BINDING_READ_3, tileMask, nearestClamp);
 
 						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_1, penumbra);
+						pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_2, translucency);
 
 						pso.SetIndirect(indirectArgs.m_buffer, RD::DISPATCH_SHADOW_RAYS_OFFSET_BYTES);
 
-						pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTShadowTrace), pass.pushWriter);
+						pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTShadowRefine), pass.pushWriter);
 					});
 		});
 }

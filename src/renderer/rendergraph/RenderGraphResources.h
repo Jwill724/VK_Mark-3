@@ -39,6 +39,7 @@ class RenderGraph;
 class PipelineManager;
 class DescriptorManager;
 class NRDContext;
+class OpacityMicromapSystem;
 struct RenderPassDesc;
 class AtmosphereState;
 struct WorldProbePush;
@@ -49,22 +50,23 @@ struct RenderPassExecutionContext
 
 	uint32_t threadSlot = UINT32_MAX;
 
-	FrameContext*                    frameCtx    = nullptr;
-	Profiler*                        profiler    = nullptr;
-	BindlessImageTable*              imageTable  = nullptr;
-	BindlessBDATable*                bufferTable = nullptr;
+	FrameContext* frameCtx = nullptr;
+	Profiler* profiler = nullptr;
+	BindlessImageTable* imageTable = nullptr;
+	BindlessBDATable* bufferTable = nullptr;
 
-	AtmosphereState*                 atmosphereState = nullptr;
-	const WorldProbePush*            worldProbePush = nullptr;
+	AtmosphereState* atmosphereState = nullptr;
+	const WorldProbePush* worldProbePush = nullptr;
 
-	const Scene*                     scene       = nullptr;
-	const RD::RenderStateInfo*       frameState  = nullptr;
-	const Swapchain*                 swapchain   = nullptr;
+	const Scene* scene = nullptr;
+	const RD::RenderStateInfo* frameState = nullptr;
+	const Swapchain* swapchain = nullptr;
 
-	const NRDContext* NRDReflect         = nullptr;
-	const NRDContext* NRDShadow          = nullptr;
-	DescriptorManager* descriptors       = nullptr;
-	const PipelineManager* pipelines     = nullptr;
+	const NRDContext* NRDReflect = nullptr;
+	const NRDContext* NRDShadow = nullptr;
+	OpacityMicromapSystem* opacityMicromaps = nullptr;
+	DescriptorManager* descriptors = nullptr;
+	const PipelineManager* pipelines = nullptr;
 
 	std::vector<RD::Renderer_Pipeline> declaredPipelines;
 

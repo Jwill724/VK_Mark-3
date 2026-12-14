@@ -21,10 +21,6 @@ const vec3  REFLECT_HIT_DIST_PARAMS        = vec3(3.0, 0.1, 20.0);
 const float REFLECT_MOTION_INFINITE_NORM   = 0.99;
 const float REFLECT_MOTION_INFINITE_DIST   = 10000.0;
 
-#ifndef SSS_FIRST_FAR_CASCADE
-#define SSS_FIRST_FAR_CASCADE 1u
-#endif
-
 #define TILE_DIM 16u
 
 const uint  WG_THREADS       = TILE_DIM * TILE_DIM;
@@ -42,6 +38,7 @@ layout(push_constant) uniform TileShadePush
 	vec2 halfTexel;
 	uint specularID;
 	uint brdfID;
+	uint shadowSTBNID;
 	float oitDepthScale;
 	float bounceFeedback;
 	float giIntensity;
@@ -65,10 +62,24 @@ shared vec4 sDiffuseRadiance[WG_THREADS];
 shared vec2 sShadingSignal[WG_THREADS];
 
 
+// RT sun shadow source:
+// 0 = SIGMA output
+// 1 = raw base visibility (fully lit / any occlusion)
+// 2 = raw penumbra radius in pixels (white = RT_SHADOW_DEBUG_RADIUS_WHITE_PX or more)
+// 3 = hit distance check: white = lit, grey = normal hit, black = hit closer than RT_SHADOW_DEBUG_NEAR_HIT_M
+// 4 = raw visible fraction before SIGMA
+#define RT_SHADOW_DEBUG_VIEW 0
+
+const float RT_SHADOW_DEBUG_RADIUS_WHITE_PX    = 8.0;
+const float RT_SHADOW_DEBUG_NEAR_HIT_M         = 0.10;
+const float RT_SHADOW_DEBUG_SUN_ANGULAR_RADIUS = 0.00465;
+
 float evaluateFlashlightVisibility(
 	LocalLight light, SceneData scene,
 	vec3 worldPos, vec3 geometricNormalWS,
 	float NdotL, mat2 shadowHash);
+
+float loadRTSunShadow(SceneData scene, ivec2 pixel, float viewDepth);
 
 void main()
 {
@@ -232,9 +243,8 @@ void main()
 			scene,
 			scene.renderTargetIDs.rtgiDenoisedID,
 			scene.renderTargetIDs.rtgiDenoisedSh1ID,
-			screenspace_uv,
+			ivec2(gid),
 			pc.halfTexel,
-			viewDepth,
 			rtgiSh0,
 			rtgiSh1);
 
@@ -242,25 +252,11 @@ void main()
 		NRD_SG rtgiSg     = REBLUR_BackEnd_UnpackSh(rtgiSh0, rtgiSh1.xyz);
 		vec3 rtgiRadiance = NRD_SG_ResolveDiffuse(rtgiSg, N, opaqueSurface.V, rough) * invPreExposure;
 
-		// ------------------------------------------------------- Rough specular
-		// Lobes past the RT reflection cutoff take their incident light from the RTGI signal
-		// resolved along R: occluded per pixel and consistent with the diffuse, unlike the
-		// unoccluded prefiltered atmosphere scaled by a low-frequency visibility.
-		vec3 R = reflect(-opaqueSurface.V, N);
-
-		float horizon = saturate(1.0 + dot(R, geometricNormalWS));
-
-		vec3 roughSpecularIncident =
-			NRD_SG_ResolveDiffuse(rtgiSg, R, opaqueSurface.V, rough) *
-			(invPreExposure * pc.giIntensity * horizon * horizon);
-
 		// ------------------------------------------------------------- Sun
 		float contactShadows = 1.0;
 		if (DBG(enableSSS) && DBG(enableShadows))
 		{
-			bool rtSun = (debug.sunShadowFilter == SUN_SHADOW_FILTER_RT_SOFT);
-			if (!rtSun || viewDepth > 50.0)
-				contactShadows = SampleTexture(scene.renderTargetIDs.ssContactShadowsID, screenspace_uv).r;
+			contactShadows = SampleTexture(scene.renderTargetIDs.ssContactShadowsID, screenspace_uv).r;
 		}
 
 		mat2 shadowHash = createHashTemporal(vec2(gid) + 0.5, scene.temporal.x);
@@ -268,16 +264,30 @@ void main()
 		float shadow = 1.0;
 		if (DBG(enableShadows))
 		{
-			if (debug.sunShadowFilter == SUN_SHADOW_FILTER_RT_SOFT)
+			if (debug.sunShadowFilter == SUN_SHADOW_FILTER_RT)
 			{
-				shadow = SIGMA_BackEnd_UnpackShadow(
-					SampleTextureFetch(scene.renderTargetIDs.rtShadowDenoisedID, ivec2(gid), 0).r);
+				// rtWeight is 1 everywhere unless the raster far field is on.
+				float rtWeight = sunShadowRTWeight(viewDepth);
+
+				float rtShadow = 1.0;
+				if (rtWeight > 0.0)
+					rtShadow = loadRTSunShadow(scene, ivec2(gid), viewDepth);
+
+				float rasterShadow = 1.0;
+				if (rtWeight < 1.0 && !DBG(csmAtlasCached))
+				{
+					rasterShadow = sampleSunShadowCSM(
+						worldPos, geometricNormalWS, L, viewDepth,
+						vec2(gid) + 0.5, SUN_SHADOW_FILTER_PCSS, false, pc.shadowSTBNID);
+				}
+
+				shadow = mix(rasterShadow, rtShadow, rtWeight);
 			}
 			else if (!DBG(csmAtlasCached))
 			{
 				shadow = sampleSunShadowCSM(
 					worldPos, geometricNormalWS, L, viewDepth,
-					vec2(gid) + 0.5, debug.sunShadowFilter, false);
+					vec2(gid) + 0.5, debug.sunShadowFilter, false, pc.shadowSTBNID);
 			}
 		}
 
@@ -333,7 +343,7 @@ void main()
 		{
 			vec4 packed = SampleHalfResBilateral(
 				scene, scene.renderTargetIDs.rtReflectDenoisedID,
-				screenspace_uv, pc.halfTexel, viewDepth);
+				ivec2(gid), pc.halfTexel);
 
 			vec4 spec = REBLUR_BackEnd_UnpackRadianceAndNormHitDist(packed);
 			float fade = 1.0 - smoothstep(pc.reflectRoughFade, pc.reflectRoughCutoff, opaqueSurface.rough);
@@ -353,7 +363,10 @@ void main()
 			(opaqueSurface.F0 * opaqueSurface.brdf.x + opaqueSurface.brdf.y) *
 			opaqueSurface.multiScatter;
 
-		ambientSpecular += roughSpecularIncident * specularMaterial * (1.0 - saturate(rtSpec.a));
+		// Rough lobes past the RT reflection cutoff take the same incident light as the diffuse:
+		// RTGI irradiance resolved at N. Evaluating the L1 SH along a view-dependent direction
+		// only produces a linear gradient across curved surfaces, never reflection detail.
+		ambientSpecular += giRadiance * specularMaterial * (1.0 - saturate(rtSpec.a));
 
 		// --------------------------------------------------------- Compose
 		vec3 direct = sunDiffuse + sunSpecular * (1.0 - rtSpec.a);
@@ -553,4 +566,28 @@ float evaluateFlashlightVisibility(
 	);
 
 	return cookie * visibility;
+}
+
+float loadRTSunShadow(SceneData scene, ivec2 pixel, float viewDepth)
+{
+#if RT_SHADOW_DEBUG_VIEW == 0
+	vec4 shadowTranslucency = SIGMA_BackEnd_UnpackShadowTranslucency(
+		SampleTextureFetch(scene.renderTargetIDs.rtShadowDenoisedID, pixel, 0));
+	return mix(shadowTranslucency.y, 1.0, shadowTranslucency.x);
+#else
+	float rawPenumbra = SampleTextureFetch(scene.renderTargetIDs.rtShadowPenumbraID, pixel, 0).r;
+	bool  rawLit      = rawPenumbra >= NRD_FP16_MAX;
+
+  #if RT_SHADOW_DEBUG_VIEW == 1
+	return rawLit ? 1.0 : 0.0;
+  #elif RT_SHADOW_DEBUG_VIEW == 2
+	float pixelFootprintWS = viewDepth * 2.0 * abs(scene.tanHalfFov.y) / scene.renderExtentSize.y;
+	return rawLit ? 1.0 : saturate(rawPenumbra / max(pixelFootprintWS, 1e-6) / RT_SHADOW_DEBUG_RADIUS_WHITE_PX);
+  #elif RT_SHADOW_DEBUG_VIEW == 3
+	float rawHitDistance = rawPenumbra * 2.0 / tan(RT_SHADOW_DEBUG_SUN_ANGULAR_RADIUS);
+	return rawLit ? 1.0 : (rawHitDistance < RT_SHADOW_DEBUG_NEAR_HIT_M ? 0.0 : 0.35);
+  #else
+	return SampleTextureFetch(scene.renderTargetIDs.rtShadowTranslucencyID, pixel, 0).y;
+  #endif
+#endif
 }

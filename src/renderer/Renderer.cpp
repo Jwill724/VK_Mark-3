@@ -92,7 +92,7 @@ void Renderer::Init(
 		RD::AntiAliasingMethod::AA_TAA_CAS,
 		RD::GIMethod::RTGI, // Dont't turn this off, bad things might happen.
 		RD::ShadowQuality::High,
-		RD::SunShadowFilter::RT_SOFT,
+		RD::SunShadowFilter::RT,
 		ProfilerViewOn,
 		SettingsTabOn);
 
@@ -190,6 +190,8 @@ void Renderer::Init(
 
 	ResetLuminanceValues();
 
+	m_rtHitQueueLayout.Update(m_renderExtent.Width(), m_renderExtent.Height());
+
 	// Independent resource owners initialize concurrently. Keep each table's
 	// internal insertion/allocation order serial within its own job.
 	jobSystem.SubmitJob([this](ThreadContext&) {
@@ -238,6 +240,11 @@ void Renderer::Init(
 		m_globalAddressTable.AddGPUBufferToAddressTable(
 			RD::Renderer_Buffer::DrawBinKeys,
 			GPU_BYTES_DRAW_BIN_KEYS,
+			m_allocator);
+
+		m_globalAddressTable.AddGPUBufferToAddressTable(
+			RD::Renderer_Buffer::RTHitQueue,
+			m_rtHitQueueLayout.totalBytes,
 			m_allocator);
 
 		m_luminanceReadbackBuffer = m_allocator.AllocateBuffer({
@@ -383,6 +390,9 @@ void Renderer::Init(
 		m_renderExtent,
 		NRDContext::DenoiserMode::Shadows);
 
+	m_opacityMicromaps.Init(*m_device);
+	m_profiler.opacityMicromapStatus = m_opacityMicromaps.GetStatus();
+
 	jobSystem.SubmitJob([&](ThreadContext& threadCtx) {
 		auto cmdGfxPool = m_device->GetThreadCommandPool(threadCtx.threadID, QueueType::Graphics);
 		m_device->RecordDeferredCommand([&](VkCommandBuffer cmd)
@@ -438,7 +448,12 @@ void Renderer::Init(
 	uint32_t hilbertCurveID = m_bindlessImageTable.GetStaticTexture(RD::Renderer_Texture::HilbertCurveLut).m_bindlessID;
 	m_profiler.ssgiSettings.hilbertLutID = hilbertCurveID;
 	m_profiler.reflectPush.hilbertLutID = hilbertCurveID;
-	m_profiler.rtShadowPush.shadowStbnID = m_bindlessImageTable.GetStaticTexture(RD::Renderer_Texture::ShadowSTBN).m_bindlessID;
+
+	const uint32_t shadowSTBNID =
+		m_bindlessImageTable.GetStaticTexture(RD::Renderer_Texture::ShadowSTBN).m_bindlessID;
+
+	forwardPush.shadowSTBNID = shadowSTBNID;
+	m_profiler.rtShadowPush.shadowSTBNID = shadowSTBNID;
 
 	m_profiler.celestialSettings.moonAlbedoTextureID =
 		m_bindlessImageTable.GetStaticTexture(RD::Renderer_Texture::MoonAlbedo).m_bindlessID;
@@ -666,7 +681,24 @@ void Renderer::UpdateRendererContext(GLFWwindow* window)
 
 	frameCtx.FlagInstanceInputUpload(instanceUploadNeeded);
 
-	const bool rtDirty = instanceUploadNeeded || scene.HasDynamicTransformChanges();
+	// Opacity micromaps: runtime toggle, deferred rebuild and transient cleanup.
+	{
+		if (m_profiler.opacityMicromapRebuildRequested)
+		{
+			m_profiler.opacityMicromapRebuildRequested = false;
+			QueueOpacityMicromapBuild();
+		}
+
+		m_opacityMicromaps.SetEnabled(m_profiler.opacityMicromapSettings.enabled);
+		m_opacityMicromaps.Update(m_allocator, m_framesInFlight);
+		m_profiler.opacityMicromapStatus = m_opacityMicromaps.GetStatus();
+	}
+
+	// A pending OMM build or address swap changes BLAS addresses, so every frame's TLAS rebuilds.
+	const bool rtDirty =
+		instanceUploadNeeded ||
+		scene.HasDynamicTransformChanges() ||
+		m_opacityMicromaps.HasPendingWork();
 
 	if (rtDirty)
 	{
@@ -764,6 +796,17 @@ void Renderer::UpdateRendererContext(GLFWwindow* window)
 
 		rtShadowPush.rayCapacity = m_rtRayListLayout.capacities[RD::RT_RAY_SLOT_SHADOW];
 		rtShadowPush.rayBase = m_rtRayListLayout.bases[RD::RT_RAY_SLOT_SHADOW];
+
+		// Raster far field: rays stop at the RT range. 0 = unlimited.
+		const auto& rtSunShadows = m_profiler.rtSunShadows;
+
+		rtShadowPush.maxReceiverDistance = rtSunShadows.rasterFarField
+			? std::max(rtSunShadows.rtRange, 1.0f)
+			: 0.0f;
+		rtShadowPush.penumbraRays = std::clamp(rtSunShadows.penumbraRays, 1u, RD::RT_SHADOW_MAX_PENUMBRA_RAYS);
+		rtShadowPush.refineMaxRadiusPx = std::max(rtSunShadows.refineMaxRadiusPx, 0.0f);
+		rtShadowPush.refineVariationLow = std::clamp(rtSunShadows.refineVariationLow, 0.0f, 1.0f);
+		rtShadowPush.refineVariationHigh = std::clamp(rtSunShadows.refineVariationHigh, rtShadowPush.refineVariationLow, 1.0f);
 	}
 
 	// RT reflection push
@@ -777,6 +820,10 @@ void Renderer::UpdateRendererContext(GLFWwindow* window)
 		reflectPush.screenRayBase = m_rtRayListLayout.bases[RD::RT_RAY_SLOT_REFLECT_SCREEN];
 
 		ASSERT(m_rtRayListLayout.capacities[RD::RT_RAY_SLOT_REFLECT_SCREEN] == reflectPush.rayCapacity);
+
+		ASSERT(reflectPush.rayCapacity <= m_rtHitQueueLayout.capacity,
+			"Reflection ray capacity %u exceeds the RTHitQueue capacity %u.",
+			reflectPush.rayCapacity, m_rtHitQueueLayout.capacity);
 	}
 
 	// RTGI push
@@ -786,7 +833,8 @@ void Renderer::UpdateRendererContext(GLFWwindow* window)
 		rtgiPush.halfResSize = halfResSize;
 		rtgiPush.rayBase = m_rtRayListLayout.bases[RD::RT_RAY_SLOT_GI];
 		rtgiPush.rayCapacity = m_rtRayListLayout.capacities[RD::RT_RAY_SLOT_GI];
-		rtgiPush.shadow = rtShadowPush.shadow;
+
+		CopySunBasis(rtgiPush.shadow, rtShadowPush.shadow);
 
 		// Caps ReSTIR temporal M while the sun moves so old-sun reservoirs are replaced quickly.
 		const bool sunMoving = sunAngleDeg > 0.01f || sunColorDelta > 0.01f;
@@ -794,6 +842,10 @@ void Renderer::UpdateRendererContext(GLFWwindow* window)
 		rtgiPush.flags = sunMoving
 			? (rtgiPush.flags | RTGI_FLAG_LIGHTING_MOVE)
 			: (rtgiPush.flags & ~RTGI_FLAG_LIGHTING_MOVE);
+
+		ASSERT(rtgiPush.rayCapacity <= m_rtHitQueueLayout.capacity,
+			"RTGI ray capacity %u exceeds the RTHitQueue capacity %u.",
+			rtgiPush.rayCapacity, m_rtHitQueueLayout.capacity);
 	}
 
 	// World probe trace push
@@ -830,6 +882,23 @@ void Renderer::UpdateRendererContext(GLFWwindow* window)
 	debug.volShadowRefresh = scene.IsVolumetricShadowRefreshPending() ? 1u : 0u;
 
 	debug.giShadowRefresh = scene.HasGIShadowWork() ? 1u : 0u;
+
+	// RT sun shadows: with the raster far field on, rays end at rtShadowNearDistance and the
+	// cascades fade in over the blend band. 0 = RT everywhere (no cascades).
+	{
+		const auto& rtSunShadows = m_profiler.rtSunShadows;
+
+		if (rtSunShadows.rasterFarField)
+		{
+			debug.rtShadowNearDistance = std::max(rtSunShadows.rtRange, 1.0f);
+			debug.rtShadowBlendBand = std::clamp(rtSunShadows.blendBand, 0.5f, debug.rtShadowNearDistance);
+		}
+		else
+		{
+			debug.rtShadowNearDistance = 0.0f;
+			debug.rtShadowBlendBand = 0.0f;
+		}
+	}
 
 	m_renderGraphState.UpdateToggles(debug);
 	m_renderGraphState.UpdateTemporal(
@@ -914,6 +983,11 @@ void Renderer::UpdateRendererContext(GLFWwindow* window)
 		if (nrdActive && m_renderGraphState.RTShadowsEnabled())
 			shadowMask |= NRDContext::ACTIVE_SHADOW;
 
+		// With the raster far field on, only the RT range is denoised (small margin for SIGMA's spatial taps).
+		m_nrdShadowContext.SetDenoisingRange(m_renderGraphState.RTShadowsRasterFarField()
+			? m_profiler.debugToggles.rtShadowNearDistance * 1.05f
+			: 0.0f);
+
 		m_nrdReflectContext.SetFrameSettings(
 			sceneData,
 			m_bindlessImageTable,
@@ -982,6 +1056,7 @@ void Renderer::UpdateRendererContext(GLFWwindow* window)
 		.swapchain = &m_swapchain,
 		.NRDReflect = &m_nrdReflectContext,
 		.NRDShadow = &m_nrdShadowContext,
+		.opacityMicromaps = &m_opacityMicromaps,
 		.descriptors = m_descriptorManager.get(),
 		.pipelines = m_pipelineManager.get()
 	};
@@ -1629,6 +1704,7 @@ void Renderer::UpdateDisplayExtent(Extents2D newWindowExtent, JobSystem& jobSyst
 		m_swapchain.GetImageCount());
 
 	m_rtRayListLayout.Update(width, height);
+	m_rtHitQueueLayout.Update(width, height);
 	m_clusterBufferSizes.UpdateClusterBufferSizes(width, height);
 
 	m_renderGraph.SetRenderExtent(m_renderExtent);
@@ -1686,6 +1762,15 @@ void Renderer::UpdateDisplayExtent(Extents2D newWindowExtent, JobSystem& jobSyst
 			static_cast<glm::vec4*>(mappedData),
 			m_luminanceBufferSize / sizeof(glm::vec4));
 	}
+
+	m_globalAddressTable.ClearGPUAddressBuffer(
+		RD::Renderer_Buffer::RTHitQueue,
+		m_allocator);
+
+	m_globalAddressTable.AddGPUBufferToAddressTable(
+		RD::Renderer_Buffer::RTHitQueue,
+		m_rtHitQueueLayout.totalBytes,
+		m_allocator);
 
 	const size_t addressTableBytes = m_globalAddressTable.GPU_ADDRESS_TABLE_SIZE_GPU_BYTES;
 	ASSERT(addressTableBytes <= 65536u && (addressTableBytes % 4u) == 0u,
@@ -1950,12 +2035,22 @@ void Renderer::RecordRenderCommand(JobSystem& jobSystem)
 
 void Renderer::UpdateShadowMode()
 {
+	const bool rtSunShadows = RD::IsRTSunShadowFilter(m_profiler.debugToggles.sunShadowFilter);
+	const bool rasterFarField = rtSunShadows && m_profiler.rtSunShadows.rasterFarField;
+
+	// Turning on the RT raster far field drops the cascades to medium quality; the editor can raise it after.
+	if (rasterFarField && !m_bLastRTRasterFarField)
+		m_profiler.shadowQuality = RD::ShadowQuality::Medium;
+
+	m_bLastRTRasterFarField = rasterFarField;
+
 	// Physical CSM residency follows the CURRENT requested shadow mode,
 	// not the previous frame's RenderStateInfo.
+	// RT without the raster far field releases the atlas.
 	const bool wantsRTShadows =
 		m_profiler.debugToggles.enableShadows != 0u &&
-		m_profiler.debugToggles.sunShadowFilter ==
-		static_cast<uint32_t>(RD::SunShadowFilter::RT_SOFT);
+		rtSunShadows &&
+		!rasterFarField;
 
 	const bool csmAtlasCached = m_bindlessImageTable.IsShadowAtlasCached();
 
@@ -2016,6 +2111,8 @@ void Renderer::UnloadAllScenes()
 	m_materials.clear();
 	m_materialFlagsIDs.clear();
 	m_blasAddresses.clear();
+	m_opacityMicromaps.Shutdown(m_allocator);
+	m_opacityMicromapCandidates.clear();
 	m_globalAddressTable.ClearAssetBuffers(m_allocator);
 	m_profiler.assetCounts.Clear();
 
@@ -2035,6 +2132,8 @@ void Renderer::Cleanup()
 
 	m_nrdReflectContext.Shutdown(m_device->GetContext().device, m_allocator);
 	m_nrdShadowContext.Shutdown(m_device->GetContext().device, m_allocator);
+
+	m_opacityMicromaps.Shutdown(m_allocator);
 
 	for (auto as : m_blasHandles)
 		vkDestroyAccelerationStructureKHR(m_device->GetContext().device, as, nullptr);

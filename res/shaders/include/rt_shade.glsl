@@ -175,6 +175,11 @@ const float RT_GI_HIT_MIN_WEIGHT      = 0.3;
 const float RT_GI_PROBE_LEAK_BIAS     = 0.75;
 const bool  RT_GI_PROBE_HIT_OCCLUSION = false;
 
+const float RT_GI_PIXEL_SUN_CONTACT_LENGTH = 1.0;  // metres traced after the GI shadow map says lit
+const float RT_GI_PIXEL_SUN_LEAK_BIAS      = 0.5;
+const float RT_GI_SKY_RAY_SPACINGS         = 2.0;  // fallback sky ray length in covering probe spacings
+
+
 float rtGILeakFilter(float visibility, float bias)
 {
 	return saturate((visibility - bias) / (1.0 - bias));
@@ -207,9 +212,7 @@ vec3 rtShadeDiffuseGI(
 
 	bool pixelHit = hitMode == RT_GI_HIT_PIXEL;
 
-	// Rule: emission never enters the world probe cache. Probes are point samples interpolated
-	// across a cell, so a nearby emitter's solid angle and inverse-square irradiance get smeared
-	// over the whole cell. Emitters reach GI only through per-pixel near-field rays.
+	// Rule: emission never enters the world probe cache. Emitters reach GI only through per-pixel near-field rays.
 	vec3 radiance = pixelHit ? s.emissive : vec3(0.0);
 
 	float bias = rtSurfaceBias(
@@ -223,15 +226,29 @@ vec3 rtShadeDiffuseGI(
 
 	if (sun.NdotL > 0.0)
 	{
-		// Pixel hits are seen directly in RTGI and always trace; probe hits use the map where it
-		// has a valid, current tile.
-		float sunVisibility = pixelHit
-			? -1.0
-			: giShadowVisibility(s.position, facingGeoNormal, L);
+		float mapVisibility = giShadowVisibility(s.position, facingGeoNormal, L);
+		float sunVisibility = 0.0;
 
-		sunVisibility = sunVisibility < 0.0
-			? rtVisibleGI(shadowOrigin, L, p.shadow.rayTMin, p.shadow.rayTMax)
-			: rtGILeakFilter(sunVisibility, RT_GI_PROBE_LEAK_BIAS);
+		if (mapVisibility < 0.0)
+		{
+			sunVisibility = rtVisibleGI(shadowOrigin, L, p.shadow.rayTMin, p.shadow.rayTMax);
+		}
+		else if (pixelHit)
+		{
+			// Map resolves distant occluders; a short ray restores contact detail below the map's texel size.
+			sunVisibility = rtGILeakFilter(mapVisibility, RT_GI_PIXEL_SUN_LEAK_BIAS);
+
+			if (sunVisibility > 0.0)
+			{
+				sunVisibility *= rtVisibleGI(
+					shadowOrigin, L, p.shadow.rayTMin,
+					min(p.shadow.rayTMax, RT_GI_PIXEL_SUN_CONTACT_LENGTH));
+			}
+		}
+		else
+		{
+			sunVisibility = rtGILeakFilter(mapVisibility, RT_GI_PROBE_LEAK_BIAS);
+		}
 
 		radiance += sun.diffuse * sunVisibility;
 	}
@@ -258,15 +275,15 @@ vec3 rtShadeDiffuseGI(
 
 	WPLighting wp = wpSampleCascadesWith(s.position, hs.N, facingGeoNormal, false, sampleParams);
 
+	float coveringSpacing = wpBlendedCoveringSpacing(s.position);
+
 	// Probe sky and bounce are E / PI, normalized over the probes that passed visibility.
 	float coverage = wp.valid ? clamp(wp.coverage, 0.0, 1.0) : 0.0;
 	float skyTrust = coverage;
 
 	if (pixelHit || RT_GI_PROBE_HIT_OCCLUSION)
 	{
-		skyTrust *= rtGIHitDistanceOcclusion(
-			hitDistance,
-			wpBlendedCoveringSpacing(s.position));
+		skyTrust *= rtGIHitDistanceOcclusion(hitDistance, coveringSpacing);
 	}
 
 	vec3 probeSky    = max(wp.sky, vec3(0.0)) * skyTrust;
@@ -281,9 +298,20 @@ vec3 rtShadeDiffuseGI(
 
 		if (dot(skyDirection, facingGeoNormal) > 0.0)
 		{
+			// The ray only has to resolve occlusion the probes cannot (under ~1 spacing).
+			// Past its end, the probes' sky visibility carries the far field.
+			float skyRayLength = wp.valid
+				? min(p.shadow.rayTMax, coveringSpacing * RT_GI_SKY_RAY_SPACINGS)
+				: p.shadow.rayTMax;
+
+			float farSkyVisibility = wp.valid
+				? clamp(wp.skyVisibility, 0.0, 1.0)
+				: 1.0;
+
 			skyFallback =
 				rtSampleSky(skyDirection, 1.0, 0u) *
-				rtVisibleGI(shadowOrigin, skyDirection, p.shadow.rayTMin, p.shadow.rayTMax);
+				farSkyVisibility *
+				rtVisibleGI(shadowOrigin, skyDirection, p.shadow.rayTMin, skyRayLength);
 		}
 	}
 

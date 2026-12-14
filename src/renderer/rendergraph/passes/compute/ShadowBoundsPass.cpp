@@ -28,7 +28,7 @@ void RegisterShadowBoundsPass(RenderGraph& graph)
 						return
 							ctx.frameState->IsShadowsOn() &&
 							!ctx.frameState->IsCSMAtlasCached() &&
-							!ctx.frameState->RTShadowsEnabled() &&
+							ctx.frameState->CSMRasterEnabled() &&
 							ctx.frameState->InstancesActive();
 					})
 
@@ -47,7 +47,7 @@ void RegisterShadowBoundsPass(RenderGraph& graph)
 
 						const auto& shadowBoundsBuffer = ctx.frameCtx->GetGPUBuffer(RD::Renderer_Buffer::ShadowCullData);
 
-						pass.scope = ComputeScope{{ 1u, 1u }, { WORKGROUP_NONE }};
+						pass.scope = ComputeScope{ { 1u, 1u }, { WORKGROUP_NONE } };
 						auto& pso = std::get<ComputeScope>(pass.scope);
 						pso.UpdateWorkgroups(WORKGROUP_1, true);
 

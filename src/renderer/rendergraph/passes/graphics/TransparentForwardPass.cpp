@@ -29,7 +29,7 @@ void RegisterTransparentForwardPass(RenderGraph& graph)
 					RD::ImageAccess::DepthRead,
 					[](const RD::RenderStateInfo& state)
 					{
-						return state.IsShadowsOn() && !state.RTShadowsEnabled();
+						return state.CSMRasterEnabled();
 					})
 
 				.ReadResource(

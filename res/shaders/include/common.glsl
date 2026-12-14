@@ -33,7 +33,7 @@ const uint AA_TAA_CAS = 2u;
 
 const uint SUN_SHADOW_FILTER_PCF              = 0u;
 const uint SUN_SHADOW_FILTER_PCSS             = 1u;
-const uint SUN_SHADOW_FILTER_RT_SOFT          = 2u;
+const uint SUN_SHADOW_FILTER_RT               = 2u;
 
 const uint OFF   = 0u;
 const uint VBAO  = 1u;
@@ -476,15 +476,31 @@ float hash(vec2 p) {
 	return float((u.x ^ u.y) * 3141592653u) / 4294967295.0;
 }
 
-float createPhase(vec2 pixelCoord)
+const uint  TEMPORAL_NOISE_FRAME_WRAP = 1024u;
+const float GOLDEN_RATIO_FRACT        = 0.61803398875;
+const float PLASTIC_RATIO_FRACT       = 0.75487766625;
+
+float temporalFrame(uint frameIndex)
 {
-	return interleavedGradientNoise(pixelCoord) * TWO_PI;
+	return float(frameIndex & (TEMPORAL_NOISE_FRAME_WRAP - 1u));
 }
 
 float createPhaseTemporal(vec2 pixelCoord, uint frameIndex)
 {
-	vec2 jitteredPixel = pixelCoord + float(frameIndex) * vec2(1.618033988, 1.324717957);
-	return interleavedGradientNoise(jitteredPixel) * TWO_PI;
+	float spatial = interleavedGradientNoise(pixelCoord);
+	return fract(spatial + temporalFrame(frameIndex) * GOLDEN_RATIO_FRACT) * TWO_PI;
+}
+
+// .yx swaps IGN's gradient axis; offsetting the input only shifts the same pattern by a constant.
+float createJitterTemporal(vec2 pixelCoord, uint frameIndex)
+{
+	float spatial = interleavedGradientNoise(pixelCoord.yx);
+	return fract(spatial + temporalFrame(frameIndex) * PLASTIC_RATIO_FRACT);
+}
+
+float createPhase(vec2 pixelCoord)
+{
+	return interleavedGradientNoise(pixelCoord) * TWO_PI;
 }
 
 mat2 phaseToRotation(float ang)
@@ -593,6 +609,8 @@ struct ShadowCSM {
 	vec4 pcss;
 	// x = contactOffsetTexels, y = offsetGapFraction, z = tan(sunAngularRadius) unscaled
 	vec4 pcssBias;
+	// Shadow LOD per cascade: 0 = shadowLod0, 1 = shadowLod1, 2 = shadowLod2
+	uvec4 cascadeShadowLod;
 };
 
 struct ShadowCullData {
@@ -674,7 +692,8 @@ struct DebugToggles
 
 	float purkinjeStrength;
 	uint giShadowRefresh;
-	uint pad0[2];
+	float rtShadowNearDistance;
+	float rtShadowBlendBand;
 };
 
 bool uintBool(uint x) { return x != 0u; }
@@ -709,6 +728,23 @@ layout(set = GLOBAL_SET, binding = GLOBAL_BINDING_DEBUG_INLINE, scalar) uniform 
 };
 
 DebugToggles getDebugToggles() { return debug; }
+
+// RT sun shadows with the raster far field on: rays stop at rtShadowNearDistance
+// and the last cascades shade past it. rtShadowNearDistance = 0 means RT everywhere.
+bool sunShadowRasterFarField()
+{
+	return debug.sunShadowFilter == SUN_SHADOW_FILTER_RT && debug.rtShadowNearDistance > 0.0;
+}
+
+// 1 inside the RT range, fading to 0 across the blend band where the cascades take over.
+float sunShadowRTWeight(float viewDepth)
+{
+	if (debug.rtShadowNearDistance <= 0.0) return 1.0;
+
+	float rtEnd   = debug.rtShadowNearDistance;
+	float rtStart = max(rtEnd - debug.rtShadowBlendBand, 0.0);
+	return 1.0 - smoothstep(rtStart, rtEnd, viewDepth);
+}
 
 bool IsTAAEnabled() { return debug.aaMode != AA_OFF; }
 
@@ -843,6 +879,11 @@ layout(set = FRAME_SET, binding = FRAME_BINDING_CSM) uniform ShadowUBO {
 	ShadowCSM csm;
 };
 ShadowCSM getShadowCSM() { return csm; }
+
+uint cascadeShadowLodIndex(uint cascadeIndex)
+{
+	return LOD_IDX_SHADOW0 + min(csm.cascadeShadowLod[min(cascadeIndex, 3u)], 2u);
+}
 
 layout(set = FRAME_SET, binding = FRAME_BINDING_CLUSTERED) uniform ClusteredUBO {
 	ClusteredData clusteredData;

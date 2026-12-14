@@ -76,20 +76,20 @@ vec3 debugDisplayRadiance(vec3 exposedRadiance)
 	return clamp(TonemapGT(scaled), vec3(0.0), vec3(1.0));
 }
 
-NRD_SG loadRTGISignal(SceneData scene, uint sh0ID, uint sh1ID, vec2 uv, float viewDepth)
+NRD_SG loadRTGISignal(SceneData scene, uint sh0ID, uint sh1ID, ivec2 px)
 {
 	vec4 sh0;
 	vec4 sh1;
 
-	SampleHalfResBilateralPair(scene, sh0ID, sh1ID, uv, pc.halfTexel, viewDepth, sh0, sh1);
+	SampleHalfResBilateralPair(scene, sh0ID, sh1ID, px, pc.halfTexel, sh0, sh1);
 
 	return REBLUR_BackEnd_UnpackSh(sh0, sh1.xyz);
 }
 
 // Exposed incident diffuse, matching the rtgiRadiance * giIntensity term in opaque lighting.
-vec3 resolveRTGIIncident(SceneData scene, DebugSurface surface, uint sh0ID, uint sh1ID, vec2 uv)
+vec3 resolveRTGIIncident(SceneData scene, DebugSurface surface, uint sh0ID, uint sh1ID, ivec2 px)
 {
-	NRD_SG signal = loadRTGISignal(scene, sh0ID, sh1ID, uv, surface.viewDepth);
+	NRD_SG signal = loadRTGISignal(scene, sh0ID, sh1ID, px);
 	return NRD_SG_ResolveDiffuse(signal, surface.N, surface.V, surface.rough) * pc.giIntensity;
 }
 
@@ -292,7 +292,7 @@ void main()
 					scene, surface,
 					scene.renderTargetIDs.rtgiRadianceID,
 					scene.renderTargetIDs.rtgiRadianceSh1ID,
-					uv));
+					px));
 				break;
 			}
 
@@ -308,8 +308,7 @@ void main()
 					scene,
 					scene.renderTargetIDs.rtgiDenoisedID,
 					scene.renderTargetIDs.rtgiDenoisedSh1ID,
-					uv,
-					surface.viewDepth);
+					px);
 
 				float hitDistance = REBLUR_GetHitDist(
 					signal.normHitDist, surface.viewDepth, NRD_DIFFUSE_HIT_DIST_PARAMS, 1.0);
@@ -360,7 +359,7 @@ void main()
 				}
 
 				vec4 packedReflection = SampleHalfResBilateral(
-					scene, scene.renderTargetIDs.rtReflectDenoisedID, uv, pc.halfTexel, surface.viewDepth);
+					scene, scene.renderTargetIDs.rtReflectDenoisedID, px, pc.halfTexel);
 
 				float normHitDist = packedReflection.w;
 

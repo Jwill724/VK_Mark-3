@@ -95,26 +95,6 @@ vec3 radianceHashRandom3(uint seed)
 	return vec3(uvec3(first, second, third) >> 8u) / 16777216.0;
 }
 
-// Random axis + random angle (Rodrigues). One rotation per frame for every pixel, so the octant
-// boundaries move between frames instead of locking to axis-aligned geometry.
-vec3 radianceHashRotateDirection(vec3 direction, vec3 random)
-{
-	float phi      = TWO_PI * random.x;
-	float cosTheta = random.y * 2.0 - 1.0;
-	float sinTheta = sqrt(max(1.0 - cosTheta * cosTheta, 0.0));
-
-	vec3 axis = vec3(cos(phi) * sinTheta, sin(phi) * sinTheta, cosTheta);
-
-	float angle    = TWO_PI * random.z;
-	float cosAngle = cos(angle);
-	float sinAngle = sin(angle);
-
-	return
-		direction * cosAngle +
-		cross(axis, direction) * sinAngle +
-		axis * (dot(axis, direction) * (1.0 - cosAngle));
-}
-
 // Dominant axis and sign, 0..5. Keeps the two faces of a corner out of each other's bins.
 uint radianceHashNormalBucket(vec3 normal)
 {
@@ -125,6 +105,19 @@ uint radianceHashNormalBucket(vec3 normal)
 		: (magnitude.y >= magnitude.z ? 1u : 2u);
 
 	return axis * 2u + (normal[axis] < 0.0 ? 1u : 0u);
+}
+
+// Per-pixel bounded perturbation before bucketing (the direction/normal analogue of the
+// position jitter). Bucket boundaries become a dithered band the spatial filter resolves,
+// instead of a fixed seam or a whole-screen per-frame jump. Max deviation ~20 degrees, so
+// axis-aligned faces (45 degrees from any cube-face boundary) never change normal bucket.
+const float RADIANCE_HASH_BUCKET_JITTER = 0.35;
+
+vec3 radianceHashJitterBucketVector(vec3 vector, uint seed)
+{
+	vec3 offset = radianceHashRandom3(seed) * 2.0 - 1.0;
+
+	return normalize(vector + offset * RADIANCE_HASH_BUCKET_JITTER);
 }
 
 // Listing 8.3. origin is the primary surface, direction and hitT describe the sample.
@@ -162,21 +155,24 @@ bool radianceHashComputeKey(
 		radianceHashCombine(radianceHashPcg(cellKey.x), cellKey.y),
 		cellKey.z);
 
+	// Per-pixel bounded jitter on both bucket vectors (see radianceHashJitterBucketVector).
+	vec3 bucketDirection = direction;
+	vec3 bucketNormal    = normal;
+
 	if ((params.flags & RADIANCE_HASH_FLAG_JITTER_DIRECTION) != 0u)
 	{
-		direction = radianceHashRotateDirection(
-			direction,
-			radianceHashRandom3(radianceHashPcg(params.frameIndex)));
+		bucketDirection = radianceHashJitterBucketVector(direction, radianceHashCombine(params.jitterSeed, 1u));
+		bucketNormal    = radianceHashJitterBucketVector(normal,    radianceHashCombine(params.jitterSeed, 2u));
 	}
 
 	uint directionBucket =
-		uint(direction.x > 0.0) |
-		(uint(direction.y > 0.0) << 1u) |
-		(uint(direction.z > 0.0) << 2u);
+		uint(bucketDirection.x > 0.0) |
+		(uint(bucketDirection.y > 0.0) << 1u) |
+		(uint(bucketDirection.z > 0.0) << 2u);
 
 	if ((params.flags & RADIANCE_HASH_FLAG_NORMAL_BUCKET) != 0u)
 	{
-		directionBucket |= radianceHashNormalBucket(normal) << 3u;
+		directionBucket |= radianceHashNormalBucket(bucketNormal) << 3u;
 	}
 
 	key = radianceHashCombine(positionBucket, directionBucket);

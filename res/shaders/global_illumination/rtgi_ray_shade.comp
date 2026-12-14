@@ -1,0 +1,109 @@
+#version 460
+
+#extension GL_GOOGLE_include_directive : require
+
+#include "../include/rtgi_ray_sort.glsl"
+#include "../include/textures.glsl"
+
+// ReSTIR GI stage 2b: indirect over the deferred hit count, lane i shades the i-th record in
+// material order and finishes that pixel's candidate. The primary, field distances and RNG seed
+// are rebuilt exactly as rtgi_ray_trace.comp built them.
+
+layout(local_size_x = 64) in;
+
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1, rgba32f) uniform image2D uReservoirSample;
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_2, rgba16f) uniform image2D uReservoirRadiance;
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_3, rgba16f) uniform image2D uReservoirAux;
+
+// Decorrelates from the raygen stage, which already consumed this pixel's base sequence.
+const uint RTGI_RAY_TRACE_SEED_SALT = 0x68E31DA4u;
+
+void main()
+{
+	RTHitQueueBuffer queue = getRTHitQueueBuffer();
+
+	uint hitCount    = min(queue.control.hitCount, gp.rayCapacity);
+	uint sortedIndex = gl_GlobalInvocationID.x;
+
+	if (sortedIndex >= hitCount)
+		return;
+
+	uint        recordIndex = rtHitLoadSorted(queue, gp.rayCapacity, sortedIndex);
+	RTHitRecord record      = rtHitLoadRecord(queue, recordIndex);
+
+	ivec2 px = ivec2(rtUnpackPixel(rtgiRayPixel(rtHitPathID(record))));
+
+	SceneData sd = getSceneData();
+
+	ivec2 fullExtent = SampleTextureSize(sd.renderTargetIDs.depthResolvedID, 0);
+	ivec2 source     = rtgiSourcePixel(px, fullExtent);
+	vec2  uv         = (vec2(source) + 0.5) / vec2(fullExtent);
+
+	RTGIPrimary primary = rtgiBuildPrimary(
+		SampleTextureFetch(sd.renderTargetIDs.depthResolvedID, source, 0).r,
+		SampleTexelFetch(sd.renderTargetIDs.gBufferNormalMaterialID, source, 0).r,
+		SampleTextureFetch(sd.renderTargetIDs.viewNormalsID, source, 0).rg,
+		uv, sd);
+
+	vec4 pendingRay = imageLoad(uReservoirSample, px);
+	uint flags      = rtgiDecodeCandidateFlags(imageLoad(uReservoirAux, px).w);
+
+	vec3  rayDir    = pendingRay.xyz;
+	float sourcePdf = pendingRay.w;
+
+	float nearDistance     = rtgiNearFieldDistance(primary.position);
+	float emissiveDistance = rtgiFieldDistance(primary.position, RTGI_EMISSIVE_FIELD_SCALE);
+
+	uint rngState = rtgiPixelSeed(px, sd.temporal.x) ^ RTGI_RAY_TRACE_SEED_SALT;
+
+	RTGIHit hit = RTGIHit(
+		rtHitUnpackBary(record.baryPacked),
+		record.hitT,
+		record.instanceID,
+		record.primitiveID,
+		true);
+
+	vec3 hitNormal;
+	vec3 hitRadiance = rtgiShadeHit(hit, primary.rayOrigin, rayDir, emissiveDistance, rngState, hitNormal);
+	vec3 hitPosition = primary.rayOrigin + rayDir * hit.distance;
+
+	RestirGISample candidate = restirEmptySample();
+
+	float freshHitDistance;
+
+	if ((rtHitFlags(record) & RT_HIT_FLAG_GI_FAR) == 0u)
+	{
+		candidate.radiance  = hitRadiance;
+		candidate.position  = hitPosition;
+		candidate.normal    = hitNormal;
+		candidate.isVirtual = false;
+
+		freshHitDistance = hit.distance;
+	}
+	else
+	{
+		vec4  cacheTerm     = imageLoad(uReservoirRadiance, px);
+		float cacheCoverage = cacheTerm.a;
+
+		candidate.radiance = cacheTerm.rgb + hitRadiance * (1.0 - cacheCoverage);
+		candidate.position = primary.rayOrigin + rayDir * nearDistance;
+		candidate.normal   = -rayDir;
+
+		if (cacheCoverage < 0.5)
+		{
+			candidate.position  = hitPosition;
+			candidate.normal    = hitNormal;
+			candidate.isVirtual = false;
+		}
+
+		freshHitDistance = mix(hit.distance, nearDistance, cacheCoverage);
+	}
+
+	candidate.radiance = restirClampRadiance(candidate.radiance, getPreExposure());
+
+	flags &= ~RTGI_CANDIDATE_PENDING_RT;
+
+	imageStore(uReservoirSample, px, rtgiPackCandidateSample(candidate, sourcePdf));
+	imageStore(uReservoirRadiance, px, rtgiPackCandidateRadiance(candidate));
+	imageStore(uReservoirAux, px, rtgiPackCandidateAux(candidate, freshHitDistance, flags));
+}

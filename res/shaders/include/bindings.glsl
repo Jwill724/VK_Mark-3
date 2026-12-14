@@ -25,67 +25,68 @@ const uint ABT_WorldProbeSummary      = 13u;
 const uint ABT_WorldProbeHits         = 14u;
 const uint ABT_BLASAddresses          = 15u;
 const uint ABT_RTRows                 = 16u;
+const uint ABT_RTHitQueue             = 17u;  // extent sized; shared by RT reflections + RTGI
 
 // --- Frame (written/reset each frame) ---
 
-const uint ABT_WorldProbeFrameInfo    = 17u;
-const uint ABT_WorldProbeCacheInfo    = 18u;
-const uint ABT_DynamicTransforms      = 19u;
-const uint ABT_MotionMatrices         = 20u;
-const uint ABT_Lights                 = 21u;
+const uint ABT_WorldProbeFrameInfo    = 18u;
+const uint ABT_WorldProbeCacheInfo    = 19u;
+const uint ABT_DynamicTransforms      = 20u;
+const uint ABT_MotionMatrices         = 21u;
+const uint ABT_Lights                 = 22u;
 
-const uint ABT_RTInstances            = 22u;
-const uint ABT_RTRayList              = 23u;
+const uint ABT_RTInstances            = 23u;
+const uint ABT_RTRayList              = 24u;
 
-const uint ABT_InstanceVisibility     = 24u;
-const uint ABT_MeshletVisibilityA     = 25u;
-const uint ABT_MeshletVisibilityB     = 26u;
+const uint ABT_InstanceVisibility     = 25u;
+const uint ABT_MeshletVisibilityA     = 26u;
+const uint ABT_MeshletVisibilityB     = 27u;
 
-const uint ABT_VisibleCount           = 27u;
-const uint ABT_VisibleInstances       = 28u;
-const uint ABT_InstanceCursors        = 29u;
-const uint ABT_InstanceStreams        = 30u;
-const uint ABT_DrawInstanceIDs        = 31u;
-const uint ABT_IndirectDrawCounts     = 32u;
-const uint ABT_DrawBins               = 33u;
-const uint ABT_DrawBinCounters        = 34u;
-const uint ABT_ShadowCullData         = 35u;
-const uint ABT_DrawStats              = 36u;
-const uint ABT_DispatchIndirectArgs   = 37u;
-const uint ABT_TaskDispatch           = 38u;
+const uint ABT_VisibleCount           = 28u;
+const uint ABT_VisibleInstances       = 29u;
+const uint ABT_InstanceCursors        = 30u;
+const uint ABT_InstanceStreams        = 31u;
+const uint ABT_DrawInstanceIDs        = 32u;
+const uint ABT_IndirectDrawCounts     = 33u;
+const uint ABT_DrawBins               = 34u;
+const uint ABT_DrawBinCounters        = 35u;
+const uint ABT_ShadowCullData         = 36u;
+const uint ABT_DrawStats              = 37u;
+const uint ABT_DispatchIndirectArgs   = 38u;
+const uint ABT_TaskDispatch           = 39u;
 
-const uint ABT_DebugCounts            = 39u;
-const uint ABT_DebugItems             = 40u;
-const uint ABT_DebugVertex            = 41u;
-const uint ABT_DebugDraw              = 42u;
+const uint ABT_DebugCounts            = 40u;
+const uint ABT_DebugItems             = 41u;
+const uint ABT_DebugVertex            = 42u;
+const uint ABT_DebugDraw              = 43u;
 
 // Light culling
 
-const uint ABT_VisibleLightCount      = 43u;
-const uint ABT_VisibleLightIDs        = 44u;
+const uint ABT_VisibleLightCount      = 44u;
+const uint ABT_VisibleLightIDs        = 45u;
 
 // Clustered shading
 
-const uint ABT_ClusterCounts              = 45u;
-const uint ABT_ClusterOffsets             = 46u;
-const uint ABT_ClusterCursors             = 47u;
-const uint ABT_ClusterLightIDs            = 48u;
-const uint ABT_ClusterTileSliceRanges     = 49u;
-const uint ABT_ClusterScanScratch         = 50u;
-const uint ABT_ClusterTileTransparentNear = 51u;
+const uint ABT_ClusterCounts              = 46u;
+const uint ABT_ClusterOffsets             = 47u;
+const uint ABT_ClusterCursors             = 48u;
+const uint ABT_ClusterLightIDs            = 49u;
+const uint ABT_ClusterTileSliceRanges     = 50u;
+const uint ABT_ClusterScanScratch         = 51u;
+const uint ABT_ClusterTileTransparentNear = 52u;
 
-const uint ABT_VolClusterCounts           = 52u;
-const uint ABT_VolClusterOffsets          = 53u;
-const uint ABT_VolClusterCursors          = 54u;
-const uint ABT_VolClusterLightIDs         = 55u;
+const uint ABT_VolClusterCounts           = 53u;
+const uint ABT_VolClusterOffsets          = 54u;
+const uint ABT_VolClusterCursors          = 55u;
+const uint ABT_VolClusterLightIDs         = 56u;
 
-const uint ABT_ShadowInvalidVolumes       = 56u;
-const uint ABT_ShadowReceiverMask         = 57u;
+const uint ABT_ShadowInvalidVolumes       = 57u;
+const uint ABT_ShadowReceiverMask         = 58u;
 
-const uint ABT_RadianceHashKeys           = 58u;
-const uint ABT_RadianceHashValues         = 59u;
+const uint ABT_RadianceHashKeys           = 59u;
+const uint ABT_RadianceHashValues         = 60u;
 
-const uint ABT_Count                      = 60u;
+const uint ABT_Count                      = 61u;
 
 const uint MAX_SHADOW_INVALID_VOLUMES = 64u;
 
@@ -144,7 +145,7 @@ struct RenderTargetIDs
 	uint viewNormalsID;
 	uint prevViewNormalsID;
 
-	uint shadowInvalidMaskID;
+	uint rtShadowTranslucencyID;
 	uint rtShadowPenumbraID;
 	uint rtShadowDenoisedID;
 	uint nrdShadowNormalRoughnessID;
@@ -208,6 +209,9 @@ struct RenderTargetIDs
 	uint froxelReactiveID;
 
 	uint rtgiHashSlotID;
+
+	int pad0;
+	uint pad1;
 };
 
 // =============================
@@ -276,7 +280,9 @@ const uint INDIRECT_DISPATCH_SLOT_SHADOW_RAYS          = 17u;
 const uint INDIRECT_DISPATCH_SLOT_TRANSPARENCY_RAYS    = 18u;
 const uint INDIRECT_DISPATCH_SLOT_REFLECT_SCREEN_RAYS  = 19u;
 const uint INDIRECT_DISPATCH_SLOT_GI_RAYS              = 20u;
-const uint INDIRECT_DISPATCH_SLOT_COUNT                = 21u;
+const uint INDIRECT_DISPATCH_SLOT_REFLECT_HITS         = 21u;
+const uint INDIRECT_DISPATCH_SLOT_GI_HITS              = 22u;
+const uint INDIRECT_DISPATCH_SLOT_COUNT                = 23u;
 
 // Visibility/Draw slots
 
@@ -305,5 +311,8 @@ const uint RT_RAY_SLOT_TRANSPARENCY   = 2u;
 const uint RT_RAY_SLOT_REFLECT_SCREEN = 3u;  // reflection rays for the screen stage; misses move to REFLECT
 const uint RT_RAY_SLOT_GI             = 4u;  // RTGI screen-trace misses for the RT stage
 const uint RT_RAY_SLOT_COUNT          = 5u;
+
+// Deferred hit material binning (RTHitQueue). Power of two; material IDs at or above it fold into shared bins
+const uint RT_HIT_BIN_COUNT  = 4096u;
 
 #endif

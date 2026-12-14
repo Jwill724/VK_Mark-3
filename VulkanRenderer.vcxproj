@@ -76,129 +76,136 @@
   </ItemDefinitionGroup>
   <!-- ===================== Sources ===================== -->
   <ItemGroup>
-    <!-- PCH generator -->
+    <!-- PCH -->
     <ClCompile Include="src\common\pch.cpp">
       <PrecompiledHeader>Create</PrecompiledHeader>
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
     </ClCompile>
-    <!-- src root -->
-    <ClCompile Include="src\core\asset\AssetRegistry.cpp" />
-    <ClCompile Include="src\core\asset\importers\GltfImporter.cpp" />
-    <ClCompile Include="src\core\asset\SceneCache.cpp" />
-    <ClCompile Include="src\core\asset\SourceGeometry.cpp" />
-    <ClCompile Include="src\core\asset\SceneSource.cpp" />
-    <ClCompile Include="src\core\asset\importers\BCNCompression.cpp">
-      <PrecompiledHeader>NotUsing</PrecompiledHeader>
-    </ClCompile>
-    <!-- Entry point -->
+    <!-- src -->
     <ClCompile Include="src\Main.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
-    <!-- core -->
+    <!-- src\core -->
     <ClCompile Include="src\core\Engine.cpp" />
     <ClCompile Include="src\core\JobSystem.cpp" />
     <ClCompile Include="src\core\Window.cpp" />
+    <!-- src\core\asset -->
     <ClCompile Include="src\core\asset\AssetManager.cpp" />
-    <!-- profiler -->
-    <ClCompile Include="src\profiler\Profiler.cpp" />
-    <ClCompile Include="src\profiler\EditorImgui.cpp" />
-    <ClCompile Include="src\profiler\ShaderEditorPanel.cpp" />
-    <!-- input -->
+    <ClCompile Include="src\core\asset\AssetRegistry.cpp" />
+    <ClCompile Include="src\core\asset\SceneCache.cpp" />
+    <ClCompile Include="src\core\asset\SceneSource.cpp" />
+    <ClCompile Include="src\core\asset\SourceGeometry.cpp" />
+    <!-- src\core\asset\importers -->
+    <ClCompile Include="src\core\asset\importers\BCNCompression.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="src\core\asset\importers\GltfImporter.cpp" />
+    <!-- src\input -->
     <ClCompile Include="src\input\Camera.cpp" />
     <ClCompile Include="src\input\UserInput.cpp" />
-    <!-- renderer -->
+    <!-- src\profiler -->
+    <ClCompile Include="src\profiler\EditorImgui.cpp" />
+    <ClCompile Include="src\profiler\Profiler.cpp" />
+    <ClCompile Include="src\profiler\ShaderEditorPanel.cpp" />
+    <!-- src\renderer -->
     <ClCompile Include="src\renderer\Renderer.cpp" />
-    <!-- renderer / rendergraph -->
-    <ClCompile Include="src\renderer\rendergraph\passes\compute\AtmosphericSkyPass.cpp" />
-    <ClCompile Include="src\renderer\rendergraph\passes\compute\GIShadowTracePass.cpp" />
-    <ClCompile Include="src\renderer\rendergraph\passes\compute\RayTracedGlobaIlluminationPass.cpp" />
-    <ClCompile Include="src\renderer\rendergraph\passes\compute\RayTracedShadowsPass.cpp" />
-    <ClCompile Include="src\renderer\rendergraph\passes\compute\ContrastAdaptiveSharpeningPass.cpp" />
-    <ClCompile Include="src\renderer\rendergraph\passes\compute\ShadowReceiverMaskPass.cpp" />
-    <ClCompile Include="src\renderer\rendergraph\passes\compute\VolumetricFogPass.cpp" />
-    <ClCompile Include="src\renderer\rendergraph\passes\compute\WorldProbesPass.cpp" />
-    <ClCompile Include="src\renderer\rendergraph\passes\graphics\VolumetricShadowMapPass.cpp" />
-    <ClCompile Include="src\renderer\rendergraph\RenderGraphExecute.cpp" />
-    <ClCompile Include="src\renderer\rendergraph\RenderGraphCompile.cpp" />
-    <ClCompile Include="src\renderer\rendergraph\RenderGraphResources.cpp" />
+    <!-- src\renderer\backend -->
+    <ClCompile Include="src\renderer\backend\BufferBarriers.cpp" />
+    <ClCompile Include="src\renderer\backend\Device.cpp" />
+    <ClCompile Include="src\renderer\backend\ImageUtils.cpp" />
+    <ClCompile Include="src\renderer\backend\PhysicalDeviceSelector.cpp" />
+    <ClCompile Include="src\renderer\backend\Queue.cpp" />
+    <ClCompile Include="src\renderer\backend\Swapchain.cpp" />
+    <ClCompile Include="src\renderer\backend\Sync.cpp" />
+    <ClCompile Include="src\renderer\backend\VulkanExtensionFunctions.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <!-- src\renderer\backend\descriptors -->
+    <ClCompile Include="src\renderer\backend\descriptors\DescriptorManager.cpp" />
+    <ClCompile Include="src\renderer\backend\descriptors\DescriptorWriter.cpp" />
+    <!-- src\renderer\backend\memory -->
+    <ClCompile Include="src\renderer\backend\memory\BindlessBDATable.cpp" />
+    <ClCompile Include="src\renderer\backend\memory\BindlessImageTable.cpp" />
+    <ClCompile Include="src\renderer\backend\memory\ResourceAllocator.cpp" />
+    <ClCompile Include="src\renderer\backend\memory\Staging.cpp" />
+    <!-- src\renderer\backend\nrd -->
+    <ClCompile Include="src\renderer\backend\nrd\NRDContext.cpp" />
+    <!-- src\renderer\backend\pipelines -->
+    <ClCompile Include="src\renderer\backend\pipelines\PipelineManager.cpp" />
+    <ClCompile Include="src\renderer\backend\pipelines\PipelineTable.cpp" />
+    <!-- src\renderer\backend\shaders -->
+    <ClCompile Include="src\renderer\backend\shaders\ShaderCache.cpp" />
+    <ClCompile Include="src\renderer\backend\shaders\ShaderCompiler.cpp" />
+    <ClCompile Include="src\renderer\backend\shaders\ShaderHotReload.cpp" />
+    <!-- src\renderer\frame -->
+    <ClCompile Include="src\renderer\frame\FrameContext.cpp" />
+    <ClCompile Include="src\renderer\frame\FrameResources.cpp" />
+    <ClCompile Include="src\renderer\frame\SecondaryCmdArena.cpp" />
+    <!-- src\renderer\rendergraph -->
     <ClCompile Include="src\renderer\rendergraph\RenderGraphBuilder.cpp" />
-    <!-- renderer / rendergraph / scopes -->
-    <ClCompile Include="src\renderer\rendergraph\scopes\GraphicsScope.cpp" />
-    <ClCompile Include="src\renderer\rendergraph\scopes\ComputeScope.cpp" />
-    <!-- renderer / rendergraph / passes / graphics -->
-    <ClCompile Include="src\renderer\rendergraph\passes\graphics\CascadedShadowMapPass.cpp" />
-    <ClCompile Include="src\renderer\rendergraph\passes\graphics\LineDebugPass.cpp" />
-    <ClCompile Include="src\renderer\rendergraph\passes\graphics\FlashlightShadowMapPass.cpp" />
-    <ClCompile Include="src\renderer\rendergraph\passes\graphics\ThePrepass.cpp" />
-    <ClCompile Include="src\renderer\rendergraph\passes\graphics\TransparentForwardPass.cpp" />
-    <ClCompile Include="src\renderer\rendergraph\passes\graphics\WireframePass.cpp" />
-    <!-- renderer / rendergraph / passes / compute -->
-    <ClCompile Include="src\renderer\rendergraph\passes\compute\NRDPreparePass.cpp" />
-    <ClCompile Include="src\renderer\rendergraph\passes\compute\NRDDenoisePass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\RenderGraphCompile.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\RenderGraphExecute.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\RenderGraphResources.cpp" />
+    <!-- src\renderer\rendergraph\passes\command -->
+    <ClCompile Include="src\renderer\rendergraph\passes\command\ImguiDrawPass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\command\SwapchainPresentPass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\command\TemporalCopyPass.cpp" />
+    <!-- src\renderer\rendergraph\passes\compute -->
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\AtmosphericSkyPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\BloomPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\ChromaticAberrationPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\ClusteredLightsPass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\ContrastAdaptiveSharpeningPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\DebugDrawBuildPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\DrawBuildPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\EnvironmentMapGenerationPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\FinalCompositePass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\GBufferDebugPass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\GIShadowTracePass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\HDRSceneCompositePass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\HierarchicalDepthGenerationPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\InstanceCullPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\LensFlarePass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\LuminanceExposurePass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\MaterialResolvePass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\NRDDenoisePass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\NRDPreparePass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\OpacityMicromapBuildPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\OpaqueLightingPass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\RayTracedGlobaIlluminationPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\RayTracedReflectionsPass.cpp" />
-    <ClCompile Include="src\renderer\rendergraph\passes\compute\ScreenSpaceGlobalIlluminationPass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\RayTracedShadowsPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\ScreenSpaceContactShadowsPass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\ScreenSpaceGlobalIlluminationPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\ShadowBoundsPass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\ShadowReceiverMaskPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\TemporalAntiAliasingPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\TopLevelAccelerationStructureBuildPass.cpp" />
-    <ClCompile Include="src\renderer\rendergraph\passes\compute\HDRSceneCompositePass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\VelocityResolvePass.cpp" />
-    <!-- renderer / rendergraph / passes / command -->
-    <ClCompile Include="src\renderer\rendergraph\passes\command\ImguiDrawPass.cpp" />
-    <ClCompile Include="src\renderer\rendergraph\passes\command\SwapchainPresentPass.cpp" />
-    <ClCompile Include="src\renderer\rendergraph\passes\command\TemporalCopyPass.cpp" />
-    <!-- renderer / frame -->
-    <ClCompile Include="src\renderer\frame\SecondaryCmdArena.cpp" />
-    <ClCompile Include="src\renderer\frame\FrameContext.cpp" />
-    <ClCompile Include="src\renderer\frame\FrameResources.cpp" />
-    <!-- renderer / scene -->
-    <ClCompile Include="src\renderer\scene\GIShadowMap.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\VolumetricFogPass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\WorldProbesPass.cpp" />
+    <!-- src\renderer\rendergraph\passes\graphics -->
+    <ClCompile Include="src\renderer\rendergraph\passes\graphics\CascadedShadowMapPass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\graphics\FlashlightShadowMapPass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\graphics\LineDebugPass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\graphics\ThePrepass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\graphics\TransparentForwardPass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\graphics\VolumetricShadowMapPass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\graphics\WireframePass.cpp" />
+    <!-- src\renderer\rendergraph\scopes -->
+    <ClCompile Include="src\renderer\rendergraph\scopes\ComputeScope.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\scopes\GraphicsScope.cpp" />
+    <!-- src\renderer\scene -->
     <ClCompile Include="src\renderer\scene\Celestial.cpp" />
+    <ClCompile Include="src\renderer\scene\DrawPreparation.cpp" />
+    <ClCompile Include="src\renderer\scene\GIShadowMap.cpp" />
+    <ClCompile Include="src\renderer\scene\LightingSystem.cpp" />
+    <ClCompile Include="src\renderer\scene\OpacityMicromaps.cpp" />
     <ClCompile Include="src\renderer\scene\RendererAssetUpload.cpp" />
     <ClCompile Include="src\renderer\scene\Scene.cpp" />
     <ClCompile Include="src\renderer\scene\World.cpp" />
-    <ClCompile Include="src\renderer\scene\DrawPreparation.cpp" />
-    <ClCompile Include="src\renderer\scene\LightingSystem.cpp" />
-    <!-- renderer / backend -->
-    <ClCompile Include="src\renderer\backend\VulkanExtensionFunctions.cpp">
-      <PrecompiledHeader>NotUsing</PrecompiledHeader>
-    </ClCompile>
-    <ClCompile Include="src\renderer\backend\Device.cpp" />
-    <ClCompile Include="src\renderer\backend\PhysicalDeviceSelector.cpp" />
-    <ClCompile Include="src\renderer\backend\Queue.cpp" />
-    <ClCompile Include="src\renderer\backend\Swapchain.cpp" />
-    <ClCompile Include="src\renderer\backend\Sync.cpp" />
-    <ClCompile Include="src\renderer\backend\descriptors\DescriptorManager.cpp" />
-    <ClCompile Include="src\renderer\backend\descriptors\DescriptorWriter.cpp" />
-    <ClCompile Include="src\renderer\backend\pipelines\PipelineManager.cpp" />
-    <ClCompile Include="src\renderer\backend\pipelines\PipelineTable.cpp" />
-    <ClCompile Include="src\renderer\backend\shaders\ShaderCompiler.cpp" />
-    <ClCompile Include="src\renderer\backend\shaders\ShaderCache.cpp" />
-    <ClCompile Include="src\renderer\backend\shaders\ShaderHotReload.cpp" />
-    <ClCompile Include="src\renderer\backend\ImageUtils.cpp" />
-    <ClCompile Include="src\renderer\backend\BufferBarriers.cpp" />
-    <ClCompile Include="src\renderer\backend\nrd\NRDContext.cpp" />
-    <!-- renderer / backend / memory -->
-    <ClCompile Include="src\renderer\backend\memory\Staging.cpp" />
-    <ClCompile Include="src\renderer\backend\memory\ResourceAllocator.cpp" />
-    <ClCompile Include="src\renderer\backend\memory\BindlessImageTable.cpp" />
-    <ClCompile Include="src\renderer\backend\memory\BindlessBDATable.cpp" />
-    <!-- third-party (no PCH) -->
     <ClCompile Include="src\renderer\scene\WorldProbes.cpp" />
+    <!-- vendor\bc7enc -->
     <ClCompile Include="vendor\bc7enc\bc7enc.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
@@ -207,45 +214,44 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
     </ClCompile>
-    <ClCompile Include="vendor\stb_image\stb_image.cpp">
-      <PrecompiledHeader>NotUsing</PrecompiledHeader>
-    </ClCompile>
-    <ClCompile Include="vendor\vulkan\include\vma\vma.cpp">
-      <PrecompiledHeader>NotUsing</PrecompiledHeader>
-    </ClCompile>
+    <!-- vendor\enkiTS -->
     <ClCompile Include="vendor\enkiTS\TaskScheduler.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
-    <ClCompile Include="vendor\im_gui\imgui_impl_vulkan.cpp">
+    <!-- vendor\fastgltf -->
+    <ClCompile Include="vendor\fastgltf\base64.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
-    <ClCompile Include="vendor\im_gui\imgui_impl_glfw.cpp">
+    <ClCompile Include="vendor\fastgltf\fastgltf.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="vendor\fastgltf\io.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <!-- vendor\fmt -->
+    <ClCompile Include="vendor\fmt\format.cc">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <!-- vendor\im_gui -->
     <ClCompile Include="vendor\im_gui\imgui.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="vendor\im_gui\imgui_draw.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
-    <ClCompile Include="vendor\im_gui\imgui_widgets.cpp">
+    <ClCompile Include="vendor\im_gui\imgui_impl_glfw.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="vendor\im_gui\imgui_impl_vulkan.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="vendor\im_gui\imgui_tables.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
-    <ClCompile Include="vendor\fastgltf\fastgltf.cpp">
+    <ClCompile Include="vendor\im_gui\imgui_widgets.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
-    <ClCompile Include="vendor\fastgltf\base64.cpp">
-      <PrecompiledHeader>NotUsing</PrecompiledHeader>
-    </ClCompile>
-    <ClCompile Include="vendor\fastgltf\io.cpp">
-      <PrecompiledHeader>NotUsing</PrecompiledHeader>
-    </ClCompile>
-    <ClCompile Include="vendor\simdjson\simdjson.cpp">
-      <PrecompiledHeader>NotUsing</PrecompiledHeader>
-    </ClCompile>
+    <!-- vendor\meshoptimizer -->
     <ClCompile Include="vendor\meshoptimizer\allocator.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
@@ -294,263 +300,326 @@
     <ClCompile Include="vendor\meshoptimizer\vfetchoptimizer.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
+    <!-- vendor\simdjson -->
+    <ClCompile Include="vendor\simdjson\simdjson.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <!-- vendor\stb_image -->
+    <ClCompile Include="vendor\stb_image\stb_image.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <!-- vendor\tracy -->
     <ClCompile Include="vendor\tracy\TracyClient.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
-    <ClCompile Include="vendor\fmt\format.cc">
+    <!-- vendor\vulkan\include\vma -->
+    <ClCompile Include="vendor\vulkan\include\vma\vma.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
   </ItemGroup>
   <!-- ===================== Headers ===================== -->
   <ItemGroup>
+    <!-- src\common -->
     <ClInclude Include="src\common\Bounds.h" />
     <ClInclude Include="src\common\Core.h" />
+    <ClInclude Include="src\common\EngineTypes.h" />
+    <ClInclude Include="src\common\glm_common.hpp" />
     <ClInclude Include="src\common\Material.h" />
     <ClInclude Include="src\common\Mesh.h" />
     <ClInclude Include="src\common\pch.h" />
-    <ClInclude Include="src\common\glm_common.hpp" />
-    <ClInclude Include="src\common\Vertex.h" />
     <ClInclude Include="src\common\ResourceTypes.h" />
-    <ClInclude Include="src\common\EngineTypes.h" />
+    <ClInclude Include="src\common\Vertex.h" />
+    <!-- src\core -->
+    <ClInclude Include="src\core\Engine.h" />
+    <ClInclude Include="src\core\Environment.h" />
+    <ClInclude Include="src\core\JobSystem.h" />
+    <ClInclude Include="src\core\Logging.h" />
+    <ClInclude Include="src\core\Window.h" />
+    <!-- src\core\asset -->
+    <ClInclude Include="src\core\asset\AssetManager.h" />
     <ClInclude Include="src\core\asset\AssetRegistry.h" />
     <ClInclude Include="src\core\asset\AssetUploadTypes.h" />
-    <ClInclude Include="src\core\asset\AssetManager.h" />
+    <ClInclude Include="src\core\asset\SceneCache.h" />
+    <ClInclude Include="src\core\asset\SceneSource.h" />
+    <ClInclude Include="src\core\asset\SourceGeometry.h" />
+    <!-- src\core\asset\importers -->
     <ClInclude Include="src\core\asset\importers\BCNCompression.h" />
     <ClInclude Include="src\core\asset\importers\GltfImporter.h" />
-    <ClInclude Include="src\core\asset\SceneCache.h" />
-    <ClInclude Include="src\core\asset\SourceGeometry.h" />
-    <ClInclude Include="src\core\asset\SceneSource.h" />
-    <ClInclude Include="src\core\Logging.h" />
-    <ClInclude Include="src\core\Engine.h" />
-    <ClInclude Include="src\core\JobSystem.h" />
-    <ClInclude Include="src\core\Environment.h" />
-    <ClInclude Include="src\core\Window.h" />
-    <ClInclude Include="src\input\UserInput.h" />
+    <!-- src\input -->
     <ClInclude Include="src\input\Camera.h" />
-    <ClInclude Include="src\profiler\ProfilerTypes.h" />
-    <ClInclude Include="src\profiler\Profiler.h" />
+    <ClInclude Include="src\input\UserInput.h" />
+    <!-- src\profiler -->
     <ClInclude Include="src\profiler\EditorImgui.h" />
+    <ClInclude Include="src\profiler\Profiler.h" />
+    <ClInclude Include="src\profiler\ProfilerTypes.h" />
     <ClInclude Include="src\profiler\ShaderEditorPanel.h" />
-    <ClInclude Include="src\renderer\backend\pipelines\PipelineDefs.h" />
-    <ClInclude Include="src\renderer\backend\pipelines\PipelineTable.h" />
-    <ClInclude Include="src\renderer\frame\ResizeCoordinator.h" />
-    <ClInclude Include="src\renderer\RendererDefinitions.h" />
+    <!-- src\renderer -->
     <ClInclude Include="src\renderer\Renderer.h" />
-    <ClInclude Include="src\renderer\frame\FrameContext.h" />
-    <ClInclude Include="src\renderer\frame\FrameResources.h" />
-    <ClInclude Include="src\renderer\frame\SecondaryCmdArena.h" />
-    <ClInclude Include="src\renderer\rendergraph\RenderGraph.h" />
-    <ClInclude Include="src\renderer\rendergraph\RenderGraphSchedule.h" />
-    <ClInclude Include="src\renderer\rendergraph\RenderPasses.h" />
-    <ClInclude Include="src\renderer\rendergraph\RenderGraphResources.h" />
-    <ClInclude Include="src\renderer\rendergraph\RenderGraphBuilder.h" />
-    <ClInclude Include="src\renderer\rendergraph\scopes\GraphicsScope.h" />
-    <ClInclude Include="src\renderer\rendergraph\scopes\ComputeScope.h" />
-    <ClInclude Include="src\renderer\scene\AtmosphereState.h" />
-    <ClInclude Include="src\renderer\scene\AtmosphereTypes.h" />
-    <ClInclude Include="src\renderer\scene\Celestial.h" />
-    <ClInclude Include="src\renderer\scene\LightingSystem.h" />
-    <ClInclude Include="src\renderer\scene\LightUnits.h" />
-    <ClInclude Include="src\renderer\scene\Scene.h" />
-    <ClInclude Include="src\renderer\scene\World.h" />
-    <ClInclude Include="src\renderer\scene\DrawPreparation.h" />
+    <ClInclude Include="src\renderer\RendererDefinitions.h" />
+    <!-- src\renderer\backend -->
+    <ClInclude Include="src\renderer\backend\BufferBarriers.h" />
+    <ClInclude Include="src\renderer\backend\Debugging.h" />
     <ClInclude Include="src\renderer\backend\Device.h" />
+    <ClInclude Include="src\renderer\backend\ImageUtils.h" />
     <ClInclude Include="src\renderer\backend\PhysicalDeviceSelector.h" />
     <ClInclude Include="src\renderer\backend\Queue.h" />
     <ClInclude Include="src\renderer\backend\Swapchain.h" />
     <ClInclude Include="src\renderer\backend\Sync.h" />
     <ClInclude Include="src\renderer\backend\VulkanExtensionFunctions.h" />
-    <ClInclude Include="src\renderer\backend\Debugging.h" />
-    <ClInclude Include="src\renderer\backend\descriptors\DescriptorManager.h" />
-    <ClInclude Include="src\renderer\backend\descriptors\DescriptorWriter.h" />
-    <ClInclude Include="src\renderer\backend\pipelines\PipelineManager.h" />
-    <ClInclude Include="src\renderer\backend\pipelines\PipelineBuilder.h" />
-    <ClInclude Include="src\renderer\backend\shaders\ShaderCompiler.h" />
-    <ClInclude Include="src\renderer\backend\shaders\ShaderCache.h" />
-    <ClInclude Include="src\renderer\backend\shaders\ShaderHotReload.h" />
-    <ClInclude Include="src\renderer\backend\ImageUtils.h" />
-    <ClInclude Include="src\renderer\backend\BufferBarriers.h" />
-    <ClInclude Include="src\renderer\backend\nrd\NRDContext.h" />
     <ClInclude Include="src\renderer\backend\VulkanForward.h" />
     <ClInclude Include="src\renderer\backend\VulkanTypes.h" />
-    <ClInclude Include="src\renderer\backend\memory\Budgets.h" />
-    <ClInclude Include="src\renderer\backend\memory\Staging.h" />
-    <ClInclude Include="src\renderer\backend\memory\TextureStaging.h" />
-    <ClInclude Include="src\renderer\backend\memory\ResourceAllocator.h" />
-    <ClInclude Include="src\renderer\backend\memory\VmaForward.h" />
-    <ClInclude Include="src\renderer\backend\memory\ImageSpecs.h" />
+    <!-- src\renderer\backend\descriptors -->
+    <ClInclude Include="src\renderer\backend\descriptors\DescriptorManager.h" />
+    <ClInclude Include="src\renderer\backend\descriptors\DescriptorWriter.h" />
+    <!-- src\renderer\backend\memory -->
     <ClInclude Include="src\renderer\backend\memory\AllocatedBuffer.h" />
     <ClInclude Include="src\renderer\backend\memory\AllocatedImage.h" />
     <ClInclude Include="src\renderer\backend\memory\BindlessBDATable.h" />
     <ClInclude Include="src\renderer\backend\memory\BindlessImageTable.h" />
+    <ClInclude Include="src\renderer\backend\memory\Budgets.h" />
+    <ClInclude Include="src\renderer\backend\memory\ImageSpecs.h" />
+    <ClInclude Include="src\renderer\backend\memory\ResourceAllocator.h" />
+    <ClInclude Include="src\renderer\backend\memory\Staging.h" />
+    <ClInclude Include="src\renderer\backend\memory\TextureStaging.h" />
+    <ClInclude Include="src\renderer\backend\memory\VmaForward.h" />
+    <!-- src\renderer\backend\nrd -->
+    <ClInclude Include="src\renderer\backend\nrd\NRDContext.h" />
+    <!-- src\renderer\backend\pipelines -->
+    <ClInclude Include="src\renderer\backend\pipelines\PipelineBuilder.h" />
+    <ClInclude Include="src\renderer\backend\pipelines\PipelineDefs.h" />
+    <ClInclude Include="src\renderer\backend\pipelines\PipelineManager.h" />
+    <ClInclude Include="src\renderer\backend\pipelines\PipelineTable.h" />
+    <!-- src\renderer\backend\shaders -->
+    <ClInclude Include="src\renderer\backend\shaders\ShaderCache.h" />
+    <ClInclude Include="src\renderer\backend\shaders\ShaderCompiler.h" />
+    <ClInclude Include="src\renderer\backend\shaders\ShaderHotReload.h" />
+    <!-- src\renderer\frame -->
+    <ClInclude Include="src\renderer\frame\FrameContext.h" />
+    <ClInclude Include="src\renderer\frame\FrameResources.h" />
+    <ClInclude Include="src\renderer\frame\ResizeCoordinator.h" />
+    <ClInclude Include="src\renderer\frame\SecondaryCmdArena.h" />
+    <!-- src\renderer\rendergraph -->
+    <ClInclude Include="src\renderer\rendergraph\RenderGraph.h" />
+    <ClInclude Include="src\renderer\rendergraph\RenderGraphBuilder.h" />
+    <ClInclude Include="src\renderer\rendergraph\RenderGraphResources.h" />
+    <ClInclude Include="src\renderer\rendergraph\RenderGraphSchedule.h" />
+    <ClInclude Include="src\renderer\rendergraph\RenderPasses.h" />
+    <!-- src\renderer\rendergraph\scopes -->
+    <ClInclude Include="src\renderer\rendergraph\scopes\ComputeScope.h" />
+    <ClInclude Include="src\renderer\rendergraph\scopes\GraphicsScope.h" />
+    <!-- src\renderer\scene -->
+    <ClInclude Include="src\renderer\scene\AtmosphereState.h" />
+    <ClInclude Include="src\renderer\scene\AtmosphereTypes.h" />
+    <ClInclude Include="src\renderer\scene\Celestial.h" />
+    <ClInclude Include="src\renderer\scene\DrawPreparation.h" />
+    <ClInclude Include="src\renderer\scene\GIShadowMap.h" />
+    <ClInclude Include="src\renderer\scene\GIShadowTypes.h" />
+    <ClInclude Include="src\renderer\scene\LightingSystem.h" />
+    <ClInclude Include="src\renderer\scene\LightUnits.h" />
+    <ClInclude Include="src\renderer\scene\OpacityMicromaps.h" />
+    <ClInclude Include="src\renderer\scene\Scene.h" />
+    <ClInclude Include="src\renderer\scene\World.h" />
     <ClInclude Include="src\renderer\scene\WorldProbeBudget.h" />
     <ClInclude Include="src\renderer\scene\WorldProbeTypes.h" />
-    <ClInclude Include="src\renderer\scene\GIShadowTypes.h" />
-    <ClInclude Include="src\renderer\scene\GIShadowMap.h" />
+    <!-- res\assets -->
+    <ClInclude Include="res\assets\AreaTex.h" />
+    <ClInclude Include="res\assets\SearchTex.h" />
+    <!-- vendor\bc7enc -->
     <ClInclude Include="vendor\bc7enc\bc7enc.h" />
     <ClInclude Include="vendor\bc7enc\rgbcx.h" />
     <ClInclude Include="vendor\bc7enc\rgbcx_table4.h" />
     <ClInclude Include="vendor\bc7enc\rgbcx_table4_small.h" />
-    <ClInclude Include="res\assets\AreaTex.h" />
-    <ClInclude Include="res\assets\SearchTex.h" />
   </ItemGroup>
-  <!-- ===================== Scripts / Resources ===================== -->
+  <!-- ===================== Shaders ===================== -->
   <ItemGroup>
-    <None Include="build_nrd.bat" />
-    <None Include="res\shaders\global_illumination\rtgi_hash_gather.comp" />
-    <None Include="res\shaders\global_illumination\rtgi_raygen.comp" />
-    <None Include="res\shaders\global_illumination\rtgi_temporal.comp" />
-    <None Include="res\shaders\include\denoised_signals.glsl" />
-    <None Include="res\shaders\include\exposure_histogram.glsl" />
-    <None Include="res\shaders\include\radiance_hashmap.glsl" />
-    <None Include="res\shaders\include\receiver_mask.glsl" />
-    <None Include="res\shaders\include\restir_gi.glsl" />
-    <None Include="res\shaders\include\rtgi_common.glsl" />
-    <None Include="res\shaders\include\ssgi_push.glsl" />
-    <None Include="res\shaders\include\tonemap.glsl" />
-    <None Include="res\shaders\include\world_probe_cache.glsl" />
-    <None Include="res\shaders\include\world_probe_cache_common.glsl" />
-    <None Include="res\shaders\include\world_probe_coefficients.glsl" />
-    <None Include="res\shaders\include\world_probe_hits.glsl" />
-    <None Include="res\shaders\include\world_probe_types.glsl" />
-    <None Include="res\shaders\post_process\taa_depth_clear.comp" />
-    <None Include="res\shaders\post_process\taa_depth_reconstruct.comp" />
-    <None Include="res\shaders\reflections\reflect_screen_trace.comp" />
-    <None Include="res\shaders\shadows\shadow_receiver_mark.comp" />
-    <None Include="res\shaders\shadows\shadow_receiver_reduce.comp" />
-    <None Include="res\shaders\shadows\shadow_receiver_transparent.comp" />
-    <None Include="res\shaders\shadows\vol_shadow_hzb.comp" />
-    <None Include="res\shaders\ssgi\ao_temporal.comp" />
-    <None Include="res\shaders\global_illumination\gi_shadow_trace.comp" />
-    <None Include="res\shaders\global_illumination\rtgi_spatial.comp" />
-    <None Include="res\shaders\global_illumination\rtgi_ray_trace.comp" />
-    <None Include="res\shaders\world_probes\wp_cache_fallback.comp" />
-    <None Include="res\shaders\world_probes\wp_cache_resolve.comp" />
-    <None Include="res\shaders\world_probes\wp_debug.comp" />
-    <None Include="res\shaders\world_probes\wp_prepare.comp" />
-    <None Include="res\shaders\world_probes\wp_relocate.comp" />
-    <None Include="res\shaders\world_probes\wp_relight.comp" />
-    <None Include="res\shaders\world_probes\wp_sky_mean.comp" />
-    <None Include="res\shaders\world_probes\wp_sky_trace.comp" />
-  </ItemGroup>
-  <!-- ===================== Shaders/Assets (None) ===================== -->
-  <ItemGroup>
-    <None Include="res\shaders\clustered\transparent_cluster_bounds.comp" />
-    <None Include="res\shaders\core\transparent_cull.task" />
-    <None Include="res\shaders\core\transparent_draw.mesh" />
-    <None Include="res\shaders\include\reflect_common.glsl" />
-    <None Include="res\shaders\include\atmosphere.glsl" />
-    <None Include="res\shaders\include\atmosphere_math.glsl" />
-    <None Include="res\shaders\include\atmosphere_lighting.glsl" />
-    <None Include="res\shaders\include\gi_shadow.glsl" />
-    <None Include="res\shaders\include\textures.glsl" />
-    <None Include="res\shaders\include\rt_core.glsl" />
-    <None Include="res\shaders\include\rt_geometry.glsl" />
-    <None Include="res\shaders\include\rt_params.glsl" />
-    <None Include="res\shaders\include\rt_sampling.glsl" />
-    <None Include="res\shaders\include\rt_shade.glsl" />
-    <None Include="res\shaders\include\barycentric.glsl" />
-    <None Include="res\shaders\include\culling.glsl" />
-    <None Include="res\shaders\include\debug_views.glsl" />
-    <None Include="res\shaders\include\draws.glsl" />
-    <None Include="res\shaders\include\instances.glsl" />
-    <None Include="res\shaders\include\nrd_common.glsl" />
-    <None Include="res\shaders\include\bindings.glsl" />
-    <None Include="res\shaders\include\lighting.glsl" />
-    <None Include="res\shaders\include\meshlet_cull.glsl" />
-    <None Include="res\shaders\include\rt_shadow.glsl" />
-    <None Include="res\shaders\include\rt_shadow_common.glsl" />
-    <None Include="res\shaders\include\visbuffer.glsl" />
-    <None Include="res\shaders\include\common.glsl" />
-    <None Include="res\shaders\include\clustered.glsl" />
-    <None Include="res\shaders\include\froxel.glsl" />
-    <None Include="res\shaders\include\depth.glsl" />
-    <None Include="res\shaders\include\shadow.glsl" />
-    <None Include="res\shaders\include\pbr.glsl" />
-    <None Include="res\shaders\core\tlas_instances.comp" />
-    <None Include="res\shaders\core\material_resolve.comp" />
-    <None Include="res\shaders\core\opaque_lighting.comp" />
-    <None Include="res\shaders\core\transparent_forward.frag" />
-    <None Include="res\shaders\core\hdr_scene_composite.comp" />
-    <None Include="res\shaders\core\velocity_resolve.comp" />
-    <None Include="res\shaders\core\prepassFS.frag" />
-    <None Include="res\shaders\core\prepassFS_masked.frag" />
-    <None Include="res\shaders\core\hi_z_gen.comp" />
-    <None Include="res\shaders\core\nrd_prepare.comp" />
-    <None Include="res\shaders\core\rt_ray_args.comp" />
-    <None Include="res\shaders\include\world_probe.glsl" />
-    <None Include="res\shaders\include\world_probe_rt.glsl" />
-    <None Include="res\shaders\post_process\cas.comp" />
-    <None Include="res\shaders\post_process\shading_signal_reduce.comp" />
-    <None Include="res\shaders\reflections\rt_reflect_trace.comp" />
-    <None Include="res\shaders\reflections\reflect_classify.comp" />
-    <None Include="res\shaders\shadows\rt_shadow_invalid_mask.comp" />
-    <None Include="res\shaders\shadows\rt_shadow_trace.comp" />
-    <None Include="res\shaders\shadows\rt_shadow_classify.comp" />
-    <None Include="res\shaders\shadows\rt_shadow_volume_build.comp" />
-    <None Include="res\shaders\shadows\shadow_masked.mesh" />
-    <None Include="res\shaders\shadows\shadow_maskedFS.frag" />
-    <None Include="res\shaders\ssgi\hi_z_prefilter.comp" />
-    <None Include="res\shaders\ssgi\ao_denoise.comp" />
-    <None Include="res\shaders\ssgi\gi_denoise.comp" />
-    <None Include="res\shaders\ssgi\gi_accumulate.comp" />
-    <None Include="res\shaders\ssgi\bilateral_upsample.comp" />
-    <None Include="res\shaders\ssgi\vbgi_main.comp" />
+    <!-- res\shaders\clustered -->
     <None Include="res\shaders\clustered\cluster_count.comp" />
     <None Include="res\shaders\clustered\cluster_scan_offsets.comp" />
     <None Include="res\shaders\clustered\cluster_scatter_ids.comp" />
     <None Include="res\shaders\clustered\cluster_tile_slice_ranges.comp" />
-    <None Include="res\shaders\clustered\lights_indirect_args.comp" />
     <None Include="res\shaders\clustered\light_culling.comp" />
+    <None Include="res\shaders\clustered\lights_indirect_args.comp" />
+    <None Include="res\shaders\clustered\transparent_cluster_bounds.comp" />
+    <!-- res\shaders\core -->
+    <None Include="res\shaders\core\hdr_scene_composite.comp" />
+    <None Include="res\shaders\core\hi_z_gen.comp" />
+    <None Include="res\shaders\core\material_resolve.comp" />
+    <None Include="res\shaders\core\nrd_prepare.comp" />
+    <None Include="res\shaders\core\omm_bake.comp" />
+    <None Include="res\shaders\core\opaque_lighting.comp" />
+    <None Include="res\shaders\core\prepassFS.frag" />
+    <None Include="res\shaders\core\prepassFS_masked.frag" />
+    <None Include="res\shaders\core\rt_hit_bin_scan.comp" />
+    <None Include="res\shaders\core\rt_hit_bin_scatter.comp" />
+    <None Include="res\shaders\core\rt_hit_wave_advance.comp" />
+    <None Include="res\shaders\core\rt_ray_args.comp" />
+    <None Include="res\shaders\core\rt_ray_sort_scatter.comp" />
+    <None Include="res\shaders\core\tlas_instances.comp" />
+    <None Include="res\shaders\core\transparent_cull.task" />
+    <None Include="res\shaders\core\transparent_draw.mesh" />
+    <None Include="res\shaders\core\transparent_forward.frag" />
+    <None Include="res\shaders\core\velocity_resolve.comp" />
+    <!-- res\shaders\debug -->
     <None Include="res\shaders\debug\debug_args.comp" />
     <None Include="res\shaders\debug\debug_build.comp" />
     <None Include="res\shaders\debug\debug_count.comp" />
     <None Include="res\shaders\debug\gbuffer_view.comp" />
-    <None Include="res\shaders\debug\wireframeM.mesh" />
-    <None Include="res\shaders\debug\wireframeFS.frag" />
-    <None Include="res\shaders\debug\line_debugVS.vert" />
     <None Include="res\shaders\debug\line_debugFS.frag" />
-    <None Include="res\shaders\environment\hdr2cubemap.comp" />
-    <None Include="res\shaders\environment\specular_prefilter.comp" />
-    <None Include="res\shaders\environment\sh_irradiance.comp" />
+    <None Include="res\shaders\debug\line_debugVS.vert" />
+    <None Include="res\shaders\debug\wireframeFS.frag" />
+    <None Include="res\shaders\debug\wireframeM.mesh" />
+    <!-- res\shaders\deprecated -->
+    <None Include="res\shaders\deprecated\cmaa2.glsl" />
+    <None Include="res\shaders\deprecated\cmaa2_deferred_resolve.comp" />
+    <None Include="res\shaders\deprecated\cmaa2_edges.comp" />
+    <None Include="res\shaders\deprecated\cmaa2_indirect_args.comp" />
+    <None Include="res\shaders\deprecated\cmaa2_shape_candidates.comp" />
+    <None Include="res\shaders\deprecated\fxaa.comp" />
+    <None Include="res\shaders\deprecated\smaa_blend.comp" />
+    <None Include="res\shaders\deprecated\smaa_edges.comp" />
+    <None Include="res\shaders\deprecated\smaa_weights.comp" />
+    <None Include="res\shaders\deprecated\ssgi_push.glsl" />
+    <!-- res\shaders\deprecated\ssgi -->
+    <None Include="res\shaders\deprecated\ssgi\ao_denoise.comp" />
+    <None Include="res\shaders\deprecated\ssgi\ao_temporal.comp" />
+    <None Include="res\shaders\deprecated\ssgi\bilateral_upsample.comp" />
+    <None Include="res\shaders\deprecated\ssgi\gi_accumulate.comp" />
+    <None Include="res\shaders\deprecated\ssgi\gi_denoise.comp" />
+    <None Include="res\shaders\deprecated\ssgi\hi_z_prefilter.comp" />
+    <None Include="res\shaders\deprecated\ssgi\vbgi_main.comp" />
+    <!-- res\shaders\environment -->
     <None Include="res\shaders\environment\brdf_lut.comp" />
-    <None Include="res\shaders\sky\sky_render.comp" />
-    <None Include="res\shaders\sky\sky_view.comp" />
-    <None Include="res\shaders\sky\atmosphere_transmittance.comp" />
-    <None Include="res\shaders\sky\atmosphere_lighting.comp" />
+    <None Include="res\shaders\environment\hdr2cubemap.comp" />
+    <None Include="res\shaders\environment\sh_irradiance.comp" />
+    <None Include="res\shaders\environment\specular_prefilter.comp" />
+    <!-- res\shaders\global_illumination -->
+    <None Include="res\shaders\global_illumination\gi_shadow_trace.comp" />
+    <None Include="res\shaders\global_illumination\rtgi_hash_gather.comp" />
+    <None Include="res\shaders\global_illumination\rtgi_ray_gen.comp" />
+    <None Include="res\shaders\global_illumination\rtgi_ray_shade.comp" />
+    <None Include="res\shaders\global_illumination\rtgi_ray_trace.comp" />
+    <None Include="res\shaders\global_illumination\rtgi_ray_trace_inline.comp" />
+    <None Include="res\shaders\global_illumination\rtgi_spatial.comp" />
+    <None Include="res\shaders\global_illumination\rtgi_temporal.comp" />
+    <!-- res\shaders\include -->
+    <None Include="res\shaders\include\atmosphere.glsl" />
+    <None Include="res\shaders\include\atmosphere_lighting.glsl" />
+    <None Include="res\shaders\include\atmosphere_math.glsl" />
+    <None Include="res\shaders\include\barycentric.glsl" />
+    <None Include="res\shaders\include\bindings.glsl" />
+    <None Include="res\shaders\include\clustered.glsl" />
+    <None Include="res\shaders\include\common.glsl" />
+    <None Include="res\shaders\include\culling.glsl" />
+    <None Include="res\shaders\include\debug_views.glsl" />
+    <None Include="res\shaders\include\denoised_signals.glsl" />
+    <None Include="res\shaders\include\depth.glsl" />
+    <None Include="res\shaders\include\draws.glsl" />
+    <None Include="res\shaders\include\exposure_histogram.glsl" />
+    <None Include="res\shaders\include\froxel.glsl" />
+    <None Include="res\shaders\include\gi_shadow.glsl" />
+    <None Include="res\shaders\include\instances.glsl" />
+    <None Include="res\shaders\include\lighting.glsl" />
+    <None Include="res\shaders\include\meshlet_cull.glsl" />
+    <None Include="res\shaders\include\nrd_common.glsl" />
+    <None Include="res\shaders\include\pbr.glsl" />
+    <None Include="res\shaders\include\radiance_hashmap.glsl" />
+    <None Include="res\shaders\include\receiver_mask.glsl" />
+    <None Include="res\shaders\include\reflect_common.glsl" />
+    <None Include="res\shaders\include\reflect_wavefront.glsl" />
+    <None Include="res\shaders\include\restir_gi.glsl" />
+    <None Include="res\shaders\include\rt_core.glsl" />
+    <None Include="res\shaders\include\rt_geometry.glsl" />
+    <None Include="res\shaders\include\rt_hit_push.glsl" />
+    <None Include="res\shaders\include\rt_hit_queue.glsl" />
+    <None Include="res\shaders\include\rt_params.glsl" />
+    <None Include="res\shaders\include\rt_sampling.glsl" />
+    <None Include="res\shaders\include\rt_shade.glsl" />
+    <None Include="res\shaders\include\rt_shadow.glsl" />
+    <None Include="res\shaders\include\rt_shadow_common.glsl" />
+    <None Include="res\shaders\include\rtgi_common.glsl" />
+    <None Include="res\shaders\include\rtgi_ray_sort.glsl" />
+    <None Include="res\shaders\include\rt_sun_shadow.glsl" />
+    <None Include="res\shaders\include\shadow.glsl" />
+    <None Include="res\shaders\include\textures.glsl" />
+    <None Include="res\shaders\include\tonemap.glsl" />
+    <None Include="res\shaders\include\visbuffer.glsl" />
+    <None Include="res\shaders\include\world_probe.glsl" />
+    <None Include="res\shaders\include\world_probe_cache.glsl" />
+    <None Include="res\shaders\include\world_probe_cache_common.glsl" />
+    <None Include="res\shaders\include\world_probe_coefficients.glsl" />
+    <None Include="res\shaders\include\world_probe_hits.glsl" />
+    <None Include="res\shaders\include\world_probe_rt.glsl" />
+    <None Include="res\shaders\include\world_probe_types.glsl" />
+    <!-- res\shaders\post_process -->
     <None Include="res\shaders\post_process\bloom_downsample.comp" />
     <None Include="res\shaders\post_process\bloom_upsample.comp" />
+    <None Include="res\shaders\post_process\cas.comp" />
     <None Include="res\shaders\post_process\chromatic_aberration.comp" />
-    <None Include="res\shaders\post_process\taa.comp" />
     <None Include="res\shaders\post_process\exposure_finalize.comp" />
     <None Include="res\shaders\post_process\exposure_reduce.comp" />
+    <None Include="res\shaders\post_process\final_composite.comp" />
     <None Include="res\shaders\post_process\flare_bright.comp" />
     <None Include="res\shaders\post_process\flare_gen.comp" />
-    <None Include="res\shaders\post_process\final_composite.comp" />
-    <None Include="res\shaders\volumetric_fog\froxel_inject.comp" />
-    <None Include="res\shaders\volumetric_fog\froxel_reproject.comp" />
-    <None Include="res\shaders\volumetric_fog\froxel_integrate.comp" />
+    <None Include="res\shaders\post_process\shading_signal_reduce.comp" />
+    <None Include="res\shaders\post_process\taa.comp" />
+    <None Include="res\shaders\post_process\taa_depth_clear.comp" />
+    <None Include="res\shaders\post_process\taa_depth_reconstruct.comp" />
+    <!-- res\shaders\reflections -->
+    <None Include="res\shaders\reflections\reflect_classify.comp" />
+    <None Include="res\shaders\reflections\reflect_screen_trace.comp" />
+    <None Include="res\shaders\reflections\rt_reflect_shade.comp" />
+    <None Include="res\shaders\reflections\rt_reflect_trace.comp" />
+    <None Include="res\shaders\reflections\rt_reflect_trace_inline.comp" />
+    <!-- res\shaders\shadows -->
     <None Include="res\shaders\shadows\bend_sss.comp" />
-    <None Include="res\shaders\shadows\shadowT.task" />
-    <None Include="res\shaders\shadows\shadowM.mesh" />
+    <None Include="res\shaders\shadows\rt_shadow_base.comp" />
+    <None Include="res\shaders\shadows\rt_shadow_classify.comp" />
+    <None Include="res\shaders\shadows\rt_shadow_invalid_mask.comp" />
+    <None Include="res\shaders\shadows\rt_shadow_refine.comp" />
+    <None Include="res\shaders\shadows\rt_shadow_tiles.comp" />
+    <None Include="res\shaders\shadows\rt_shadow_trace.comp" />
+    <None Include="res\shaders\shadows\rt_shadow_volume_build.comp" />
     <None Include="res\shaders\shadows\shadow_bounds.comp" />
+    <None Include="res\shaders\shadows\shadow_masked.mesh" />
+    <None Include="res\shaders\shadows\shadow_maskedFS.frag" />
+    <None Include="res\shaders\shadows\shadow_receiver_mark.comp" />
+    <None Include="res\shaders\shadows\shadow_receiver_reduce.comp" />
+    <None Include="res\shaders\shadows\shadow_receiver_transparent.comp" />
+    <None Include="res\shaders\shadows\shadowM.mesh" />
+    <None Include="res\shaders\shadows\shadowT.task" />
+    <None Include="res\shaders\shadows\vol_shadow_hzb.comp" />
+    <!-- res\shaders\sky -->
+    <None Include="res\shaders\sky\atmosphere_lighting.comp" />
+    <None Include="res\shaders\sky\atmosphere_transmittance.comp" />
+    <None Include="res\shaders\sky\sky_render.comp" />
+    <None Include="res\shaders\sky\sky_view.comp" />
+    <!-- res\shaders\visibility -->
     <None Include="res\shaders\visibility\draw_args.comp" />
     <None Include="res\shaders\visibility\draw_emit.comp" />
     <None Include="res\shaders\visibility\draw_place.comp" />
     <None Include="res\shaders\visibility\draw_scatter.comp" />
     <None Include="res\shaders\visibility\instance_cull.comp" />
+    <None Include="res\shaders\visibility\meshlet_cull.task" />
     <None Include="res\shaders\visibility\prepass_masked_mesh.mesh" />
     <None Include="res\shaders\visibility\prepass_mesh.mesh" />
-    <None Include="res\shaders\visibility\meshlet_cull.task" />
-    <None Include="res\shaders\deprecated\smaa_blend.comp" />
-    <None Include="res\shaders\deprecated\smaa_edges.comp" />
-    <None Include="res\shaders\deprecated\smaa_weights.comp" />
-    <None Include="res\shaders\deprecated\fxaa.comp" />
-    <None Include="res\shaders\deprecated\cmaa2.glsl" />
-    <None Include="res\shaders\deprecated\cmaa2_deferred_resolve.comp" />
-    <None Include="res\shaders\deprecated\cmaa2_edges.comp" />
-    <None Include="res\shaders\deprecated\cmaa2_shape_candidates.comp" />
-    <None Include="res\shaders\deprecated\cmaa2_indirect_args.comp" />
+    <!-- res\shaders\volumetric_fog -->
+    <None Include="res\shaders\volumetric_fog\froxel_inject.comp" />
+    <None Include="res\shaders\volumetric_fog\froxel_integrate.comp" />
+    <None Include="res\shaders\volumetric_fog\froxel_reproject.comp" />
+    <!-- res\shaders\world_probes -->
+    <None Include="res\shaders\world_probes\wp_cache_fallback.comp" />
+    <None Include="res\shaders\world_probes\wp_cache_resolve.comp" />
+    <None Include="res\shaders\world_probes\wp_debug.comp" />
+    <None Include="res\shaders\world_probes\wp_prepare.comp" />
+    <None Include="res\shaders\world_probes\wp_relight.comp" />
+    <None Include="res\shaders\world_probes\wp_relocate.comp" />
+    <None Include="res\shaders\world_probes\wp_sky_mean.comp" />
+    <None Include="res\shaders\world_probes\wp_sky_trace.comp" />
+  </ItemGroup>
+  <!-- ===================== Scripts ===================== -->
+  <ItemGroup>
+    <!-- (root) -->
+    <None Include="build_nrd.bat" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets" />

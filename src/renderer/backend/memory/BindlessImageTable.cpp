@@ -202,7 +202,8 @@ void BindlessImageTable::CreateRenderTargetGroup(IS::ImageGroup group, Allocator
 				UpdateCombinedLocked(
 					bindlessID,
 					m_renderTargets[i].m_imageView,
-					ResolveRenderTargetSampler(slot));
+					ResolveRenderTargetSampler(slot),
+					ResolveRenderTargetLayout(slot));
 		}
 		else
 		{
@@ -325,7 +326,11 @@ void BindlessImageTable::FreeCSMAtlas(Allocator& allocator)
 
 	{
 		std::scoped_lock lock(m_combinedMutex);
-		UpdateCombinedLocked(bindlessID, placeholder.m_imageView, GetSampler(RD::Renderer_Sampler::ShadowMap));
+		UpdateCombinedLocked(
+			bindlessID,
+			placeholder.m_imageView,
+			GetSampler(RD::Renderer_Sampler::ShadowMap),
+			ResolveRenderTargetLayout(RD::Renderer_RenderTarget::DirectionalCSMAtlas));
 	}
 
 	allocator.FreeImage(atlas);
@@ -355,7 +360,11 @@ void BindlessImageTable::RecreateCSMAtlas(Allocator& allocator)
 
 	{
 		std::scoped_lock lock(m_combinedMutex);
-		UpdateCombinedLocked(bindlessID, restoredAtlas.m_imageView, GetSampler(RD::Renderer_Sampler::ShadowMap));
+		UpdateCombinedLocked(
+			bindlessID,
+			restoredAtlas.m_imageView,
+			GetSampler(RD::Renderer_Sampler::ShadowMap),
+			ResolveRenderTargetLayout(RD::Renderer_RenderTarget::DirectionalCSMAtlas));
 	}
 
 	allocator.FreeImage(atlas);
@@ -386,7 +395,11 @@ void BindlessImageTable::UpdateCSMAtlasExtent(RD::ShadowQuality quality, Allocat
 
 	{
 		std::scoped_lock lock(m_combinedMutex);
-		UpdateCombinedLocked(bindlessID, atlas.m_imageView, GetSampler(RD::Renderer_Sampler::ShadowMap));
+		UpdateCombinedLocked(
+			bindlessID,
+			atlas.m_imageView,
+			GetSampler(RD::Renderer_Sampler::ShadowMap),
+			ResolveRenderTargetLayout(RD::Renderer_RenderTarget::DirectionalCSMAtlas));
 	}
 
 	MarkDirty();
@@ -413,7 +426,8 @@ void BindlessImageTable::SetRenderTarget(RD::Renderer_RenderTarget slot, Allocat
 			UpdateCombinedLocked(
 				bindlessID,
 				m_renderTargets[index].m_imageView,
-				ResolveRenderTargetSampler(slot));
+				ResolveRenderTargetSampler(slot),
+				ResolveRenderTargetLayout(slot));
 	}
 	else
 	{
@@ -669,29 +683,29 @@ void BindlessImageTable::UploadStaticTextures(StagingBuffer& staging, VkCommandB
 
 	TextureUploadDesc uploads[] =
 	{
-		{.image = &st[Index(RD::Renderer_Texture::White)],           .pixelData = &white,
+		{ .image = &st[Index(RD::Renderer_Texture::White)],           .pixelData = &white,
 		  .pixelBytes = st[Index(RD::Renderer_Texture::White)].m_pixelBytes,           .strategy = MipStrategy::GenerateOnGPU },
-		{.image = &st[Index(RD::Renderer_Texture::Normal)],          .pixelData = &flatNormal,
+		{ .image = &st[Index(RD::Renderer_Texture::Normal)],          .pixelData = &flatNormal,
 		  .pixelBytes = st[Index(RD::Renderer_Texture::Normal)].m_pixelBytes,          .strategy = MipStrategy::GenerateOnGPU },
-		{.image = &st[Index(RD::Renderer_Texture::MetalRough)],      .pixelData = metalRough,
+		{ .image = &st[Index(RD::Renderer_Texture::MetalRough)],      .pixelData = metalRough,
 		  .pixelBytes = st[Index(RD::Renderer_Texture::MetalRough)].m_pixelBytes,      .strategy = MipStrategy::GenerateOnGPU },
-		{.image = &st[Index(RD::Renderer_Texture::Dummy)],           .pixelData = &dummy,
+		{ .image = &st[Index(RD::Renderer_Texture::Dummy)],           .pixelData = &dummy,
 		  .pixelBytes = st[Index(RD::Renderer_Texture::Dummy)].m_pixelBytes,           .strategy = MipStrategy::SingleLevel },
-		{.image = &st[Index(RD::Renderer_Texture::DummyU8)],         .pixelData = &dummyU8,
+		{ .image = &st[Index(RD::Renderer_Texture::DummyU8)],         .pixelData = &dummyU8,
 		  .pixelBytes = st[Index(RD::Renderer_Texture::DummyU8)].m_pixelBytes,         .strategy = MipStrategy::SingleLevel },
-		{.image = &st[Index(RD::Renderer_Texture::DummyVelocity)],   .pixelData = &dummy,
+		{ .image = &st[Index(RD::Renderer_Texture::DummyVelocity)],   .pixelData = &dummy,
 		  .pixelBytes = st[Index(RD::Renderer_Texture::DummyVelocity)].m_pixelBytes,    .strategy = MipStrategy::SingleLevel },
-		{.image = &st[Index(RD::Renderer_Texture::Checkerboard)],    .pixelData = checkerboard.data(),
+		{ .image = &st[Index(RD::Renderer_Texture::Checkerboard)],    .pixelData = checkerboard.data(),
 		  .pixelBytes = st[Index(RD::Renderer_Texture::Checkerboard)].m_pixelBytes,    .strategy = MipStrategy::GenerateOnGPU },
-		{.image = &st[Index(RD::Renderer_Texture::RainbowLut)],      .pixelData = rainbowLut.data(),
+		{ .image = &st[Index(RD::Renderer_Texture::RainbowLut)],      .pixelData = rainbowLut.data(),
 		  .pixelBytes = st[Index(RD::Renderer_Texture::RainbowLut)].m_pixelBytes,      .strategy = MipStrategy::SingleLevel },
-		{.image = &st[Index(RD::Renderer_Texture::HilbertCurveLut)], .pixelData = hilbertLut.data(),
+		{ .image = &st[Index(RD::Renderer_Texture::HilbertCurveLut)], .pixelData = hilbertLut.data(),
 		  .pixelBytes = st[Index(RD::Renderer_Texture::HilbertCurveLut)].m_pixelBytes, .strategy = MipStrategy::SingleLevel },
-		{.image = &st[Index(RD::Renderer_Texture::ShadowSTBN)],      .pixelData = shadowSTBN.data(),
+		{ .image = &st[Index(RD::Renderer_Texture::ShadowSTBN)],      .pixelData = shadowSTBN.data(),
 		  .pixelBytes = st[Index(RD::Renderer_Texture::ShadowSTBN)].m_pixelBytes,    .strategy = MipStrategy::SingleLevel },
-		{.image = &st[Index(RD::Renderer_Texture::CookieGobo)],      .pixelData = cookieData,
+		{ .image = &st[Index(RD::Renderer_Texture::CookieGobo)],      .pixelData = cookieData,
 		  .pixelBytes = st[Index(RD::Renderer_Texture::CookieGobo)].m_pixelBytes,      .strategy = MipStrategy::SingleLevel },
-		{.image = &st[Index(RD::Renderer_Texture::MoonAlbedo)],      .pixelData = moonPixels,
+		{ .image = &st[Index(RD::Renderer_Texture::MoonAlbedo)],      .pixelData = moonPixels,
 		  .pixelBytes = st[Index(RD::Renderer_Texture::MoonAlbedo)].m_pixelBytes,      .strategy = MipStrategy::GenerateOnGPU },
 	};
 
@@ -1139,7 +1153,11 @@ uint32_t BindlessImageTable::PushSamplerCube(VkImageView view, VkSampler sampler
 	return PushSamplerCubeLocked(view, sampler);
 }
 
-void BindlessImageTable::UpdateCombinedLocked(uint32_t index, VkImageView view, VkSampler sampler)
+void BindlessImageTable::UpdateCombinedLocked(
+	uint32_t index,
+	VkImageView view,
+	VkSampler sampler,
+	VkImageLayout layout)
 {
 	ASSERT(index < static_cast<uint32_t>(m_combinedViews.size()));
 	ASSERT(view != VK_NULL_HANDLE && sampler != VK_NULL_HANDLE);
@@ -1154,13 +1172,25 @@ void BindlessImageTable::UpdateCombinedLocked(uint32_t index, VkImageView view, 
 			m_combinedViewHashToID.erase(it);
 	}
 
-	m_combinedViews[index] = VkDescriptorImageInfo{ sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+	m_combinedViews[index] = VkDescriptorImageInfo{ sampler, view, layout };
 	m_combinedViewHashToID[ImageViewSamplerKey{ view, sampler }] = index;
 }
 
 bool BindlessImageTable::IsRenderTargetCombinedRangeBuilt() const noexcept
 {
 	return m_bRenderTargetsRegistered;
+}
+
+// Must match the layout the render graph holds the target in while it is sampled:
+// depth formats are read under ImageAccess::DepthRead, everything else under Read/ComputeRead.
+VkImageLayout BindlessImageTable::ResolveRenderTargetLayout(RD::Renderer_RenderTarget slot) const
+{
+	const Vulkan_Format format = IS::kRenderTargets[Index(slot)].format;
+
+	if (format == Vulkan_Format::D32 || format == Vulkan_Format::D16)
+		return VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
+
+	return VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 }
 
 VkSampler BindlessImageTable::ResolveRenderTargetSampler(RD::Renderer_RenderTarget slot) const
@@ -1179,9 +1209,11 @@ VkSampler BindlessImageTable::ResolveRenderTargetSampler(RD::Renderer_RenderTarg
 
 	case RD::Renderer_RenderTarget::Visibility:
 	case RD::Renderer_RenderTarget::RTGIHashSlot:
-	case RD::Renderer_RenderTarget::ShadowInvalidMask:
+	case RD::Renderer_RenderTarget::RTShadowTileMask:
 	case RD::Renderer_RenderTarget::GBufferNormalMaterial:
 	case RD::Renderer_RenderTarget::TAAReconstructedPrevDepth:
+	case RD::Renderer_RenderTarget::DepthResolved:
+	case RD::Renderer_RenderTarget::PrevDepthResolved:
 		return GetSampler(RD::Renderer_Sampler::NearestClamp);
 
 	case RD::Renderer_RenderTarget::BloomMipchain:
@@ -1225,7 +1257,7 @@ void BindlessImageTable::RegisterRenderTargetsAsCombined()
 		image.m_bindlessID = id;
 		m_renderTargetCombinedIDs[i] = id;
 		m_combinedViews.push_back({
-			sampler, image.m_imageView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL });
+			sampler, image.m_imageView, ResolveRenderTargetLayout(slot) });
 		m_combinedViewHashToID[ImageViewSamplerKey{ image.m_imageView, sampler }] = id;
 	}
 
@@ -1260,9 +1292,9 @@ RD::RenderTargetIDs BindlessImageTable::GetRenderTargetIDs() const
 	ids.velocityID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::Velocity);
 	ids.viewNormalsID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::ViewNormals);
 	ids.prevViewNormalsID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::PrevViewNormals);
-	ids.shadowInvalidMaskID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::ShadowInvalidMask);
 	ids.rtShadowPenumbraID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::RTShadowPenumbra);
 	ids.rtShadowDenoisedID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::RTShadowDenoised);
+	ids.rtShadowTranslucencyID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::RTShadowTranslucency);
 	ids.nrdShadowNormalRoughnessID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::NRDShadowNormalRoughness);
 	ids.nrdShadowViewZID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::NRDShadowViewZ);
 	ids.rtgiRadianceID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::RTGIRadiance);

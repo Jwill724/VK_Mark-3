@@ -185,7 +185,7 @@ private:
 	float m_pcfTexel = 0.0f;
 	float m_pcssTexel = 0.0f;
 
-	float m_shadowFar = 1000.0f;
+	float m_shadowFar = 500.0f;
 	bool m_bShouldSplitsUpdate = true;
 
 	glm::mat4 m_curCamView;

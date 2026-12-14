@@ -2,293 +2,124 @@
 
 #extension GL_GOOGLE_include_directive : require
 
-// Reflection stage 3: indirect over RT_RAY_SLOT_REFLECT (classify's RT-only pixels plus the
-// screen stage's misses). BVH bounce loop only; no screen-space branch.
+// Reflection wavefront, trace stage. Wave 0 builds one path per RT_RAY_SLOT_REFLECT pixel
+// (classify's RT-only pixels plus the screen stage's misses); later waves read the continuation
+// list the previous shade wave wrote. Only BVH, probe-cache and sky work happens here: every
+// surface hit, including the emission tail, is deferred to the material-binned shade stage.
 
-#include "../include/nrd_common.glsl"
-#include "../include/reflect_common.glsl"
-#include "../include/depth.glsl"
+#include "../include/reflect_wavefront.glsl"
 
 layout(local_size_x = 64) in;
 
-layout(set = PUSH_SET, binding = PUSH_BINDING_READ_1) uniform sampler2D  uDepth;
-layout(set = PUSH_SET, binding = PUSH_BINDING_READ_2) uniform sampler2D  uRoughness;
-layout(set = PUSH_SET, binding = PUSH_BINDING_READ_3) uniform usampler2D uNormalMetal;
-
-layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1, rgba16f) uniform writeonly image2D uRadiance;
-
-const float RT_REFLECT_MIP_BIAS                 = 1.0;
-const float RT_REFLECT_BACKFACE_IGNORE_DISTANCE = 0.25;
-
-const float RT_REFLECT_MIRROR_ROUGHNESS = 0.05;
-const float RT_REFLECT_RANGE_SCALE      = 100.0;
-const float RT_REFLECT_RANGE_FLOOR      = 0.1;
-
-const float RT_REFLECT_GBUFFER_DEPTH_TOLERANCE = 0.02;
-const float RT_REFLECT_GBUFFER_MIN_TOLERANCE   = 0.05;
-const float RT_REFLECT_GBUFFER_MIN_NORMAL_COS  = 0.8;
-const bool  RT_REFLECT_GBUFFER_ALBEDO_SRGB     = false;
-const float RT_REFLECT_GBUFFER_EDGE_FADE_PIXELS = 96.0;
-
-struct RTReflectHit
-{
-	vec2  bary;
-	float distance;
-	uint  instanceID;
-	uint  primitiveID;
-	bool  hit;
-};
-
-RTReflectHit rtReflectTraceSegment(vec3 origin, vec3 direction, float tMin, float tMax, uint rayFlags)
-{
-	RTReflectHit result;
-	result.bary        = vec2(0.0);
-	result.distance    = tMax;
-	result.instanceID  = 0u;
-	result.primitiveID = 0u;
-	result.hit         = false;
-
-	if (tMax <= tMin) return result;
-
-	rayQueryEXT rayQuery;
-	rayQueryInitializeEXT(rayQuery, sceneTLAS, rayFlags,
-		RT_MASK_SHADOW_CASTERS,
-		origin, tMin, direction, tMax);
-
-	while (rayQueryProceedEXT(rayQuery))
-	{
-		if (rtAlphaTestPasses(
-				rayQueryGetIntersectionInstanceCustomIndexEXT(rayQuery, false),
-				rayQueryGetIntersectionPrimitiveIndexEXT(rayQuery, false),
-				rayQueryGetIntersectionBarycentricsEXT(rayQuery, false),
-				RT_REFLECT_MIP_BIAS))
-			rayQueryConfirmIntersectionEXT(rayQuery);
-	}
-
-	if (rayQueryGetIntersectionTypeEXT(rayQuery, true) != gl_RayQueryCommittedIntersectionNoneEXT)
-	{
-		result.hit         = true;
-		result.distance    = rayQueryGetIntersectionTEXT(rayQuery, true);
-		result.instanceID  = rayQueryGetIntersectionInstanceCustomIndexEXT(rayQuery, true);
-		result.primitiveID = rayQueryGetIntersectionPrimitiveIndexEXT(rayQuery, true);
-		result.bary        = rayQueryGetIntersectionBarycentricsEXT(rayQuery, true);
-	}
-
-	return result;
-}
-
-// Backfaces are culled only for the first stretch (raster vs BLAS mismatch);
-// past it they stay visible so single-sided walls still block reflections.
-RTReflectHit rtReflectTrace(vec3 origin, vec3 direction, float tMin, float tMax)
-{
-	float cullEnd = min(tMax, tMin + RT_REFLECT_BACKFACE_IGNORE_DISTANCE);
-
-	RTReflectHit nearHit = rtReflectTraceSegment(
-		origin, direction, tMin, cullEnd, gl_RayFlagsCullBackFacingTrianglesEXT);
-
-	if (nearHit.hit || cullEnd >= tMax)
-		return nearHit;
-
-	return rtReflectTraceSegment(origin, direction, cullEnd, tMax, gl_RayFlagsNoneEXT);
-}
-
-float rtReflectMaxRange(float pathRoughness)
-{
-	if (pathRoughness <= RT_REFLECT_MIRROR_ROUGHNESS)
-		return rp.shadow.rayTMax;
-
-	float smoothness = saturate(1.0 - pathRoughness);
-
-	return min(
-		rp.shadow.rayTMax,
-		RT_REFLECT_RANGE_SCALE * (smoothness * smoothness + RT_REFLECT_RANGE_FLOOR));
-}
-
-bool rtReflectUseGBufferMaterial(inout HitSurface s, inout uint rngState)
-{
-	SceneData sd = getSceneData();
-
-	vec4 clip = sd.viewProjUnjittered * vec4(s.position, 1.0);
-
-	if (clip.w <= 0.0)
-		return false;
-
-	vec2 uv = GetPrevUV(clip);
-
-	if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0))))
-		return false;
-
-	uint  depthID    = sd.renderTargetIDs.depthResolvedID;
-	ivec2 fullExtent = SampleTextureSize(depthID, 0);
-	ivec2 pixel      = clamp(ivec2(uv * vec2(fullExtent)), ivec2(0), fullExtent - 1);
-
-	// G-buffer and BLAS materials never match exactly, so the switch is dithered across a band
-	// at the screen border. NRD turns that into a soft blend instead of a hard moving outline.
-	vec2  borderPixels = min(vec2(pixel), vec2(fullExtent - 1 - pixel));
-	float borderFade   = saturate(min(borderPixels.x, borderPixels.y) / RT_REFLECT_GBUFFER_EDGE_FADE_PIXELS);
-
-	if (rtRandom(rngState) >= borderFade)
-		return false;
-
-	float raw = SampleTextureFetch(depthID, pixel, 0).r;
-
-	if (raw <= 0.0)
-		return false;
-
-	float sceneViewZ = screenToViewDepth(raw, sd.depthLinearizeMult, sd.depthLinearizeAdd);
-
-	float tolerance = max(
-		sceneViewZ * RT_REFLECT_GBUFFER_DEPTH_TOLERANCE,
-		RT_REFLECT_GBUFFER_MIN_TOLERANCE);
-
-	if (abs(sceneViewZ - clip.w) > tolerance)
-		return false;
-
-	vec3  gbufferNormal;
-	float gbufferMetal;
-	uint  gbufferShadingModel;
-
-	unpackNormalMetalModel(
-		SampleTexelFetch(sd.renderTargetIDs.gBufferNormalMaterialID, pixel, 0).r,
-		gbufferNormal, gbufferMetal, gbufferShadingModel);
-
-	if (dot(gbufferNormal, s.geoNormal) < RT_REFLECT_GBUFFER_MIN_NORMAL_COS)
-		return false;
-
-	vec4 albedoRough = SampleTextureFetch(sd.renderTargetIDs.gBufferAlbedoRoughID, pixel, 0);
-
-	// Material resolve stores sqrt(albedo) as a precision encoding.
-	vec3 gbufferAlbedo = albedoRough.rgb * albedoRough.rgb;
-
-	s.albedo    = RT_REFLECT_GBUFFER_ALBEDO_SRGB ? sRGBToLinear(gbufferAlbedo) : gbufferAlbedo;
-	s.roughness = albedoRough.a * albedoRough.a;
-	s.metallic  = gbufferMetal;
-	s.normal    = gbufferNormal;
-
-	return true;
-}
-
 void main()
 {
-	RTRayListBuffer rays = getRTRayListBuffer();
+	RTHitQueueBuffer queue   = getRTHitQueueBuffer();
+	RTHitControl     control = queue.control;
 
-	if (gl_GlobalInvocationID.x >= rtRayCount(rays, RT_RAY_SLOT_REFLECT, rp.rayCapacity)) return;
+	uint laneIndex = gl_GlobalInvocationID.x;
+	uint capacity  = rp.rayCapacity;
 
-	ivec2 px = ivec2(rtUnpackPixel(rays.payload[rp.rayBase + gl_GlobalInvocationID.x]));
+	bool          pathActive = false;
+	uint          pathID     = 0u;
+	RTReflectPath path       = rtReflectPathEmpty();
 
-	SceneData     sd    = getSceneData();
-	RTShadeParams shade = rtReflectParamsFromPush();
-
-	RTReflectPrimary primary = rtReflectLoadPrimary(px, uDepth, uRoughness, uNormalMetal, sd);
-
-	float roughness = primary.roughness;
-	float viewZ     = primary.viewZ;
-
-	uint shadeRngState = rtReflectShadeSeed(px, sd.temporal.x);
-
-	vec2  sunNoise    = rtNoise(px, rp.hilbertLutID, sd.temporal.x, RT_NOISE_OFFSET_SHADOW);
-	float preExposure = getPreExposure();
-
-	vec3  radiance  = vec3(0.0);
-	float firstHitT = rp.shadow.rayTMax;
-
-	vec3 rayOrigin = primary.rayOrigin;
-	vec3 rayDir    = primary.direction;
-
-	vec3  throughput = vec3(1.0);
-	float pathRough  = roughness;
-	float pathDist   = primary.viewDistance;
-
-	for (uint bounce = 0u; bounce < rp.maxBounces; ++bounce)
+	if (control.wave == 0u)
 	{
-		float rangeMax = rtReflectMaxRange(pathRough);
+		RTRayListBuffer rays = getRTRayListBuffer();
 
-		RTReflectHit hit = rtReflectTrace(rayOrigin, rayDir, rp.shadow.rayTMin, rangeMax);
+		if (laneIndex < rtRayCount(rays, RT_RAY_SLOT_REFLECT, capacity))
+		{
+			ivec2 px = ivec2(rtUnpackPixel(rays.payload[rp.rayBase + laneIndex]));
+
+			RTReflectPrimary primary = rtReflectLoadPrimary(px, uDepth, uRoughness, uNormalMetal, getSceneData());
+
+			path       = rtReflectPathBegin(px, primary);
+			pathID     = laneIndex;
+			pathActive = true;
+		}
+	}
+	else
+	{
+		uint liveCount = min(control.pathCount[control.readList], capacity);
+
+		if (laneIndex < liveCount)
+		{
+			pathID     = rtHitLoadPathList(queue, capacity, control.readList, laneIndex);
+			path       = rtReflectLoadPath(queue, capacity, pathID);
+			pathActive = true;
+		}
+	}
+
+	bool         deferHit = false;
+	uint         hitFlags = 0u;
+	RTReflectHit hit      = RTReflectHit(vec2(0.0), 0.0, 0u, 0u, false);
+
+	if (pathActive)
+	{
+		bool  finished = false;
+		float rangeMax = rtReflectMaxRange(path.pathRough);
+
+		hit = rtReflectTrace(path.origin, path.direction, rp.shadow.rayTMin, rangeMax);
 
 		if (!hit.hit && rangeMax < rp.shadow.rayTMax)
 		{
 			float cacheCoverage;
 			vec3  cached = sampleWorldProbeRadianceFast(
-				rayOrigin + rayDir * rangeMax, rayDir, rayOrigin, cacheCoverage);
+				path.origin + path.direction * rangeMax, path.direction, path.origin, cacheCoverage);
 
-			radiance += throughput * cached * cacheCoverage;
+			path.radiance += path.throughput * cached * cacheCoverage;
 
-			if (bounce == 0u) firstHitT = rangeMax;
+			if (path.bounce == 0u) path.firstHitT = rangeMax;
 
-			if (cacheCoverage >= 0.999) break;
+			if (cacheCoverage >= 0.999)
+			{
+				// World probes never store emission; the tail hit only recovers it, unshaded.
+				if ((rp.flags & REFLECT_FLAG_EMISSION_TAIL) != 0u)
+				{
+					hit = rtReflectTraceSegment(
+						path.origin, path.direction, rangeMax, rp.shadow.rayTMax, gl_RayFlagsNoneEXT);
+				}
 
-			throughput *= 1.0 - cacheCoverage;
+				if (hit.hit)
+					hitFlags = RT_HIT_FLAG_REFLECT_EMISSION_ONLY;
+				else
+					finished = true;
+			}
+			else
+			{
+				path.throughput *= 1.0 - cacheCoverage;
 
-			hit = rtReflectTraceSegment(rayOrigin, rayDir, rangeMax, rp.shadow.rayTMax, gl_RayFlagsNoneEXT);
+				hit = rtReflectTraceSegment(
+					path.origin, path.direction, rangeMax, rp.shadow.rayTMax, gl_RayFlagsNoneEXT);
+			}
 		}
 
-		if (!hit.hit)
+		if (!finished && hitFlags == 0u)
 		{
-			radiance += throughput * rtSampleSky(rayDir, pathRough, rp.skyboxID);
-			break;
+			if (!hit.hit)
+			{
+				path.radiance += path.throughput * rtSampleSky(path.direction, path.pathRough, rp.skyboxID);
+				finished = true;
+			}
+			else
+			{
+				if (path.bounce == 0u) path.firstHitT = hit.distance;
+				path.pathDist += hit.distance;
+			}
 		}
 
-		float t = hit.distance;
-		if (bounce == 0u) firstHitT = t;
-		pathDist += t;
-
-		HitSurface s = rtUnpackHit(
-			hit.instanceID, hit.primitiveID, hit.bary,
-			t, rayOrigin, rayDir, RT_REFLECT_MIP_BIAS);
-
-		bool doubleSided =
-			(getInstanceInputBuffer().instanceInputs[hit.instanceID].flags & DOUBLE_SIDED) != 0u;
-
-		bool alphaCard = s.mat.alphaCutoff > 0.0;
-
-		if (!s.frontFace && !doubleSided && !alphaCard) break;
-
-		rtReflectUseGBufferMaterial(s, shadeRngState);
-
-		float contributionScale = rtMaxComp(throughput) * preExposure;
-
-		if ((bounce + 1u >= rp.maxBounces) || (s.roughness > rp.bounceRoughnessCutoff))
-		{
-			radiance += throughput * rtShadeAnalyticSampled(
-				s, rayDir, t, shade, sunNoise, pathRough, bounce,
-				contributionScale, shadeRngState);
-			break;
-		}
-
-		vec3  hitV     = -rayDir;
-		float hitAlpha = max(s.roughness * s.roughness, 2.25e-4);
-		mat3  hitTBN   = buildTBN(s.normal);
-
-		vec3 hitH = hitTBN * sampleGGXVNDF(
-			normalize(hitV * hitTBN), hitAlpha,
-			SpatioTemporalNoise(px + RT_NOISE_OFFSET_REFLECTION, rp.hilbertLutID, rp.noiseIndex + bounce * 17u));
-
-		vec3  nextDir = reflect(rayDir, hitH);
-		float hitNoL  = dot(nextDir, s.normal);
-
-		if (hitNoL <= 0.0)
-		{
-			radiance += throughput * rtShadeAnalyticSampled(
-				s, rayDir, t, shade, sunNoise, pathRough, bounce,
-				contributionScale, shadeRngState);
-			break;
-		}
-
-		radiance += throughput * s.emissive;
-
-		float hitDielF0 = DielectricF0(s.mat.ior, s.mat.specularFactor);
-		vec3  F0  = mix(vec3(hitDielF0), s.albedo, s.metallic);
-		float VoH = max(dot(hitV, hitH), 1e-4);
-		vec3  Fr  = F0 + (vec3(1.0) - F0) * pow(1.0 - VoH, 5.0);
-
-		throughput *= Fr * smithG1(hitNoL, hitAlpha);
-		pathRough = min(1.0, sqrt(pathRough * pathRough + s.roughness * s.roughness));
-
-		if (rtMaxComp(throughput) < 0.02) break;
-
-		rayOrigin = s.position + s.normal * rtSurfaceBias(rp.shadow, pathDist);
-		rayDir    = nextDir;
+		if (finished)
+			rtReflectFinishPath(path);
+		else
+			deferHit = true;
 	}
 
-	imageStore(uRadiance, px, rtReflectPackOutput(radiance, firstHitT, viewZ, roughness));
+	bool deferred = rtHitDefer(
+		queue, capacity, deferHit,
+		pathID, hitFlags, hit.instanceID, hit.primitiveID, hit.bary, hit.distance);
+
+	if (deferred)
+		rtReflectStorePath(queue, capacity, pathID, path);
+	else if (deferHit)
+		rtReflectFinishPath(path);
 }

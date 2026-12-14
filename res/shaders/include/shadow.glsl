@@ -206,11 +206,16 @@ float penumbraRadiusTexels(CascadeProj p, float avgBlockerDepth, vec4 pcss, out 
 	return clamp(penumbraWorld / max(p.worldTexel, 1e-9), pcss.y, p.searchRadius);
 }
 
-// Offset keyed to measured blocker distance, not kernel radius. Floors at the
-// contact value so a touching blocker biases exactly like the PCF path.
-float pcssNormalOffsetTexels(float radius, float gapWorld, float worldTexel, vec4 pcss, vec4 pcssBias)
+float pcssContactTexels(ShadowCSM csm, uint cascadeIdx)
 {
-	float contact  = max(pcssBias.x, PCSS_MIN_OFFSET_TEXELS);
+	float contact = max(csm.pcssBias.x, PCSS_MIN_OFFSET_TEXELS);
+	return max(contact, csm.maxPcfFilterRadiusTexels[cascadeIdx]);
+}
+
+// Offset keyed to measured blocker distance, not kernel radius. Floors at the
+// per-cascade contact value so a touching blocker biases exactly like the PCF path.
+float pcssNormalOffsetTexels(float radius, float gapWorld, float worldTexel, float contact, vec4 pcss, vec4 pcssBias)
+{
 	float wanted   = clamp(radius, contact, max(pcss.w, contact));
 	float gapLimit = (gapWorld * pcssBias.y) / max(worldTexel, 1e-9);
 
@@ -372,7 +377,7 @@ CascadeProj buildCascadeProj(
 	o.depthGrad    = analyticDepthGradient(geometricNormalWS, csm.cascadeInvTransVP[c], atlas);
 	o.maxPlaneBias = computeMaxPlaneBias(o.searchRadius, o.worldTexel, o.ndcPerWorld);
 
-	float offsetTexels = isPCSS ? max(csm.pcssBias.x, PCSS_MIN_OFFSET_TEXELS) : o.radius;
+	float offsetTexels = isPCSS ? pcssContactTexels(csm, c) : o.radius;
 	vec3  offsetPos    = worldPos + computeNormalOffset(geometricNormalWS, L, o.worldTexel * offsetTexels);
 	projectToCascade(offsetPos, vp, atlas, o.atlasUV, o.depth);
 
@@ -441,7 +446,8 @@ float sampleCascade(
 	p.radius       = penumbraRadiusTexels(p, avgBlockerDepth, csm.pcss, gapWorld);
 	p.maxPlaneBias = computeMaxPlaneBias(p.radius, p.worldTexel, p.ndcPerWorld);
 
-	float offsetTexels = pcssNormalOffsetTexels(p.radius, gapWorld, p.worldTexel, csm.pcss, csm.pcssBias);
+	float contact      = pcssContactTexels(csm, p.index);
+	float offsetTexels = pcssNormalOffsetTexels(p.radius, gapWorld, p.worldTexel, contact, csm.pcss, csm.pcssBias);
 	vec3  offsetPos    = p.worldPos + computeNormalOffset(p.normalWS, p.L, p.worldTexel * offsetTexels);
 	projectToCascade(offsetPos, csm.cascadeVP[p.index], csm.atlasUV[p.index], p.atlasUV, p.depth);
 
@@ -450,9 +456,27 @@ float sampleCascade(
 		p.atlasMin, p.atlasMax, p.depthGrad, p.maxPlaneBias, jitter, pcssFilterTaps(p.radius));
 }
 
+vec2 sunShadowFallbackNoise(vec2 fragCoord, uint frameIndex)
+{
+	float frame   = float(frameIndex & 1023u);
+	vec2  spatial = vec2(interleavedGradientNoise(fragCoord), interleavedGradientNoise(fragCoord.yx));
+	return fract(spatial + frame * vec2(0.61803398875, 0.75487766625));
+}
+
+// x = rotation [0,1), y = radius jitter [0,1)
+vec2 sunShadowNoise(vec2 fragCoord, uint frameIndex, uint stbnID, bool stableNoise)
+{
+	if (stableNoise) return vec2(interleavedGradientNoise(fragCoord), 0.0);
+
+	if (stbnID != INVALID_TEXTURE_ID)
+		return ShadowSTBN(ivec2(fragCoord), stbnID, frameIndex);
+
+	return sunShadowFallbackNoise(fragCoord, frameIndex);
+}
+
 float sampleSunShadowCSM(
 	vec3 worldPos, vec3 geometricNormalWS, vec3 L,
-	float viewDepth, vec2 fragCoord, uint filterMode, bool stableNoise)
+	float viewDepth, vec2 fragCoord, uint filterMode, bool stableNoise, uint stbnID)
 {
 	ShadowCSM   csm          = getShadowCSM();
 	const uint  shadowMapID  = uint(csm.params.x);
@@ -462,10 +486,9 @@ float sampleSunShadowCSM(
 	const uvec4 activeCascades = getShadowCullDataBuffer().data.cascadeActive;
 
 	uint  frameIndex = getSceneData().temporal.x;
-	float phiStable  = createPhase(fragCoord);
-	float phi        = stableNoise ? phiStable : createPhaseTemporal(fragCoord, frameIndex);
-	float jitter     = stableNoise ? 0.0
-					 : temporalInterleavedGradientNoise(fragCoord + 37.0, int(frameIndex), 1.0);
+	vec2  noise      = sunShadowNoise(fragCoord, frameIndex, stbnID, stableNoise);
+	float phi        = noise.x * TWO_PI;
+	float jitter     = noise.y;
 
 	uint cascadeIdx = cascadeViewDepthSplit(viewDepth, cascadeCount, csm.cascadeSplits);
 
@@ -489,7 +512,7 @@ float sampleSunShadowCSM(
 
 	if (!cur.valid) return 1.0;
 
-	float sA     = sampleCascade(cur, csm, phiStable, phi, jitter, shadowMapID, texel);
+	float sA     = sampleCascade(cur, csm, phi, phi, jitter, shadowMapID, texel);
 	float shadow = sA;
 
 	CascadeProj nxt;
@@ -514,7 +537,7 @@ float sampleSunShadowCSM(
 		float blendStart = blendEnd * CASCADE_BLEND_FRACTION;
 		if (viewDepth >= blendStart)
 		{
-			float sB = sampleCascade(nxt, csm, phiStable, phi, jitter, shadowMapID, texel);
+			float sB = sampleCascade(nxt, csm, phi, phi, jitter, shadowMapID, texel);
 			shadow   = mix(sA, sB, smoothstep(blendStart, blendEnd, viewDepth));
 		}
 	}
@@ -526,6 +549,14 @@ float sampleSunShadowCSM(
 	}
 
 	return shadow;
+}
+
+float sampleSunShadowCSM(
+	vec3 worldPos, vec3 geometricNormalWS, vec3 L,
+	float viewDepth, vec2 fragCoord, uint filterMode, bool stableNoise)
+{
+	return sampleSunShadowCSM(worldPos, geometricNormalWS, L, viewDepth,
+		fragCoord, filterMode, stableNoise, INVALID_TEXTURE_ID);
 }
 
 

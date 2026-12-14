@@ -8,6 +8,7 @@
 #include "renderer/scene/AtmosphereTypes.h"
 #include "renderer/scene/WorldProbeTypes.h"
 #include "renderer/scene/Celestial.h"
+#include "renderer/scene/OpacityMicromaps.h"
 
 #include <array>
 #include <mutex>
@@ -150,7 +151,10 @@ public:
 	bool enableShaderEditor = false;
 	bool enableWireframeView = false;
 	bool enableAsyncCompute = true;
-	bool enableSharpening = true;
+	bool enableRTHitBinningReflections = true;
+	bool enableRTHitBinningGI = true;
+	bool enableRTGIRaySort = true; // sort RTGI rays by screen tile + direction before the trace
+	bool enableSharpening = true;   // Contrast adaptive sharpening over TAA
 	AsyncComputeStats asyncStats;
 
 	RD::ShadowQuality shadowQuality;
@@ -178,6 +182,10 @@ public:
 	NRDPush             nrdReflectPush{};
 	NRDPush             nrdShadowPush{};
 	RTShadowPush        rtShadowPush{};
+	RTSunShadowSettings rtSunShadows{};
+	OpacityMicromapSettings opacityMicromapSettings{};
+	OpacityMicromapStatus   opacityMicromapStatus{};
+	bool                    opacityMicromapRebuildRequested = false;
 	CASPush             casSettings{};
 	AtmosphereSettings  atmosphereSettings{};
 	AtmosphereSkySettings atmosphereSkySettings{};

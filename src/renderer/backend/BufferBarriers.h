@@ -30,6 +30,12 @@ namespace BufferBarriers
 		VkCommandBuffer cmd,
 		const AllocatedBuffer& buf);
 
+	// Orders every earlier compute/fill access on this queue (earlier passes, earlier frames)
+	// before a fill + compute reuse of the buffer. Used by buffers shared across passes and frames.
+	void ComputeRWToCmdFillRW(
+		VkCommandBuffer cmd,
+		const AllocatedBuffer& buf);
+
 	void CmdFillToMeshRW(
 		VkCommandBuffer cmd,
 		const AllocatedBuffer& buf);
@@ -44,6 +50,20 @@ namespace BufferBarriers
 
 	void ASBuildToASBuild(VkCommandBuffer cmd);
 	void ASBuildToRayQueryRead(VkCommandBuffer cmd);
+
+	// Opacity micromap build chain: bake writes -> micromap build -> BLAS build.
+	void ComputeWriteToMicromapBuildRead(VkCommandBuffer cmd);
+	void MicromapBuildToASBuildRead(VkCommandBuffer cmd);
+
+	// Transfer write -> host read, for readbacks mapped after the frame's fence.
+	void TransferWriteToHostRead(
+		VkCommandBuffer cmd,
+		const AllocatedBuffer& buf);
+
+	// WAR: earlier compute reads of buf finish before a transfer write (vkCmdUpdateBuffer).
+	void ComputeReadToTransferWrite(
+		VkCommandBuffer cmd,
+		const AllocatedBuffer& buf);
 
 	void ComputeWriteToFragmentRead(
 		VkCommandBuffer cmd,

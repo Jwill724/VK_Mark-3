@@ -34,7 +34,7 @@ void RegisterOpaqueLightingPass(RenderGraph& graph)
 					RD::ImageAccess::DepthRead,
 					[](const RD::RenderStateInfo& state)
 					{
-						return state.IsShadowsOn() && !state.RTShadowsEnabled();
+						return state.CSMRasterEnabled();
 					})
 
 				.RequireResourceIf(
@@ -48,6 +48,10 @@ void RegisterOpaqueLightingPass(RenderGraph& graph)
 				.ReadResource(
 					RD::Renderer_RenderTarget::DepthResolved,
 					RD::ImageAccess::DepthRead)
+
+				.ReadResource(
+					RD::Renderer_RenderTarget::ViewNormals,
+					RD::ImageAccess::Read)
 
 				.ReadResource(
 					RD::Renderer_RenderTarget::AtmosphereTransmittance,
@@ -120,7 +124,7 @@ void RegisterOpaqueLightingPass(RenderGraph& graph)
 							pass.passName);
 
 						const auto& drawExtent = graph.GetRenderExtent();
-						pass.scope = ComputeScope{{ drawExtent }};
+						pass.scope = ComputeScope{ { drawExtent } };
 						auto& pso = std::get<ComputeScope>(pass.scope);
 
 						VkCommandBuffer cmd = ctx.commandBuffer;

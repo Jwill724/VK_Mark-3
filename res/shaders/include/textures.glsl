@@ -136,10 +136,33 @@ vec4 SampleTextureBias(uint id, vec2 uv, float bias) {
 #endif
 }
 
+const uint  HILBERT_LUT_MASK   = 63u;
+const uint  R2_TEMPORAL_STRIDE = 2514u;
+const uvec2 R2_ALPHA_FIXED     = uvec2(3242174889u, 2447445414u);
+const uint  R2_HALF_FIXED      = 0x80000000u;
+
 vec2 SpatioTemporalNoise(ivec2 pixCoord, uint texId, uint noiseIndex) {
-	uint index = SampleTexelFetch(texId, ivec2(pixCoord % 64), 0).r;
-	index += 288u * noiseIndex;
-	return vec2(fract(0.5 + index * vec2(0.75487766624669276005, 0.5698402909980532659114)));
+	ivec2 lutCoord = ivec2(uvec2(pixCoord) & uvec2(HILBERT_LUT_MASK));
+	uint  index    = SampleTexelFetch(texId, lutCoord, 0).r;
+	index += R2_TEMPORAL_STRIDE * noiseIndex;
+
+	uvec2 fixedPoint = uvec2(index) * R2_ALPHA_FIXED + uvec2(R2_HALF_FIXED);
+	return vec2(fixedPoint >> 8u) * (1.0 / 16777216.0);
+}
+
+const uint  STBN_TILE_SIZE     = 128u;
+const uint  STBN_FRAME_COUNT   = 64u;
+const uint  STBN_TILES_PER_ROW = 8u;
+const float STBN_UNORM8_SCALE  = 255.0 / 256.0;
+const float STBN_UNORM8_CENTER = 0.5 / 256.0;
+
+// 1024x1024 RG8 atlas, 8x8 grid of 128x128 slices, slice = frame % 64, row-major.
+vec2 ShadowSTBN(ivec2 pixCoord, uint texId, uint frameIndex) {
+	uint  slice      = frameIndex % STBN_FRAME_COUNT;
+	ivec2 tileOrigin = ivec2(slice % STBN_TILES_PER_ROW, slice / STBN_TILES_PER_ROW) * int(STBN_TILE_SIZE);
+	ivec2 localCoord = ivec2(uvec2(pixCoord) & uvec2(STBN_TILE_SIZE - 1u));
+	vec2  value      = SampleTextureFetch(texId, tileOrigin + localCoord, 0).rg;
+	return value * STBN_UNORM8_SCALE + STBN_UNORM8_CENTER;
 }
 
 #endif // TEXTURES_GLSL

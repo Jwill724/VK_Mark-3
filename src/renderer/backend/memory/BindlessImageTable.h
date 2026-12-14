@@ -191,8 +191,13 @@ private:
 
 	uint32_t PushCombinedLocked(VkImageView view, VkSampler sampler);
 	uint32_t PushSamplerCubeLocked(VkImageView view, VkSampler sampler);
-	void UpdateCombinedLocked(uint32_t index, VkImageView view, VkSampler sampler);
+	void UpdateCombinedLocked(
+		uint32_t index,
+		VkImageView view,
+		VkSampler sampler,
+		VkImageLayout layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 	VkSampler ResolveRenderTargetSampler(RD::Renderer_RenderTarget slot) const;
+	VkImageLayout ResolveRenderTargetLayout(RD::Renderer_RenderTarget slot) const;
 	bool IsRenderTargetCombinedRangeBuilt() const noexcept;
 
 	std::array<AllocatedImage, RD::RENDER_TARGET_COUNT>                         m_renderTargets{};

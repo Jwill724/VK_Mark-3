@@ -44,6 +44,16 @@ layout(push_constant) uniform RTGIPush
 	uint  maxLights;       // RIS light candidates per hit
 	uint  flags;           // RTGI_FLAG_*
 	float nearFieldScale;  // near-field length in probe spacings of the finest covering cascade
+
+	uint  screenSteps;
+	float screenMaxDistance;
+	float screenMinDistance;
+	float screenEdgeFadePixels;
+
+	float screenThickness;
+	float screenThicknessPerMeter;
+	float screenReprojTolerance;
+	float screenMinFacing;
 } gp;
 
 const float RTGI_NEAR_FIELD_MAX_GROWTH = 8.0;

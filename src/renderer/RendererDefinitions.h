@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-// Every value in herew will mirror itself on the GPU.
+// Every value in here will mirror itself on the GPU.
 
 namespace RendererDefinitions
 {
@@ -74,14 +74,15 @@ namespace RendererDefinitions
 	inline constexpr uint32_t INDIRECT_DISPATCH_SLOT_DEBUG_BUILD = 13u;
 	inline constexpr uint32_t INDIRECT_DISPATCH_SLOT_LIGHTS = 14u;
 	inline constexpr uint32_t INDIRECT_DISPATCH_SLOT_CLUSTERS = 15u;
-
 	inline constexpr uint32_t INDIRECT_DISPATCH_SLOT_REFLECT_RAYS = 16u;
 	inline constexpr uint32_t INDIRECT_DISPATCH_SLOT_SHADOW_RAYS = 17u;
 	inline constexpr uint32_t INDIRECT_DISPATCH_SLOT_TRANSPARENCY_RAYS = 18u;
 	inline constexpr uint32_t INDIRECT_DISPATCH_SLOT_REFLECT_SCREEN_RAYS = 19u;
 	inline constexpr uint32_t INDIRECT_DISPATCH_SLOT_GI_RAYS = 20u;
+	inline constexpr uint32_t INDIRECT_DISPATCH_SLOT_REFLECT_HITS = 21u;
+	inline constexpr uint32_t INDIRECT_DISPATCH_SLOT_GI_HITS = 22u;
 
-	inline constexpr uint32_t INDIRECT_DISPATCH_SLOT_COUNT = 21u;
+	inline constexpr uint32_t INDIRECT_DISPATCH_SLOT_COUNT = 23u;
 
 	// Byte offsets — multiply slot by stride
 	inline constexpr uint64_t DISPATCH_STREAM_OPAQUE_BYTES = INDIRECT_DISPATCH_SLOT_STREAM_OPAQUE * DISPATCH_SLOT_STRIDE_BYTES;
@@ -105,6 +106,8 @@ namespace RendererDefinitions
 	inline constexpr uint64_t DISPATCH_TRANSPARENCY_RAYS_OFFSET_BYTES = INDIRECT_DISPATCH_SLOT_TRANSPARENCY_RAYS * DISPATCH_SLOT_STRIDE_BYTES;
 	inline constexpr uint64_t DISPATCH_REFLECT_SCREEN_RAYS_OFFSET_BYTES = INDIRECT_DISPATCH_SLOT_REFLECT_SCREEN_RAYS * DISPATCH_SLOT_STRIDE_BYTES;
 	inline constexpr uint64_t DISPATCH_GI_RAYS_OFFSET_BYTES = INDIRECT_DISPATCH_SLOT_GI_RAYS * DISPATCH_SLOT_STRIDE_BYTES;
+	inline constexpr uint64_t DISPATCH_REFLECT_HITS_OFFSET_BYTES = INDIRECT_DISPATCH_SLOT_REFLECT_HITS * DISPATCH_SLOT_STRIDE_BYTES;
+	inline constexpr uint64_t DISPATCH_GI_HITS_OFFSET_BYTES = INDIRECT_DISPATCH_SLOT_GI_HITS * DISPATCH_SLOT_STRIDE_BYTES;
 
 	// --------------
 	// RT Ray slots
@@ -115,6 +118,15 @@ namespace RendererDefinitions
 	inline constexpr uint32_t RT_RAY_SLOT_REFLECT_SCREEN = 3u;
 	inline constexpr uint32_t RT_RAY_SLOT_GI = 4u;
 	inline constexpr uint32_t RT_RAY_SLOT_COUNT = 5u;
+
+	// ----------------------------------
+	// RT deferred hit binning (RTHitQueue)
+	// ----------------------------------
+
+	// Power of two; material IDs at or above it fold into shared bins
+	inline constexpr uint32_t RT_HIT_BIN_COUNT = 4096u;
+	static_assert((RT_HIT_BIN_COUNT& (RT_HIT_BIN_COUNT - 1u)) == 0u);
+	static_assert(RT_HIT_BIN_COUNT % 1024u == 0u, "rt_hit_bin_scan.comp runs 1024 threads");
 
 	// -------------------------
 	// Visibility Stream Slots
@@ -416,8 +428,16 @@ namespace RendererDefinitions
 	{
 		PCF,
 		PCSS,
-		RT_SOFT,
+		RT,
 	};
+
+	inline constexpr bool IsRTSunShadowFilter(uint32_t filter)
+	{
+		return filter == static_cast<uint32_t>(SunShadowFilter::RT);
+	}
+
+	inline constexpr uint32_t RT_SHADOW_MAX_PENUMBRA_RAYS = 16u;
+
 	enum class ShadowQuality
 	{
 		Low,
@@ -438,6 +458,7 @@ namespace RendererDefinitions
 	enum class Renderer_Pass
 	{
 		TlasBuild,
+		OpacityMicromapBuild,
 		AtmosphereLUTUpdate,
 		AtmosphereSkyView,
 		AtmosphereLighting,
@@ -519,10 +540,9 @@ namespace RendererDefinitions
 		ShadowReceiverTransparent,
 		ShadowReceiverReduce,
 
-		RTShadowVolumeBuild,
-		RTShadowInvalidMask,
-		RTShadowClassify,
-		RTShadowTrace,
+		RTShadowBase,
+		RTShadowTiles,
+		RTShadowRefine,
 		InstanceCull,
 		DrawArgs,
 		DrawScatter,
@@ -549,6 +569,8 @@ namespace RendererDefinitions
 		GIShadowTrace,
 		RTGIRayGen,
 		RTGIRayTrace,
+		RTGIRayShade,
+		RTGIRayTraceInline,
 		RTGITemporal,
 		RTGISpatial,
 		RTGIHashGather,
@@ -614,12 +636,19 @@ namespace RendererDefinitions
 		GBufferDebug,
 
 		TlasInstances,
+		OpacityMicromapBake,
 
 		RTRayArgs,
+		RTHitBinScan,
+		RTHitBinScatter,
+		RTHitWaveAdvance,
+		RTRaySortScatter,
 
 		ReflectClassify,
 		ReflectScreenTrace,
 		RTReflectTrace,
+		RTReflectShade,
+		RTReflectTraceInline,
 
 		Count
 	};
@@ -684,8 +713,9 @@ namespace RendererDefinitions
 		FroxelIntegrated,
 		FroxelReactive,
 
-		ShadowInvalidMask,
+		RTShadowTileMask,
 		RTShadowPenumbra,
+		RTShadowTranslucency,
 		RTShadowDenoised,
 		NRDShadowNormalRoughness,
 		NRDShadowViewZ,
@@ -775,7 +805,7 @@ namespace RendererDefinitions
 		uint32_t velocityID = UINT32_MAX;
 		uint32_t viewNormalsID = UINT32_MAX;
 		uint32_t prevViewNormalsID = UINT32_MAX;
-		uint32_t shadowInvalidMaskID = UINT32_MAX;
+		uint32_t rtShadowTranslucencyID = UINT32_MAX;
 		uint32_t rtShadowPenumbraID = UINT32_MAX;
 		uint32_t rtShadowDenoisedID = UINT32_MAX;
 		uint32_t nrdShadowNormalRoughnessID = UINT32_MAX;
@@ -892,6 +922,7 @@ namespace RendererDefinitions
 		WorldProbeHits,
 		BLASAddresses,
 		RTRows,
+		RTHitQueue,      // extent sized, reallocated on resize; shared by RT reflections + RTGI
 
 		// Frame — transient
 		WorldProbeFrameInfo,
@@ -1020,7 +1051,10 @@ namespace RendererDefinitions
 
 		float purkinjeStrength = 0.0f;
 		uint32_t giShadowRefresh = 0u;
-		uint32_t pad0[2];
+
+		// RT sun shadow raster far field: RT range end and the band where cascades fade in. 0 = RT everywhere.
+		float rtShadowNearDistance = 0.0f;
+		float rtShadowBlendBand = 0.0f;
 	};
 
 	enum class ImageAccess
@@ -1342,7 +1376,20 @@ namespace RendererDefinitions
 
 		bool RTShadowsEnabled() const noexcept
 		{
-			return m_renderToggles.sunShadowFilter == static_cast<uint32_t>(SunShadowFilter::RT_SOFT) && IsShadowsOn();
+			return IsRTSunShadowFilter(m_renderToggles.sunShadowFilter) && IsShadowsOn();
+		}
+
+		// RT sun shadows with the raster far field on: rays stop at rtShadowNearDistance,
+		// the last cascades shade everything past it.
+		bool RTShadowsRasterFarField() const noexcept
+		{
+			return RTShadowsEnabled() && m_renderToggles.rtShadowNearDistance > 0.0f;
+		}
+
+		// Cascades render for the raster modes and for the RT raster far field.
+		bool CSMRasterEnabled() const noexcept
+		{
+			return IsShadowsOn() && (!RTShadowsEnabled() || RTShadowsRasterFarField());
 		}
 
 		bool IsScreenSpaceShadowsOn() const noexcept { return m_renderToggles.enableSSS; }

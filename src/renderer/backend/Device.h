@@ -57,6 +57,14 @@ public:
 
 	bool IsDeviceFaultSupported()  const noexcept { return pfn_vkGetDeviceFaultInfoEXT != nullptr; }
 	bool AreCheckpointsSupported() const noexcept { return pfn_vkCmdSetCheckpointNV != nullptr; }
+
+	// VK_EXT_opacity_micromap: enabled only when the device exposes the extension and the
+	// micromap feature; every micromap entry point is null otherwise.
+	bool IsOpacityMicromapSupported() const noexcept
+	{
+		return m_bOpacityMicromapSupported && pfn_vkCmdBuildMicromapsEXT != nullptr;
+	}
+	uint32_t GetMaxOpacity4StateSubdivisionLevel() const noexcept { return m_maxOpacity4StateLevel; }
 	bool IsObjectNamingSupported() const noexcept { return pfn_vkSetDebugUtilsObjectNameEXT != nullptr; }
 
 	enum class MarkerBackend { None, NvCheckpoints, AmdBufferMarker };
@@ -289,6 +297,9 @@ private:
 	std::vector<const char*> BuildEnabledExtensionList() const;
 
 	MarkerBackend m_markerBackend = MarkerBackend::None;
+
+	bool     m_bOpacityMicromapSupported = false;
+	uint32_t m_maxOpacity4StateLevel = 0u;
 
 	std::vector<std::string> m_markerNamesGraphics;
 	std::vector<std::string> m_markerNamesCompute;

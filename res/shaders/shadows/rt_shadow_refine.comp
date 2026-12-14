@@ -1,0 +1,89 @@
+#version 460
+
+#extension GL_GOOGLE_include_directive : require
+
+#include "../include/nrd_common.glsl"
+#include "../include/rt_sun_shadow.glsl"
+
+// RT sun shadow refine pass: one workgroup per listed 8x8 tile (indirect). The ray count is
+// the largest count in the tile's 3x3 neighbourhood of the tile mask, so a dilated tile
+// matches the tile that pulled it in. Refine rays stop at the first opaque hit and are
+// averaged with the base ray, which keeps the closest hit distance.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_1) uniform sampler2D  uDepth;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_2) uniform sampler2D  uViewNormals;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_3) uniform usampler2D uTileMask;
+
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1, r32f)  uniform image2D uPenumbra;
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_2, rgba8) uniform image2D uTranslucency;
+
+shared uint sTileRayCount;
+
+void main()
+{
+	RTRayListBuffer rays = getRTRayListBuffer();
+
+	uint tileIndex = gl_WorkGroupID.x;
+	if (tileIndex >= rtRayCount(rays, RT_RAY_SLOT_SHADOW, sp.rayCapacity)) return;
+
+	uvec2 tile = rtUnpackPixel(rays.payload[sp.rayBase + tileIndex]);
+
+	if (gl_LocalInvocationIndex == 0u)
+	{
+		ivec2 tileCount = textureSize(uTileMask, 0);
+		uint maxCount = 0u;
+
+		for (int offsetY = -1; offsetY <= 1; ++offsetY)
+		{
+			for (int offsetX = -1; offsetX <= 1; ++offsetX)
+			{
+				ivec2 neighbourTile = clamp(ivec2(tile) + ivec2(offsetX, offsetY), ivec2(0), tileCount - 1);
+				maxCount = max(maxCount, texelFetch(uTileMask, neighbourTile, 0).r);
+			}
+		}
+
+		sTileRayCount = maxCount;
+	}
+
+	barrier();
+
+	uint totalRays = min(sTileRayCount, rtShadowPenumbraRayCount());
+	if (totalRays <= 1u) return;
+
+	ivec2 px = ivec2(tile * RT_SHADOW_TILE + gl_LocalInvocationID.xy);
+	bool inBounds = all(lessThan(vec2(px), sp.resolution));
+
+	SceneData sd = getSceneData();
+
+	RTShadowPixel pixel = rtShadowSetupPixel(px, inBounds, sd, uDepth, uViewNormals);
+	if (pixel.state != RT_SHADOW_PIXEL_TRACED) return;
+
+	vec4  baseTranslucency = imageLoad(uTranslucency, px);
+	float baseVisibility   = (baseTranslucency.x > 0.5) ? 1.0 : baseTranslucency.y;
+	float closestHitDistance = rtShadowUnpackHitDistance(imageLoad(uPenumbra, px).r);
+
+	float visibilitySum = baseVisibility;
+
+	uint refineCount = totalRays - 1u;
+
+	for (uint sampleIndex = 0u; sampleIndex < refineCount; ++sampleIndex)
+	{
+		RTShadowTransmission result = rtShadowTransmission(
+			pixel.origin,
+			rtShadowRefineDirection(px, sd.temporal.x, sampleIndex, refineCount),
+			sp.shadow.sunDirectionWS.w,
+			sp.shadow.sunTangentWS.w,
+			pixel.footprintWS,
+			gl_RayFlagsTerminateOnFirstHitEXT);
+
+		visibilitySum      += result.visibility;
+		closestHitDistance  = min(closestHitDistance, result.hitDistance);
+	}
+
+	float visibility = visibilitySum / float(totalRays);
+
+	imageStore(uPenumbra, px, vec4(rtShadowPackPenumbra(visibility, closestHitDistance)));
+	imageStore(uTranslucency, px, rtShadowPackTranslucency(visibility, closestHitDistance));
+}

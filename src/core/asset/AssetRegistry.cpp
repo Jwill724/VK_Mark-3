@@ -11,7 +11,7 @@ const std::unordered_map<ModelID, AssetEntry>& GetAssetRegistry()
 		//{ ModelID::SponzaIntelIvy,      { "sponza_intel/ivy/NewSponza_IvyGrowth_glTF.gltf", {.importScale = 1.0f } }},
 		//{ ModelID::SponzaIntelTree,     { "sponza_intel/tree/NewSponza_CypressTree_glTF.gltf", {.importScale = 1.0f } }},
 		//{ ModelID::BistroExt,            { "bistro/gltf/bistro.gltf", {.importScale = 0.01f}}},
-		//{ ModelID::SanMiguel,         { "san-miguel.glb", {.importScale = 1.0f}}},
+		//{ ModelID::SanMiguel,         { "san_miguel/gltf/san-miguel.gltf", {.importScale = 1.0f}}},
 		//{ ModelID::MRSpheres,         { "MetalRoughSpheres.glb", {.importScale = 1.0f}}},
 		//{ ModelID::DamagedHelmet,     { "DamagedHelmet.glb", {.importScale = 1.0f, .emissiveLuminance = 50.0f }}},
 		//{ ModelID::Bistro,            { "bistro.glb", { .importScale = 1.0f }}},

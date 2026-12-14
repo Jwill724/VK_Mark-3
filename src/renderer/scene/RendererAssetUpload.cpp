@@ -216,6 +216,10 @@ void Renderer::UploadScenes(std::vector<SceneUploadBatch>&& batches)
 		m_allocator.GlobalStaging.Reset();
 	}
 
+	// ---- Opacity micromaps for alpha-tested RT meshes (built on the GPU next frame) ----
+	CollectOpacityMicromapCandidates(assets);
+	QueueOpacityMicromapBuild();
+
 	// Register all assets into World in one pass
 	for (auto& asset : assets)
 		World::OnSceneLoaded(asset);
@@ -654,4 +658,87 @@ std::vector<uint64_t> Renderer::BuildMeshBLAS(VkCommandBuffer cmd, AllocatedBuff
 
 	outScratch = scratch;
 	return blasAddresses;
+}
+
+void Renderer::CollectOpacityMicromapCandidates(const std::vector<std::shared_ptr<ModelAsset>>& assets)
+{
+	m_opacityMicromapCandidates.clear();
+	m_opacityMicromapCacheName.clear();
+
+	if (!m_opacityMicromaps.IsSupported()) return;
+
+	// Cache file name: the scene set in load order.
+	for (const auto& asset : assets)
+	{
+		if (!m_opacityMicromapCacheName.empty())
+			m_opacityMicromapCacheName += '+';
+		m_opacityMicromapCacheName += asset->sceneName;
+	}
+
+	const auto& meshes = m_registeredMeshes.GetMeshes();
+	const auto& lods = m_registeredMeshes.GetLods();
+
+	// rtMeshID -> materialID. A BLAS shared by different alpha materials can't carry one
+	// baked micromap, so those keep the plain BLAS.
+	constexpr uint32_t CONFLICTING_MATERIALS = UINT32_MAX - 1u;
+	std::unordered_map<uint32_t, uint32_t> materialByRtMesh;
+
+	for (const auto& asset : assets)
+	{
+		for (const InstanceDesc& inst : asset->instances)
+		{
+			const uint32_t meshID = inst.localMeshIdx;
+			const uint32_t materialID = inst.localMaterialIdx;
+
+			if (meshID >= meshes.size() || materialID >= m_materialFlagsIDs.size()) continue;
+
+			const uint32_t materialFlags = m_materialFlagsIDs[materialID];
+			if ((materialFlags & MATERIAL_FLAG_ALPHA_MASKED) == 0u) continue;
+			if ((materialFlags & MATERIAL_FLAG_TRANSMISSIVE) != 0u) continue;
+
+			const uint32_t rtMeshID = RTMeshID(meshID, lods[meshID].lod1, lods[meshID].flags);
+			if (rtMeshID >= m_blasAddresses.size() || m_blasAddresses[rtMeshID] == 0ull) continue;
+
+			auto [it, inserted] = materialByRtMesh.try_emplace(rtMeshID, materialID);
+			if (!inserted && it->second != materialID)
+				it->second = CONFLICTING_MATERIALS;
+		}
+	}
+
+	m_opacityMicromapCandidates.reserve(materialByRtMesh.size());
+
+	for (const auto& [rtMeshID, materialID] : materialByRtMesh)
+	{
+		if (materialID == CONFLICTING_MATERIALS) continue;
+		m_opacityMicromapCandidates.push_back({ rtMeshID, materialID });
+	}
+
+	// Deterministic build order.
+	std::sort(m_opacityMicromapCandidates.begin(), m_opacityMicromapCandidates.end(),
+		[](const OpacityMicromapSystem::Candidate& a, const OpacityMicromapSystem::Candidate& b)
+		{
+			return a.rtMeshID < b.rtMeshID;
+		});
+}
+
+void Renderer::QueueOpacityMicromapBuild(bool forceBake)
+{
+	if (!m_opacityMicromaps.IsSupported() || m_opacityMicromapCandidates.empty()) return;
+
+	// Load path: adopt the settings the cache was last baked with. A forced rebuild keeps the editor values.
+	if (!forceBake)
+		m_opacityMicromaps.LoadCachedSettings(m_opacityMicromapCacheName, m_profiler.opacityMicromapSettings);
+
+	const OpacityMicromapSystem::BuildInputs inputs{
+		.candidates = m_opacityMicromapCandidates,
+		.meshes = m_registeredMeshes.GetMeshes(),
+		.materials = m_materials,
+		.baseBlasAddresses = m_blasAddresses,
+		.vertexBufferAddress = m_globalAddressTable.GetGPUBuffer(RD::Renderer_Buffer::Vertex).m_address,
+		.indexBufferAddress = m_globalAddressTable.GetGPUBuffer(RD::Renderer_Buffer::Index).m_address,
+		.cacheName = m_opacityMicromapCacheName,
+		.forceBake = forceBake,
+	};
+
+	m_opacityMicromaps.PrepareBuild(inputs, m_profiler.opacityMicromapSettings, m_allocator);
 }

@@ -273,7 +273,7 @@ namespace ImageSpecs
 		},
 		{
 			.slot = U(RT::SSContactShadows),
-			.format = Vulkan_Format::R8unorm,
+			.format = Vulkan_Format::RG8unorm,
 			.usage = Vulkan_ImageUsage::ComputeOnly,
 			.debugName = "ScreenSpaceShadowMask"
 		},
@@ -315,7 +315,7 @@ namespace ImageSpecs
 		},
 		{
 			.slot = U(RT::RTShadowDenoised),
-			.format = Vulkan_Format::R16F,
+			.format = Vulkan_Format::RGBA16F,
 			.usage = Vulkan_ImageUsage::ComputeOnly,
 			.debugName = "RTShadowDenoised"
 		},
@@ -324,6 +324,19 @@ namespace ImageSpecs
 			.format = Vulkan_Format::R32F,
 			.usage = Vulkan_ImageUsage::ComputeOnly,
 			.debugName = "RTShadowPenumbra"
+		},
+		{
+			.slot = U(RT::RTShadowTranslucency),
+			.format = Vulkan_Format::RGBA8unorm,
+			.usage = Vulkan_ImageUsage::ComputeOnly,
+			.debugName = "RTShadowTranslucency"
+		},
+		{
+			.slot = U(RT::RTShadowTileMask),
+			.format = Vulkan_Format::R8U,
+			.usage = Vulkan_ImageUsage::ComputeOnly,
+			.scale = ImageScale::Eighth,
+			.debugName = "RTShadowTileMask"
 		},
 
 		// --- Hi-Z ---
@@ -575,15 +588,6 @@ namespace ImageSpecs
 			.usage = Vulkan_ImageUsage::ComputeOnly,
 			.scale = ImageScale::Quarter,
 			.debugName = "ShadingLowB"
-		},
-
-		// --- Eighth resolution ---
-		{
-			.slot = U(RT::ShadowInvalidMask),
-			.format = Vulkan_Format::R8U,
-			.usage = Vulkan_ImageUsage::ComputeOnly,
-			.scale = ImageScale::Eighth,
-			.debugName = "ShadowInvalidMask"
 		},
 
 		// --- Persistent: shadow maps ---

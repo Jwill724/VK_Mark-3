@@ -1,0 +1,36 @@
+#version 460
+
+#extension GL_GOOGLE_include_directive : require
+
+#include "../include/rt_hit_queue.glsl"
+
+// Ray sort scatter: each ray of the slot lands at its bin offset plus the rank the producer took,
+// as a packed pixel in the hit queue's pathLists[0]. Indirect over the slot's ray count (the args
+// rt_hit_bin_scan.comp wrote for the trace).
+
+layout(local_size_x = 64) in;
+
+layout(push_constant) uniform RTRaySortPush
+{
+	uint raySlot;   // RT_RAY_SLOT_*
+	uint rayBase;   // payload offset of that slot
+	uint groupSize;
+	uint capacity;  // slot capacity, also the hit queue capacity bound
+} sp;
+
+void main()
+{
+	RTRayListBuffer  rays  = getRTRayListBuffer();
+	RTHitQueueBuffer queue = getRTHitQueueBuffer();
+
+	uint rayIndex = gl_GlobalInvocationID.x;
+
+	if (rayIndex >= rtRayCount(rays, sp.raySlot, sp.capacity))
+		return;
+
+	uint key;
+	uint rank;
+	rtHitLoadRaySortEntry(queue, rayIndex, key, rank);
+
+	rtHitStoreSortedRay(queue, sp.capacity, queue.binOffsets[key] + rank, rays.payload[sp.rayBase + rayIndex]);
+}

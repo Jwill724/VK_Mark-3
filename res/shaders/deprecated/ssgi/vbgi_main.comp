@@ -1,0 +1,414 @@
+//#version 460
+//
+//#extension GL_GOOGLE_include_directive : require
+//#extension GL_ARB_separate_shader_objects : require
+//
+//// Core xegtao glsl implementation guideline, thanks Will
+//// https://github.com/Williscool13/WillEngineV2/blob/87a90f41f0486acfd6a589346b919f3bc9629172/shaders/ambient_occlusion/ground_truth/gtao_main_pass.comp
+//
+//// Original XE_GTAO implementation
+//// https://github.com/GameTechDev/XeGTAO/blob/master/Source/Rendering/Shaders/XeGTAO.hlsli
+//
+//// The original GTAO paper
+//// https://www.iryoku.com/downloads/Practical-Realtime-Strategies-for-Accurate-Indirect-Occlusion.pdf
+//
+//// Visibility bitmask ambient occlusion paper
+//// https://arxiv.org/pdf/2301.11376
+//
+//// Visibility bitfield functions
+//// Provided from Spartan Engine
+//// https://github.com/PanosK92/SpartanEngine/blob/master/data/shaders/ssao.hlsl
+//
+//// Shader assumes reversed z depth
+//// "depth" header is only needed for Hi-Z mip count, which is set to 5
+//
+//// TAA "required" to clean up noise and halo
+//
+//#include "../include/common.glsl"
+//#include "../include/depth.glsl"
+//#include "../include/pbr.glsl"
+//#include "../include/atmosphere_lighting.glsl"
+//#include "../include/lighting.glsl"
+//#include "../include/ssgi_push.glsl"
+//
+//layout(local_size_x = 16, local_size_y = 16) in;
+//
+//const float GTAO_DEPTH_MIP_SAMPLING_OFFSET       = 3.3;
+//
+//const uint  SLICE_COUNT                          = 4u;
+//const uint  STEPS_PER_SLICE                      = 6u;
+//
+//const uint  SECTOR_COUNT                         = 32u;
+//const float SECTOR_RCP                           = 1.0 / float(SECTOR_COUNT);
+//const float CONSTANT_THICKNESS                   = 0.2;
+//
+//const float EDGE_DEPTH_TOLERANCE                 = 0.022; // 2x full-res spacing
+//
+//layout(set = PUSH_SET, binding = PUSH_BINDING_READ_1) uniform sampler2D inHiZ;
+//layout(set = PUSH_SET, binding = PUSH_BINDING_READ_2) uniform sampler2D inViewNormals;
+//layout(set = PUSH_SET, binding = PUSH_BINDING_READ_3) uniform sampler2D inPrevRadiance;
+//layout(set = PUSH_SET, binding = PUSH_BINDING_READ_4) uniform sampler2D inPrevDepth;
+//
+//layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1) writeonly uniform image2D outRawAO;
+//layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_2) writeonly uniform image2D outEdgeInfo;
+//layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_3) writeonly uniform image2D outBentNormals;
+//layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_4) writeonly uniform image2D outGIRaw;
+//
+//// https://h14s.p5r.org/2012/09/0x5f3759df.html
+//float fastSqrt(float x) {
+//	return uintBitsToFloat(0x1fbd1df5 + (floatBitsToUint(x) >> 1));
+//}
+//
+//// [-1, 1] -> [0, PI]
+//float fastAcos(float inX) {
+//	float x = abs(inX);
+//	float r = -0.156583 * x + HALF_PI;
+//	r *= fastSqrt(1.0 - x);
+//
+//	return (inX >= 0.0) ? r : (PI - r);
+//}
+//
+//vec4 computeEdges(float center, float left, float right, float top, float bottom) {
+//	vec4 dz = vec4(left, right, top, bottom) - vec4(center);
+//
+//	float slopeLR = 0.5 * (dz.y - dz.x);
+//	float slopeTB = 0.5 * (dz.w - dz.z);
+//
+//	vec4 dz2 = dz + vec4(slopeLR, -slopeLR, slopeTB, -slopeTB);
+//	dz = min(abs(dz), abs(dz2));
+//	return saturate((1.25 - dz / (center * EDGE_DEPTH_TOLERANCE)));
+//}
+//
+//// 2 bits per edge mean 4 gradient values (0, 0.33, 0.66, 1) for smoother transitions!
+//float packEdges(vec4 edges) {
+//	edges = round(clamp(edges, 0, 1) * 2.9);
+//	return dot(edges, vec4(64.0 / 255.0, 16.0 / 255.0, 4.0 / 255.0, 1.0 / 255.0));
+//}
+//
+//vec2 fastAcos2(vec2 x) {
+//	return (-0.69813170 * x * x - 0.87266463) * x + 1.57079633;
+//}
+//
+//// https://www.youtube.com/watch?v=g4or1fDadqk&t=29s (end of VBAO section)
+//// Cool trick to warp the horizon angle to approximate the cosine weighted integral
+//float cosineWarp(float x) {
+//	return 0.5 - 0.5 * cos(PI * x);
+//}
+//
+//uint updateSectors(float minHorizon, float maxHorizon, uint globalOccludedbitmask) {
+//	float warpedMin = cosineWarp(minHorizon);
+//	float warpedMax = cosineWarp(maxHorizon);
+//
+//	// convert horizon angles to bitmask
+//	uint startHorizonInt        = min(uint(warpedMin * SECTOR_COUNT), SECTOR_COUNT);
+//	float angleHorizon          = (warpedMax - warpedMin) * SECTOR_COUNT;
+//	uint angleHorizonInt        = min(uint(ceil(max(angleHorizon, 0.0))), SECTOR_COUNT - startHorizonInt);
+//	uint angleHorizonbitmask    = angleHorizonInt > 0 ? (0xFFFFFFFFu >> (SECTOR_COUNT - angleHorizonInt)) : 0u;
+//	uint currentOccludedbitmask = startHorizonInt < SECTOR_COUNT ? angleHorizonbitmask << startHorizonInt : 0u;
+//	return globalOccludedbitmask | currentOccludedbitmask;
+//}
+//
+//vec2 getFrontBackHorizons(float samplingDirection, vec3 deltaPos, vec3 viewVec, float n) {
+//	// compute horizon angles for front and back faces
+//	samplingDirection     = -samplingDirection;
+//	vec3 deltaPosBackface = deltaPos - viewVec * CONSTANT_THICKNESS;
+//	vec2 frontBackHorizon = vec2(dot(normalize(deltaPos), viewVec), dot(normalize(deltaPosBackface), viewVec));
+//	frontBackHorizon      = fastAcos2(frontBackHorizon);
+//	frontBackHorizon      = saturate((samplingDirection * -frontBackHorizon - n + HALF_PI) / PI);
+//	frontBackHorizon      = samplingDirection >= 0.0 ? frontBackHorizon.yx : frontBackHorizon.xy;
+//
+//	return frontBackHorizon;
+//}
+//
+//// Returns .a = 1 on a valid gather. Rejection reasons: behind the previous
+//// camera, offscreen last frame, previous texel was sky, or the surface at
+//// prevUV is not the surface we sampled (disocclusion).
+//vec4 gatherRadiance(SceneData scene, vec3 samplePosVS, float histScale) {
+//	vec3 posWS    = (scene.invView * vec4(samplePosVS, 1.0)).xyz;
+//	vec4 prevClip = scene.prevViewProjUnjittered * vec4(posWS, 1.0);
+//	if (prevClip.w <= 0.0) return vec4(0.0);
+//	vec2 prevUV = GetPrevUV(prevClip);
+//
+//	if (any(lessThan(prevUV, vec2(0.0))) || any(greaterThanEqual(prevUV, vec2(1.0))))
+//		return vec4(0.0);
+//
+//	float prevRaw = textureLod(inPrevDepth, prevUV, 0.0).r;
+//	if (prevRaw <= 0.0) return vec4(0.0);
+//
+//	float prevZ = screenToViewDepth(prevRaw, scene.depthLinearizeMult, scene.depthLinearizeAdd);
+//	if (abs(prevZ - prevClip.w) > prevClip.w * pc.giReprojTolerance) return vec4(0.0);
+//
+//	vec3 L = textureLod(inPrevRadiance, prevUV, 0.0).rgb * histScale;
+//	return vec4(max(L, vec3(0.0)), 1.0);
+//}
+//
+//void main() {
+//	SceneData scene    = getSceneData();
+//	DebugToggles debug = getDebugToggles();
+//	const float preExposure = getPreExposure();
+//	const float histScale   = getPreExposureDelta();
+//
+//	const ivec2 fullExtent = ivec2(scene.renderExtentSize.xy);
+//	const ivec2 fullMax    = fullExtent - 1;
+//	const ivec2 halfExtent = (fullExtent + 1) / 2;
+//
+//	const ivec2 halfPix = ivec2(gl_GlobalInvocationID.xy);
+//	if (any(greaterThanEqual(halfPix, halfExtent))) return;
+//
+//	vec2 ndcToViewAdd = scene.ndcToViewAdd;
+//	vec2 ndcToViewMult = scene.ndcToViewMult;
+//
+//	const ivec2 phase = aoQuadPhase(scene.temporal.x, IsTAAEnabled());
+//
+//	const ivec2 pix   = min(halfPix * 2 + phase, fullMax);
+//
+//	const vec2 fullPixelSize = vec2(scene.renderPixelSizes.xy);
+//	const vec2 uv            = (vec2(pix) + 0.5) * fullPixelSize;
+//
+//	float centerZ      = texelFetch(inHiZ, pix, 0).r;
+//	const float leftZ  = texelFetch(inHiZ, ivec2(max(pix.x - 2, 0),         pix.y), 0).r;
+//	const float rightZ = texelFetch(inHiZ, ivec2(min(pix.x + 2, fullMax.x), pix.y), 0).r;
+//	const float topZ   = texelFetch(inHiZ, ivec2(pix.x, max(pix.y - 2, 0)),         0).r;
+//	const float botZ   = texelFetch(inHiZ, ivec2(pix.x, min(pix.y + 2, fullMax.y)), 0).r;
+//
+//	// Edge detection
+//	vec4 edges = computeEdges(centerZ, leftZ, rightZ, topZ, botZ);
+//	imageStore(outEdgeInfo, halfPix, vec4(packEdges(edges)));
+//
+//	// View/world space normals
+//	vec3 N      = octDecode(texelFetch(inViewNormals, pix, 0).rg * 2.0 - 1.0);
+//	vec3 worldN = normalize(mat3(scene.invView) * N);
+//	imageStore(outBentNormals, halfPix, vec4(worldN * 0.5 + 0.5, 1.0));
+//
+//	// Per Intel: Moves center pixel a bit to avoid imprecision artifacts.
+//	centerZ *= 0.99999; // Good for d32
+//
+//	// Reconstruct view space pos
+//	vec3 vPos    = cheapReconstructViewPos(uv, centerZ, ndcToViewMult, ndcToViewAdd);
+//	vec3 viewVec = normalize(-vPos);
+//
+//	// flip foliage normals
+//	if (dot(viewVec, vPos) > 0) N = -N;
+//
+//	// Pre-computed hilbert curve lut
+//	vec2  noise       = SpatioTemporalNoise(pix, pc.hilbertLutID, pc.noiseIndex);
+//	float noiseSlice  = noise.x;
+//	float noiseSample = noise.y;
+//
+//	// Fade ao output
+//	float depthVS         = centerZ;
+//	float depthFade       = 100.0;
+//	const float maxDepth  = 250.0;
+//	const float fadeStart = maxDepth * 0.9;
+//	if (depthVS > fadeStart) {
+//		float t = saturate((depthVS - fadeStart) / (maxDepth - fadeStart));
+//		depthFade = 1.0 - t;
+//		if (depthFade <= 0.0) {
+//			imageStore(outRawAO, halfPix, vec4(1.0));
+//			imageStore(outBentNormals, halfPix, vec4(worldN * 0.5 + 0.5, 1.0));
+//			imageStore(outGIRaw, halfPix, vec4(0.0));
+//			return;
+//		}
+//	}
+//
+//	// GTAO sampling parameters
+//	float effectRadius = pc.effectRadius * pc.radiusMultiplier;
+//	float falloffRange = pc.effectFalloffRange * effectRadius;
+//	float falloffFrom  = effectRadius * (1.0 - pc.effectFalloffRange);
+//
+//	const float falloffMul = -1.0 / falloffRange;
+//	const float falloffAdd = falloffFrom / falloffRange + 1.0;
+//
+//	const vec2 pixelDirRBViewSpaceSizeAtCenterZ = vec2(centerZ) * pc.ndcToViewMul_x_PixelSize;
+//	float screenspaceRadius                     = pc.effectRadius / pixelDirRBViewSpaceSizeAtCenterZ.x;
+//
+//	screenspaceRadius = max(0.01, screenspaceRadius);
+//
+//	// Raidus too small -> early exits
+//	const float pixelTooCloseThreshold = 1.3;
+//
+//	// Minimal sample offset to avoid sampling center
+//	const float minS = pixelTooCloseThreshold / screenspaceRadius;
+//
+//	float maxMip = float(textureQueryLevels(inHiZ) - 1);
+//
+//	// bent normals for the average direction and spread of unoccluded space
+//	vec3  bentNormal = vec3(0.0);
+//	float visibility = 0.0;
+//	vec3  giRadiance = vec3(0.0);
+//	float validSectors = 0.0;
+//	float closedSectors = 0.0;
+//	bool bentNormalsOn = (debug.giMode == VBGI);
+//	const bool giOn = (debug.giMode == VBGI) && (scene.temporal.y == 1u);
+//
+//	// Define hemisphere slices for outer loop
+//	for (uint slice = 0u; slice < SLICE_COUNT; slice++) {
+//		// Slice direction angle
+//		float sliceK                = (float(slice) + noiseSlice) / float(SLICE_COUNT);
+//		float phi                   = sliceK * PI;
+//		float cosPhi                = cos(phi);
+//		float sinPhi                = sin(phi);
+//		vec2 omega                  = vec2(cosPhi, -sinPhi) * screenspaceRadius;
+//		const vec3 dirVec           = vec3(cosPhi, sinPhi, 0.0);
+//
+//		// Orthogonal projection basis
+//		const vec3 orthoDirVec      = dirVec - dot(dirVec, viewVec) * viewVec;
+//		const vec3 axisVec          = normalize(cross(orthoDirVec, viewVec));
+//		vec3 projectedNormalVec     = N - axisVec * dot(N, axisVec);
+//		float projectedNormalLength = length(projectedNormalVec);
+//		projectedNormalLength       = max(projectedNormalLength, 1e-6);
+//		float cosNorm               = saturate(dot(projectedNormalVec, viewVec) / projectedNormalLength);
+//		float signNorm              = sign(dot(orthoDirVec, projectedNormalVec));
+//		float n                     = signNorm * fastAcos(cosNorm);
+//
+//		uint occlusionBitmask = 0u;
+//		vec3 sliceRadiance    = vec3(0.0);
+//
+//		float lowHorizonCos0;
+//		float lowHorizonCos1;
+//		float horizonCos0;
+//		float horizonCos1;
+//		if (bentNormalsOn) {
+//			lowHorizonCos0 = cos(n + HALF_PI);
+//			lowHorizonCos1 = cos(n - HALF_PI);
+//			horizonCos0    = lowHorizonCos0;
+//			horizonCos1    = lowHorizonCos1;
+//		}
+//
+//		// Inner loop ray march along slice direction
+//		for (uint step = 0u; step < STEPS_PER_SLICE; step++) {
+//			// R1 sequence (http://extremelearning.com.au/unreasonable-effectiveness-of-quasirandom-sequences/)
+//			const float stepBaseNoise = float(slice + step * STEPS_PER_SLICE) * 0.6180339887498948482; // <- this should unroll
+//			float stepNoise           = fract(noiseSample + stepBaseNoise);
+//			float s                   = (float(step) + stepNoise) / float(STEPS_PER_SLICE);
+//			s                         = pow(s, pc.sampleDistributionPower);
+//			s                        += minS; // Avoids sampling middle pixel
+//
+//			// Sample position
+//			vec2 sampleOffset         = s * omega;
+//			float sampleOffsetLength  = length(sampleOffset);
+//
+//			// Snap pixel to center to avoid artifacts
+//			sampleOffset              = round(sampleOffset) * fullPixelSize;
+//
+//			// Selected mip level in depth pyramid
+//			const float mipLevel      = clamp(log2(sampleOffsetLength) - GTAO_DEPTH_MIP_SAMPLING_OFFSET, 0.0, maxMip);
+//
+//			vec2 sampleScreenPos0     = uv + sampleOffset;
+//			float SZ0                 = textureLod(inHiZ, sampleScreenPos0, mipLevel).r;
+//			vec3 samplePos0           = cheapReconstructViewPos(sampleScreenPos0, SZ0, ndcToViewMult, ndcToViewAdd);
+//			vec3 delta0               = samplePos0 - vPos;
+//
+//			vec2 sampleScreenPos1     = uv - sampleOffset;
+//			float SZ1                 = textureLod(inHiZ, sampleScreenPos1, mipLevel).r;
+//			vec3 samplePos1           = cheapReconstructViewPos(sampleScreenPos1, SZ1, ndcToViewMult, ndcToViewAdd);
+//			vec3 delta1               = samplePos1 - vPos;
+//
+//			// Update bitmasks
+//			uint prevMask     = occlusionBitmask;
+//			vec2 fbh0         = getFrontBackHorizons(1.0, delta0, viewVec, n);
+//			occlusionBitmask  = updateSectors(fbh0.x, fbh0.y, occlusionBitmask);
+//			uint newBits0     = occlusionBitmask & ~prevMask;
+//
+//			prevMask          = occlusionBitmask;
+//			vec2 fbh1         = getFrontBackHorizons(-1.0, delta1, viewVec, n);
+//			occlusionBitmask  = updateSectors(fbh1.x, fbh1.y, occlusionBitmask);
+//			uint newBits1     = occlusionBitmask & ~prevMask;
+//
+//			// Only newly closed sectors gather. A sector already closed by a
+//			// nearer sample is behind that occluder and contributes nothing.
+//			if (giOn) {
+//				if (newBits0 != 0u) {
+//					vec3 nSample0 = octDecode(textureLod(inViewNormals, sampleScreenPos0, 0.0).rg * 2.0 - 1.0);
+//					float frontBack = max(-dot(nSample0, normalize(delta0)), 0.0);
+//					if (frontBack > 0.0) {
+//						vec4 hit = gatherRadiance(scene, samplePos0, histScale);
+//						validSectors += hit.a * float(bitCount(newBits0));
+//						sliceRadiance += hit.rgb
+//									   * (float(bitCount(newBits0)) * SECTOR_RCP);
+//					}
+//				}
+//				if (newBits1 != 0u) {
+//					vec3 nSample1 = octDecode(textureLod(inViewNormals, sampleScreenPos1, 0.0).rg * 2.0 - 1.0);
+//					float frontBack = max(-dot(nSample1, normalize(delta1)), 0.0);
+//					if (frontBack > 0.0) {
+//						vec4 hit = gatherRadiance(scene, samplePos1, histScale);
+//						validSectors += hit.a * float(bitCount(newBits1));
+//						sliceRadiance += hit.rgb
+//									   * (float(bitCount(newBits1)) * SECTOR_RCP);
+//					}
+//				}
+//			}
+//
+//			if (bentNormalsOn) {
+//				// Horizon angles
+//				float dist0        = length(delta0);
+//				vec3 horizonVec0   = delta0 / dist0;
+//
+//				float dist1        = length(delta1);
+//				vec3 horizonVec1   = delta1 / dist1;
+//
+//				// Sample weights
+//				float weight0      = saturate(dist0 * falloffMul + falloffAdd);
+//				float weight1      = saturate(dist1 * falloffMul + falloffAdd);
+//
+//				// Sample horizon cos
+//				float shc0         = dot(horizonVec0, viewVec);
+//				float shc1         = dot(horizonVec1, viewVec);
+//
+//				// Discard unwanted samples
+//				shc0               = mix(lowHorizonCos0, shc0, weight0);
+//				shc1               = mix(lowHorizonCos1, shc1, weight1);
+//
+//				horizonCos0        = max(horizonCos0, shc0);
+//				horizonCos1        = max(horizonCos1, shc1);
+//			}
+//		}
+//
+//		closedSectors += float(bitCount(occlusionBitmask));
+//		visibility += (1.0 - float(bitCount(occlusionBitmask)) * SECTOR_RCP);
+//		giRadiance += sliceRadiance;
+//
+//		if (bentNormalsOn) {
+//			// Slant correction hack
+//			projectedNormalLength  = mix(projectedNormalLength, 1.0, 0.05);
+//
+//			// Compute horizon angles
+//			float h0 = -fastAcos(horizonCos1);
+//			float h1 = fastAcos(horizonCos0);
+//
+//			// Bent normals integration
+//			float t0 = (6.0 * sin(h0 - n)
+//				- sin(3.0 * h0 - n)
+//				+ 6.0 * sin(h1 - n)
+//				- sin(3.0 * h1 - n)
+//				+ 16.0 * sin(n)
+//				- 3.0 * (sin(h0 + n) + sin(h1 + n))) / 12.0;
+//
+//			float t1 = (-cos(3.0 * h0 - n)
+//				- cos(3.0 * h1 - n)
+//				+ 8.0 * cos(n)
+//				- 3.0 * (cos(h0 + n) + cos(h1 + n))) / 12.0;
+//
+//			vec3 localBentNormal = orthoDirVec * t0 - viewVec * t1;
+//			localBentNormal     *= projectedNormalLength;
+//			bentNormal          += localBentNormal;
+//		}
+//	}
+//
+//	// Normalize
+//	visibility /= float(SLICE_COUNT);
+//	imageStore(outRawAO, halfPix, vec4(visibility));
+//
+//	float evidence = validSectors / max(closedSectors, 1.0);
+//	// Heuristic reliability, not an unbiased visibility/coverage estimator.
+//	float border = min(min(uv.x, 1.0 - uv.x),min(uv.y, 1.0 - uv.y));
+//	evidence *= smoothstep(0.0, 0.05, border);
+//	imageStore(outGIRaw, halfPix, vec4(giRadiance / float(SLICE_COUNT), evidence));
+//
+//	if (bentNormalsOn) {
+//		vec3 bentWS = normalize(mat3(scene.invView) * normalize(bentNormal));
+//		imageStore(outBentNormals, halfPix, vec4(bentWS * 0.5 + 0.5, 1.0));
+//	}
+//}
+//

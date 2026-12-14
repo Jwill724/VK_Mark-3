@@ -409,6 +409,8 @@ void Scene::UpdatePCSSParams()
 	m_csmInfo.pcssBias.x = m_shadowControl.pcssContactOffsetTexels;
 	m_csmInfo.pcssBias.y = m_shadowControl.pcssOffsetGapFraction;
 	m_csmInfo.pcssBias.z = std::tan(glm::radians(m_shadowControl.sunAngularRadiusDeg));
+
+	m_csmInfo.cascadeShadowLod = glm::min(m_shadowControl.cascadeShadowLod, glm::uvec4(2u));
 }
 
 void Scene::UpdateShadowTexel(RD::SunShadowFilter filterMode)
@@ -455,7 +457,7 @@ void Scene::UpdateCSMInfo()
 	{
 		m_bShouldSplitsUpdate = false;
 
-		// Ranges from 500-1500 (1k is default)
+		// Ranges from 500-1500
 		m_shadowFar = m_shadowControl.shadowFar;
 
 		const float nearClip = m_camera.GetNearClip();
@@ -479,16 +481,6 @@ void Scene::UpdateCSMInfo()
 			// Light projection setup
 			const glm::vec3 max = glm::vec3(radius);
 			glm::vec3 min = -max;
-
-			// Extend depth range to keep shadow visuals consistent
-			const float depthRange = max.z - min.z;
-			min.z -= depthRange;
-
-			// Hack that accounts for very far away occluders
-			if (m_shadowControl.enableShadowDepthExtendHack)
-			{
-				min.z *= 2.0f;
-			}
 
 			// Orthographic projection
 			m_cascadeLightProjs[i] = glm::orthoRH_ZO(min.x, max.x, min.y, max.y, min.z, max.z);

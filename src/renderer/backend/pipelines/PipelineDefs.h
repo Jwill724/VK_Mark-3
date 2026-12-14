@@ -50,6 +50,7 @@ struct PipelineDef
 	bool                depthWrite = false;
 	float               biasConstant = 0.0f;
 	float               biasSlope = 0.0f;
+	bool                depthClamp = false;
 
 	bool IsDeclared()  const noexcept { return bindPoint != VK_PIPELINE_BIND_POINT_MAX_ENUM; }
 	bool IsGraphics()  const noexcept { return bindPoint == VK_PIPELINE_BIND_POINT_GRAPHICS; }

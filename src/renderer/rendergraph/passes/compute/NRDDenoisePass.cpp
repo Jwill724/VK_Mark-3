@@ -34,6 +34,7 @@ void RegisterNRDDenoisePass(RenderGraph& graph)
 				.ReadResource(RD::Renderer_RenderTarget::ReflectRadiance, NRD_INPUT_ACCESS)
 				.ReadResource(RD::Renderer_RenderTarget::RTGIRadiance, NRD_INPUT_ACCESS)
 				.ReadResource(RD::Renderer_RenderTarget::RTShadowPenumbra, NRD_INPUT_ACCESS)
+				.ReadResource(RD::Renderer_RenderTarget::RTShadowTranslucency, NRD_INPUT_ACCESS)
 				.ReadResource(RD::Renderer_RenderTarget::NRDShadowNormalRoughness, NRD_INPUT_ACCESS)
 				.ReadResource(RD::Renderer_RenderTarget::NRDShadowViewZ, NRD_INPUT_ACCESS)
 				.ReadResource(RD::Renderer_RenderTarget::Velocity, NRD_INPUT_ACCESS)
@@ -54,7 +55,7 @@ void RegisterNRDDenoisePass(RenderGraph& graph)
 							*ctx.frameCtx, ctx.commandBuffer, RD::Renderer_Pass::NRDDenoise,
 							pass.passName, ctx.threadSlot, ctx.scheduleInfo->queue);
 
-						pass.scope = ComputeScope{ {1,1}, WORKGROUP_NONE };
+						pass.scope = ComputeScope{ { 1,1 }, WORKGROUP_NONE };
 						auto& pso = std::get<ComputeScope>(pass.scope);
 
 						ctx.NRDShadow->RecordDispatches(ctx.commandBuffer, pso, pass.pushWriter);

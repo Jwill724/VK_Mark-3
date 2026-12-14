@@ -50,6 +50,7 @@ void RenderGraph::Build(
 	m_bHasDedicatedComputeQueue = bHasDedicatedComputeQueue;
 
 	// U0: scene-only async compute, concurrent with G0
+	RegisterOpacityMicromapBuildPass(*this);
 	RegisterTLASBuildPass(*this);
 
 	RegisterAtmosphereLUTUpdatePass(*this);

@@ -12,7 +12,7 @@
 
 namespace RD = RendererDefinitions;
 
-static constexpr glm::vec3 DEFAULT_SPAWN { 1.0, 1.0, 1.0 };
+static constexpr glm::vec3 DEFAULT_SPAWN{ 1.0, 1.0, 1.0 };
 
 namespace World
 {
@@ -154,7 +154,7 @@ void World::OnSceneLoaded(std::shared_ptr<ModelAsset> asset)
 	auto& pool = _scene.GetTransformPool(bDynamic);
 
 	const uint32_t firstTransform = static_cast<uint32_t>(pool.size());
-	const uint32_t addedCount     = static_cast<uint32_t>(asset->nodeTransforms.size());
+	const uint32_t addedCount = static_cast<uint32_t>(asset->nodeTransforms.size());
 
 	for (const auto& t : asset->nodeTransforms)
 		pool.push_back(t);
@@ -162,10 +162,10 @@ void World::OnSceneLoaded(std::shared_ptr<ModelAsset> asset)
 	if (!bDynamic)
 		_scene.MarkStaticTransformsDirty(firstTransform, addedCount);
 
-	asset->virtualInstance.firstTransform   = firstTransform;
+	asset->virtualInstance.firstTransform = firstTransform;
 	asset->virtualInstance.instancingMethod = method;
-	asset->virtualInstance.instanceID       = static_cast<uint32_t>(_scene.GetVirtualInstances().size());
-	asset->virtualInstance.rtCopyBudget     = profile.rtCopyBudget;
+	asset->virtualInstance.instanceID = static_cast<uint32_t>(_scene.GetVirtualInstances().size());
+	asset->virtualInstance.rtCopyBudget = profile.rtCopyBudget;
 	asset->virtualInstance.shadowCopyBudget = profile.shadowCopyBudget;
 
 	_scene.GetVirtualInstances().push_back(asset->virtualInstance);
@@ -297,7 +297,9 @@ void World::UpdateWorldState(
 
 	bIsTemporalInvalid = bIsTemporalInvalid || bTransformsChanged;
 
-	const bool rtShadowsOff = debug.sunShadowFilter != static_cast<uint32_t>(RD::SunShadowFilter::RT_SOFT);
+	const bool rtSunShadows = RD::IsRTSunShadowFilter(debug.sunShadowFilter);
+	const bool rtRasterFarField = rtSunShadows && debug.rtShadowNearDistance > 0.0f;
+	const bool cascadesActive = !rtSunShadows || rtRasterFarField;
 
 	// Screen space contact shadows
 	if (debug.enableSSS)
@@ -305,10 +307,12 @@ void World::UpdateWorldState(
 		_scene.BuildDispatchList();
 	}
 
-	// Cascaded shadow map updates
-	if (debug.enableShadows && rtShadowsOff)
+	// Cascaded shadow map updates (the RT raster far field filters its cascades with PCSS)
+	if (debug.enableShadows && cascadesActive)
 	{
-		_scene.UpdateShadowTexel(static_cast<RD::SunShadowFilter>(debug.sunShadowFilter));
+		_scene.UpdateShadowTexel(rtRasterFarField
+			? RD::SunShadowFilter::PCSS
+			: static_cast<RD::SunShadowFilter>(debug.sunShadowFilter));
 		_scene.UpdateCSMInfo();
 	}
 

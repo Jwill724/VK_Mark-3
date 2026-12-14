@@ -157,8 +157,8 @@ void BufferBarriers::TransferWriteToComputeRead(
 	b.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
 	b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
 	b.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
-					 VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT |
-					 VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT;
+		VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT |
+		VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT;
 	b.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT;
 	b.srcQueueFamilyIndex = srcFamilyIndex;
 	b.dstQueueFamilyIndex = dstFamilyIndex;
@@ -254,6 +254,31 @@ void BufferBarriers::CmdFillToComputeRW(
 	vkCmdPipelineBarrier2(cmd, &di);
 }
 
+void BufferBarriers::ComputeRWToCmdFillRW(
+	VkCommandBuffer cmd,
+	const AllocatedBuffer& buf)
+{
+	VkBufferMemoryBarrier2 b{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+	b.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+	b.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+	b.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+	b.dstAccessMask =
+		VK_ACCESS_2_TRANSFER_WRITE_BIT |
+		VK_ACCESS_2_SHADER_READ_BIT |
+		VK_ACCESS_2_SHADER_WRITE_BIT;
+	b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	b.buffer = buf.m_buffer;
+	b.offset = 0;
+	b.size = VK_WHOLE_SIZE;
+
+	VkDependencyInfo di{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+	di.bufferMemoryBarrierCount = 1;
+	di.pBufferMemoryBarriers = &b;
+
+	vkCmdPipelineBarrier2(cmd, &di);
+}
+
 void BufferBarriers::CmdFillToMeshRW(
 	VkCommandBuffer cmd,
 	const AllocatedBuffer& buf)
@@ -323,10 +348,10 @@ void BufferBarriers::TransferWriteToGraphicsRead(
 	VkBufferMemoryBarrier2 b{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
 	b.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
 	b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-	b.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT   |
-					 VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
-					 VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT |
-					 VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT;
+	b.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+		VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+		VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT |
+		VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT;
 	b.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT;
 	b.srcQueueFamilyIndex = srcFamilyIndex;
 	b.dstQueueFamilyIndex = dstFamilyIndex;
@@ -390,19 +415,19 @@ void BufferBarriers::ComputeWriteToTaskRead(
 	const AllocatedBuffer& buf)
 {
 	VkBufferMemoryBarrier2 b{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
-	b.srcStageMask  = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+	b.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
 	b.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
-	b.dstStageMask  = VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT;
+	b.dstStageMask = VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT;
 	b.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT;
 	b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	b.buffer = buf.m_buffer;
 	b.offset = 0;
-	b.size   = VK_WHOLE_SIZE;
+	b.size = VK_WHOLE_SIZE;
 
 	VkDependencyInfo di{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
 	di.bufferMemoryBarrierCount = 1;
-	di.pBufferMemoryBarriers    = &b;
+	di.pBufferMemoryBarriers = &b;
 	vkCmdPipelineBarrier2(cmd, &di);
 }
 
@@ -412,20 +437,20 @@ void BufferBarriers::ComputeWriteToMeshRead(
 	const AllocatedBuffer& buf)
 {
 	VkBufferMemoryBarrier2 b{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
-	b.srcStageMask  = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+	b.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
 	b.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
-	b.dstStageMask  = VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT |
-					  VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT;
+	b.dstStageMask = VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT |
+		VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT;
 	b.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT;
 	b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	b.buffer = buf.m_buffer;
 	b.offset = 0;
-	b.size   = VK_WHOLE_SIZE;
+	b.size = VK_WHOLE_SIZE;
 
 	VkDependencyInfo di{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
 	di.bufferMemoryBarrierCount = 1;
-	di.pBufferMemoryBarriers    = &b;
+	di.pBufferMemoryBarriers = &b;
 	vkCmdPipelineBarrier2(cmd, &di);
 }
 
@@ -434,19 +459,19 @@ void BufferBarriers::MeshWriteToMeshRead(
 	const AllocatedBuffer& buf)
 {
 	VkBufferMemoryBarrier2 b{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
-	b.srcStageMask  = VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT;
+	b.srcStageMask = VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT;
 	b.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
-	b.dstStageMask  = VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT;
+	b.dstStageMask = VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT;
 	b.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
 	b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	b.buffer = buf.m_buffer;
 	b.offset = 0;
-	b.size   = VK_WHOLE_SIZE;
+	b.size = VK_WHOLE_SIZE;
 
 	VkDependencyInfo di{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
 	di.bufferMemoryBarrierCount = 1;
-	di.pBufferMemoryBarriers    = &b;
+	di.pBufferMemoryBarriers = &b;
 	vkCmdPipelineBarrier2(cmd, &di);
 }
 
@@ -553,3 +578,77 @@ void BufferBarriers::TransferReleaseOnGraphics(
 //
 //	vkCmdPipelineBarrier2(cmd, &dependencyInfo);
 //}
+
+void BufferBarriers::ComputeWriteToMicromapBuildRead(VkCommandBuffer cmd)
+{
+	VkMemoryBarrier2 barrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+	barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+	barrier.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
+	barrier.dstStageMask = VK_PIPELINE_STAGE_2_MICROMAP_BUILD_BIT_EXT;
+	barrier.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT;
+
+	VkDependencyInfo di{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+	di.memoryBarrierCount = 1;
+	di.pMemoryBarriers = &barrier;
+
+	vkCmdPipelineBarrier2(cmd, &di);
+}
+
+void BufferBarriers::MicromapBuildToASBuildRead(VkCommandBuffer cmd)
+{
+	VkMemoryBarrier2 barrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+	barrier.srcStageMask = VK_PIPELINE_STAGE_2_MICROMAP_BUILD_BIT_EXT;
+	barrier.srcAccessMask = VK_ACCESS_2_MICROMAP_WRITE_BIT_EXT;
+	barrier.dstStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+	barrier.dstAccessMask = VK_ACCESS_2_MICROMAP_READ_BIT_EXT;
+
+	VkDependencyInfo di{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+	di.memoryBarrierCount = 1;
+	di.pMemoryBarriers = &barrier;
+
+	vkCmdPipelineBarrier2(cmd, &di);
+}
+
+void BufferBarriers::ComputeReadToTransferWrite(
+	VkCommandBuffer cmd,
+	const AllocatedBuffer& buf)
+{
+	VkBufferMemoryBarrier2 b{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+	b.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+	b.srcAccessMask = VK_ACCESS_2_NONE;
+	b.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+	b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+	b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	b.buffer = buf.m_buffer;
+	b.offset = 0;
+	b.size = VK_WHOLE_SIZE;
+
+	VkDependencyInfo di{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+	di.bufferMemoryBarrierCount = 1;
+	di.pBufferMemoryBarriers = &b;
+
+	vkCmdPipelineBarrier2(cmd, &di);
+}
+
+void BufferBarriers::TransferWriteToHostRead(
+	VkCommandBuffer cmd,
+	const AllocatedBuffer& buf)
+{
+	VkBufferMemoryBarrier2 b{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+	b.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+	b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+	b.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+	b.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+	b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	b.buffer = buf.m_buffer;
+	b.offset = 0;
+	b.size = VK_WHOLE_SIZE;
+
+	VkDependencyInfo di{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+	di.bufferMemoryBarrierCount = 1;
+	di.pBufferMemoryBarriers = &b;
+
+	vkCmdPipelineBarrier2(cmd, &di);
+}

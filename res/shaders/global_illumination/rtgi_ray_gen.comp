@@ -2,11 +2,12 @@
 
 #extension GL_GOOGLE_include_directive : require
 
-#include "../include/rtgi_common.glsl"
+#include "../include/rtgi_ray_sort.glsl"
 
 // ReSTIR GI stage 1, per half-res pixel: pick this frame's ray (fresh cosine sample or the
 // validation re-trace), run the cheap screen trace, and either store the confident screen hit as
-// the candidate or hand the ray to rtgi_ray_trace.comp through RT_RAY_SLOT_GI.
+// the candidate or hand the ray to rtgi_ray_trace.comp through RT_RAY_SLOT_GI. With the ray sort
+// on, each handed-off ray also takes a rank in its sort bin (see rtgi_ray_sort.glsl).
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -28,14 +29,21 @@ layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_3, rgba16f) uniform writeonl
 // on-screen, front-facing surface within thickness whose previous-frame diffuse radiance
 // reprojects cleanly. Anything else falls back to the full RT path from the original origin,
 // so a failed march never changes the result versus RT alone.
-const uint  RTGI_SCREEN_STEPS              = 12u;
-const float RTGI_SCREEN_MAX_DISTANCE       = 1.5;
-const float RTGI_SCREEN_MIN_DISTANCE       = 0.05;
-const float RTGI_SCREEN_THICKNESS          = 0.2;
-const float RTGI_SCREEN_THICKNESS_PER_M    = 0.02;
-const float RTGI_SCREEN_DEPTH_EPSILON      = 0.002;
-const float RTGI_SCREEN_REPROJ_TOLERANCE   = 0.05;
-const float RTGI_SCREEN_MIN_FACING         = 0.05;
+// The candidate is last frame's DIFFUSE radiance, which is view-independent, so unlike the
+// reflection screen trace there is no hit roughness or view-agreement test: only the screen edge.
+const float RTGI_SCREEN_DEPTH_EPSILON = 0.002;
+
+// Same border band as the reflection screen trace, so GI and reflections hand off to RT together.
+float rtgiScreenEdgeWeight(vec2 uv, vec2 fullExtent)
+{
+	if (gp.screenEdgeFadePixels <= 0.0)
+		return 1.0;
+
+	vec2 pixel        = uv * fullExtent;
+	vec2 borderPixels = min(pixel, fullExtent - pixel);
+
+	return saturate(min(borderPixels.x, borderPixels.y) / gp.screenEdgeFadePixels);
+}
 
 bool rtgiScreenTrace(
 	vec3 rayOrigin,
@@ -49,18 +57,18 @@ bool rtgiScreenTrace(
 	screenSample = restirEmptySample();
 	hitDistance  = 0.0;
 
-	float maxDistance = min(nearDistance, RTGI_SCREEN_MAX_DISTANCE);
+	float maxDistance = min(nearDistance, gp.screenMaxDistance);
 
-	if (maxDistance <= RTGI_SCREEN_MIN_DISTANCE)
+	if (maxDistance <= gp.screenMinDistance || gp.screenSteps == 0u)
 		return false;
 
 	ivec2 fullExtent = textureSize(uDepth, 0);
 	float stepJitter = rtRandom(rngState);
 
-	for (uint stepIndex = 0u; stepIndex < RTGI_SCREEN_STEPS; ++stepIndex)
+	for (uint stepIndex = 0u; stepIndex < gp.screenSteps; ++stepIndex)
 	{
-		float stepFraction = (float(stepIndex) + stepJitter) / float(RTGI_SCREEN_STEPS);
-		float rayT = mix(RTGI_SCREEN_MIN_DISTANCE, maxDistance, stepFraction * stepFraction);
+		float stepFraction = (float(stepIndex) + stepJitter) / float(gp.screenSteps);
+		float rayT = mix(gp.screenMinDistance, maxDistance, stepFraction * stepFraction);
 
 		vec3 samplePosition = rayOrigin + rayDir * rayT;
 		vec4 sampleClip     = sd.viewProj * vec4(samplePosition, 1.0);
@@ -86,7 +94,7 @@ bool rtgiScreenTrace(
 		if (behind <= RTGI_SCREEN_DEPTH_EPSILON * sceneViewZ)
 			continue;
 
-		float thickness = max(RTGI_SCREEN_THICKNESS, RTGI_SCREEN_THICKNESS_PER_M * sceneViewZ);
+		float thickness = max(gp.screenThickness, gp.screenThicknessPerMeter * sceneViewZ);
 
 		// Passed behind something thicker than the thickness model: occlusion is unknown.
 		if (behind > thickness)
@@ -99,7 +107,7 @@ bool rtgiScreenTrace(
 		vec3 hitViewNormal = octDecode(texelFetch(uViewNormals, samplePixel, 0).rg * 2.0 - 1.0);
 		vec3 hitNormal     = normalize(mat3(sd.invView) * hitViewNormal);
 
-		if (dot(hitNormal, -rayDir) <= RTGI_SCREEN_MIN_FACING)
+		if (dot(hitNormal, -rayDir) <= gp.screenMinFacing)
 			return false;
 
 		vec4 prevClip = sd.prevViewProjUnjittered * vec4(hitReconstruct.pos, 1.0);
@@ -119,7 +127,12 @@ bool rtgiScreenTrace(
 
 		float prevViewZ = screenToViewDepth(prevRaw, sd.depthLinearizeMult, sd.depthLinearizeAdd);
 
-		if (abs(prevViewZ - prevClip.w) > prevClip.w * RTGI_SCREEN_REPROJ_TOLERANCE)
+		if (abs(prevViewZ - prevClip.w) > prevClip.w * gp.screenReprojTolerance)
+			return false;
+
+		// Stochastic accept: a rejected hit is retraced by RT from the original origin, so the
+		// screen-edge hand-off is a per-pixel blend of the two estimators instead of a hard line.
+		if (rtRandom(rngState) >= rtgiScreenEdgeWeight(prevUV, vec2(fullExtent)))
 			return false;
 
 		vec3 prevRadiance = textureLod(uPrevDiffuseRadiance, prevUV, 0.0).rgb / getPrevPreExposure();
@@ -153,6 +166,7 @@ void main()
 	SceneData sd = getSceneData();
 
 	bool needsRT = false;
+	vec3 pendingRayDir = vec3(0.0, 0.0, 1.0);
 
 	if (inBounds)
 	{
@@ -252,7 +266,8 @@ void main()
 			}
 			else
 			{
-				needsRT = true;
+				needsRT       = true;
+				pendingRayDir = rayDir;
 
 				// The ray itself travels in the sample texel until the RT stage replaces it.
 				imageStore(uReservoirSample, px, vec4(rayDir, sourcePdf));
@@ -270,5 +285,15 @@ void main()
 	// Capacity is the half-res pixel count, so this only fails if the layout is wrong.
 	// The pixel then stays PENDING_RT and the temporal stage keeps the previous reservoir.
 	if (needsRT && slot != RT_INVALID_SLOT)
+	{
 		rays.payload[slot] = rtPackPixel(uvec2(px));
+
+		if (rtgiRaySortEnabled())
+		{
+			RTHitQueueBuffer queue = getRTHitQueueBuffer();
+
+			uint key = rtgiRaySortKey(px, pendingRayDir);
+			rtHitStoreRaySortEntry(queue, slot - gp.rayBase, key, rtHitBinRankAtomic(queue, key));
+		}
+	}
 }

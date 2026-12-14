@@ -218,7 +218,7 @@ struct WorldProbeCascadeRuntimeState
 struct WorldProbeLightingSweep
 {
 	uint32_t lastSkyRevision = 0u;
-	uint32_t framesRemaining = 0u;
+	uint32_t probesRemaining = 0u; // regular-budget visits left before every probe has seen the new sky
 };
 
 struct WorldProbeRuntimeState
@@ -274,7 +274,17 @@ struct alignas(16) RTGIPush
 	uint32_t brdfID = UINT32_MAX;
 	uint32_t maxLights = 4u;        // RIS light candidates per hit
 	uint32_t flags = 7u;            // bit0 radiance cache, bit1 temporal, bit2 spatial, bit3 validation, bit4 screen trace
-	float    nearFieldScale = 3.0f;
+	float    nearFieldScale = 2.0f;
+
+	uint32_t screenSteps = 0u;
+	float    screenMaxDistance = 0.0f;
+	float    screenMinDistance = 0.0f;
+	float    screenEdgeFadePixels = 0.0f;
+
+	float    screenThickness = 0.0f;
+	float    screenThicknessPerMeter = 0.0f;
+	float    screenReprojTolerance = 0.0f;
+	float    screenMinFacing = 0.0f;
 };
 
 struct alignas(16) RTGISpatialPush
@@ -290,7 +300,7 @@ struct alignas(16) RTGISpatialPush
 	uint32_t hilbertLutID = 0u;
 	uint32_t neighborCount = 5u;
 	uint32_t flags = 7u;
-	uint32_t hashFlags = 1u | 4u;    // RADIANCE_HASH_FLAG_JITTER_POSITION | RADIANCE_HASH_FLAG_NORMAL_BUCKET
+	uint32_t hashFlags = 1u | 2u | 4u;    // RADIANCE_HASH_FLAG_JITTER_POSITION | RADIANCE_HASH_FLAG_JITTER_DIRECTION | RADIANCE_HASH_FLAG_NORMAL_BUCKET
 
 	float    hashVoxelSize = 0.2f;   // cascade 0 cell side, metres
 	uint32_t hashCascadeCount = 8u;
@@ -317,7 +327,9 @@ static_assert(offsetof(RTGIPush, shadow) == 16);
 static_assert(offsetof(RTGIPush, maxRayT) == 96);
 static_assert(offsetof(RTGIPush, brdfID) == 112);
 static_assert(offsetof(RTGIPush, nearFieldScale) == 124);
-static_assert(sizeof(RTGIPush) == 128);
+static_assert(offsetof(RTGIPush, screenSteps) == 128);
+static_assert(offsetof(RTGIPush, screenThickness) == 144);
+static_assert(sizeof(RTGIPush) == 160);
 
 static_assert(offsetof(RTGISpatialPush, halfResTexel) == 8);
 static_assert(offsetof(RTGISpatialPush, rayTMin) == 16);

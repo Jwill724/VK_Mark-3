@@ -27,6 +27,12 @@ extern PFN_vkCmdBuildAccelerationStructuresKHR           pfn_vkCmdBuildAccelerat
 extern PFN_vkCmdCopyAccelerationStructureKHR             pfn_vkCmdCopyAccelerationStructureKHR;
 extern PFN_vkCmdWriteAccelerationStructuresPropertiesKHR pfn_vkCmdWriteAccelerationStructuresPropertiesKHR;
 
+// VK_EXT_opacity_micromap (optional, null when the extension is not enabled)
+extern PFN_vkCreateMicromapEXT        pfn_vkCreateMicromapEXT;
+extern PFN_vkDestroyMicromapEXT       pfn_vkDestroyMicromapEXT;
+extern PFN_vkGetMicromapBuildSizesEXT pfn_vkGetMicromapBuildSizesEXT;
+extern PFN_vkCmdBuildMicromapsEXT     pfn_vkCmdBuildMicromapsEXT;
+
 void LoadInstanceExtensionFunctions(VkInstance instance);
 void LoadDeviceExtensionFunctions(VkDevice device);
 bool DidExtensionLoadFail();
@@ -56,3 +62,8 @@ bool DidExtensionLoadFail();
 #define vkCmdBuildAccelerationStructuresKHR           pfn_vkCmdBuildAccelerationStructuresKHR
 #define vkCmdCopyAccelerationStructureKHR             pfn_vkCmdCopyAccelerationStructureKHR
 #define vkCmdWriteAccelerationStructuresPropertiesKHR pfn_vkCmdWriteAccelerationStructuresPropertiesKHR
+
+#define vkCreateMicromapEXT        pfn_vkCreateMicromapEXT
+#define vkDestroyMicromapEXT       pfn_vkDestroyMicromapEXT
+#define vkGetMicromapBuildSizesEXT pfn_vkGetMicromapBuildSizesEXT
+#define vkCmdBuildMicromapsEXT     pfn_vkCmdBuildMicromapsEXT

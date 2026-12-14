@@ -41,10 +41,12 @@ void main()
 	if (inBounds && !reflective)
 		imageStore(uRadiance, px, vec4(0.0));
 
+	uint classifyRngState = rtReflectShadeSeed(px, getSceneData().temporal.x) ^ 0x9E3779B9u;
+
 	bool screenCandidate =
 		reflective &&
 		rtReflectScreenTraceEnabled() &&
-		roughness <= RT_REFLECT_SCREEN_MAX_ROUGHNESS;
+		rtRandom(classifyRngState) < rtReflectScreenPrimaryWeight(roughness);
 
 	bool rtCandidate = reflective && !screenCandidate;
 

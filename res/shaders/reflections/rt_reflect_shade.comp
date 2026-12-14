@@ -1,0 +1,136 @@
+#version 460
+
+#extension GL_GOOGLE_include_directive : require
+
+// Reflection wavefront, shade stage. Indirect over this wave's hit count; lane i shades the i-th
+// record in material order, so neighbouring lanes fetch the same textures and run the same BRDF
+// path. Terminal hits finish their path; the rest append to the next wave's continuation list.
+
+#include "../include/reflect_wavefront.glsl"
+
+layout(local_size_x = 64) in;
+
+void main()
+{
+	RTHitQueueBuffer queue   = getRTHitQueueBuffer();
+	RTHitControl     control = queue.control;
+
+	uint capacity    = rp.rayCapacity;
+	uint hitCount    = min(control.hitCount, capacity);
+	uint sortedIndex = gl_GlobalInvocationID.x;
+
+	bool          continuePath = false;
+	uint          pathID       = 0u;
+	RTReflectPath path         = rtReflectPathEmpty();
+
+	if (sortedIndex < hitCount)
+	{
+		uint        recordIndex = rtHitLoadSorted(queue, capacity, sortedIndex);
+		RTHitRecord record      = rtHitLoadRecord(queue, recordIndex);
+
+		pathID = rtHitPathID(record);
+		path   = rtReflectLoadPath(queue, capacity, pathID);
+
+		SceneData     sd    = getSceneData();
+		RTShadeParams shade = rtReflectParamsFromPush();
+
+		ivec2 px     = path.pixel;
+		vec3  rayDir = path.direction;
+		float t      = record.hitT;
+
+		HitSurface s = rtUnpackHit(
+			record.instanceID, record.primitiveID, rtHitUnpackBary(record.baryPacked),
+			t, path.origin, rayDir, RT_REFLECT_MIP_BIAS);
+
+		bool doubleSided =
+			(getInstanceInputBuffer().instanceInputs[record.instanceID].flags & DOUBLE_SIDED) != 0u;
+
+		if ((rtHitFlags(record) & RT_HIT_FLAG_REFLECT_EMISSION_ONLY) != 0u)
+		{
+			if (s.frontFace || doubleSided)
+				path.radiance += path.throughput * s.emissive;
+		}
+		else
+		{
+			bool alphaCard = s.mat.alphaCutoff > 0.0;
+
+			if (s.frontFace || doubleSided || alphaCard)
+			{
+				uint shadeRngState = rtReflectPathSeed(px, sd.temporal.x, path.bounce);
+
+				rtReflectUseGBufferMaterial(s, shadeRngState);
+
+				vec2  sunNoise          = rtNoise(px, rp.hilbertLutID, sd.temporal.x, RT_NOISE_OFFSET_SHADOW);
+				float contributionScale = rtMaxComp(path.throughput) * getPreExposure();
+
+				bool terminal =
+					(path.bounce + 1u >= rtReflectWaveCount()) ||
+					(s.roughness > rp.bounceRoughnessCutoff);
+
+				vec3  hitV     = -rayDir;
+				float hitAlpha = max(s.roughness * s.roughness, 2.25e-4);
+				vec3  hitH     = s.normal;
+				vec3  nextDir  = rayDir;
+				float hitNoL   = 0.0;
+
+				if (!terminal)
+				{
+					mat3 hitTBN = buildTBN(s.normal);
+
+					hitH = hitTBN * sampleGGXVNDF(
+						normalize(hitV * hitTBN), hitAlpha,
+						SpatioTemporalNoise(px + RT_NOISE_OFFSET_REFLECTION, rp.hilbertLutID, rp.noiseIndex + path.bounce * 17u));
+
+					nextDir = reflect(rayDir, hitH);
+					hitNoL  = dot(nextDir, s.normal);
+
+					terminal = hitNoL <= 0.0;
+				}
+
+				if (terminal)
+				{
+					path.radiance += path.throughput * rtShadeAnalyticSampled(
+						s, rayDir, t, shade, sunNoise, path.pathRough, path.bounce,
+						contributionScale, shadeRngState);
+				}
+				else
+				{
+					path.radiance += path.throughput * s.emissive;
+
+					float hitDielF0 = DielectricF0(s.mat.ior, s.mat.specularFactor);
+					vec3  F0        = mix(vec3(hitDielF0), s.albedo, s.metallic);
+					float VoH       = max(dot(hitV, hitH), 1e-4);
+					vec3  Fr        = F0 + (vec3(1.0) - F0) * pow(1.0 - VoH, 5.0);
+
+					path.throughput *= Fr * smithG1(hitNoL, hitAlpha);
+					path.pathRough   = min(1.0, sqrt(path.pathRough * path.pathRough + s.roughness * s.roughness));
+
+					if (rtMaxComp(path.throughput) >= RT_REFLECT_MIN_THROUGHPUT)
+					{
+						path.origin    = s.position + s.normal * rtSurfaceBias(rp.shadow, path.pathDist);
+						path.direction = nextDir;
+						path.bounce   += 1u;
+
+						continuePath = true;
+					}
+				}
+			}
+		}
+
+		if (!continuePath)
+			rtReflectFinishPath(path);
+	}
+
+	uint nextList = control.readList ^ 1u;
+	uint listSlot = rtHitAppendPath(queue, capacity, nextList, continuePath);
+
+	if (listSlot != RT_INVALID_SLOT)
+	{
+		rtHitStorePathList(queue, capacity, nextList, listSlot, pathID);
+		rtReflectStorePath(queue, capacity, pathID, path);
+	}
+	else if (continuePath)
+	{
+		rtReflectFinishPath(path);
+	}
+}

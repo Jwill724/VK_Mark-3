@@ -1,0 +1,40 @@
+#version 460
+
+#extension GL_GOOGLE_include_directive : require
+
+#include "../include/rt_sun_shadow.glsl"
+
+// RT sun shadow tile list: a tile is refined when it or any of its 8 neighbours is mixed,
+// so penumbras that straddle a tile border never leave a seam.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_1) uniform usampler2D uTileMask;
+
+void main()
+{
+	RTRayListBuffer rays = getRTRayListBuffer();
+
+	ivec2 tile      = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 tileCount = textureSize(uTileMask, 0);
+	bool  inBounds  = all(lessThan(tile, tileCount));
+
+	bool refineTile = false;
+
+	if (inBounds && rtShadowPenumbraRayCount() > 1u)
+	{
+		for (int offsetY = -1; offsetY <= 1; ++offsetY)
+		{
+			for (int offsetX = -1; offsetX <= 1; ++offsetX)
+			{
+				ivec2 neighbourTile = clamp(tile + ivec2(offsetX, offsetY), ivec2(0), tileCount - 1);
+				refineTile = refineTile || (texelFetch(uTileMask, neighbourTile, 0).r != 0u);
+			}
+		}
+	}
+
+	uint listSlot = rtCompactAppend(rays, RT_RAY_SLOT_SHADOW, sp.rayBase, sp.rayCapacity, refineTile);
+
+	if (listSlot != RT_INVALID_SLOT)
+		rays.payload[listSlot] = rtPackPixel(uvec2(tile));
+}

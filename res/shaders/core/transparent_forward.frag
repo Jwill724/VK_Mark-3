@@ -13,6 +13,7 @@
 #include "../include/shadow.glsl"
 #include "../include/atmosphere_lighting.glsl"
 #include "../include/lighting.glsl"
+#include "../include/rt_shadow.glsl"
 
 layout(location = 0) in vec3 inColor;
 layout(location = 1) in vec2 inUV;
@@ -35,6 +36,7 @@ layout(push_constant) uniform ForwardPush
 	vec2 halfTexel;
 	uint specularID;
 	uint brdfID;
+	uint shadowSTBNID;
 	float oitDepthScale;
 	float bounceFeedback;
 	float giIntensity;
@@ -103,17 +105,34 @@ void main()
 	float sunShadow = 1.0;
 	if (DBG(enableShadows))
 	{
-		if (debug.sunShadowFilter == SUN_SHADOW_FILTER_RT_SOFT)
+		if (debug.sunShadowFilter == SUN_SHADOW_FILTER_RT)
 		{
-			sunShadow = SIGMA_BackEnd_UnpackShadow(
-				SampleTextureFetch(scene.renderTargetIDs.rtShadowDenoisedID, ivec2(fragCoord), 0).r);
+			// rtWeight is 1 everywhere unless the raster far field is on.
+			float rtWeight = sunShadowRTWeight(viewDepth);
 
+			float rtShadow = 1.0;
+			if (rtWeight > 0.0)
+			{
+				vec4 shadowTranslucency = SIGMA_BackEnd_UnpackShadowTranslucency(
+					SampleTextureFetch(scene.renderTargetIDs.rtShadowDenoisedID, ivec2(fragCoord), 0));
+				rtShadow = mix(shadowTranslucency.y, 1.0, shadowTranslucency.x);
+			}
+
+			float rasterShadow = 1.0;
+			if (rtWeight < 1.0 && !DBG(csmAtlasCached))
+			{
+				rasterShadow = sampleSunShadowCSM(
+					inWorldPos, geometricNormalWS, L, viewDepth,
+					fragCoord, SUN_SHADOW_FILTER_PCSS, false, pc.shadowSTBNID);
+			}
+
+			sunShadow = mix(rasterShadow, rtShadow, rtWeight);
 		}
 		else if (!DBG(csmAtlasCached))
 		{
 			sunShadow = sampleSunShadowCSM(
 				inWorldPos, geometricNormalWS, L, viewDepth,
-				fragCoord, debug.sunShadowFilter, false);
+				fragCoord, debug.sunShadowFilter, false, pc.shadowSTBNID);
 		}
 	}
 
@@ -127,7 +146,9 @@ void main()
 		ClusterCounts countsBuf = getClusterCountsBuffer();
 		ClusterOffsets offsetsBuf = getClusterOffsetsBuffer();
 		ClusterLightIDs clusterLightIDsBuf = getClusterLightIDsBuffer();
-		mat2 shadowHash = createHash(fragCoord);
+
+		vec2 shadowNoise = sunShadowNoise(fragCoord, scene.temporal.x, pc.shadowSTBNID, false);
+		mat2 shadowHash  = phaseToRotation(shadowNoise.x * TWO_PI);
 
 		ClusterGrid fragGrid = computeClusterGrid(
 			gl_FragCoord.xy, viewDepth,

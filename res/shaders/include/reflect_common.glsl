@@ -41,12 +41,45 @@ layout(push_constant) uniform ReflectPush
 	float shadowSkipThreshold;
 	uint  flags;
 	uint  screenRayBase;    // RT_RAY_SLOT_REFLECT_SCREEN
+
+	float screenMaxRoughness;
+	float screenRoughnessFade;
+	float screenHitRoughnessMin;
+	float screenHitRoughnessMinMetal;
+
+	float screenHitRoughnessFade;
+	float screenViewAgreementCos;
+	float screenEdgeFadePixels;
+	float screenMaxDistance;
+
+	float screenThickness;
+	float screenThicknessPerMeter;
+	float screenReprojTolerance;
+	float screenMinFacing;
+
+	uint  screenCoarseSteps;
+	uint  screenFineBudget;
+	float screenCoarsePixels;
+	float screenStartPixels;
 } rp;
 
-const uint REFLECT_FLAG_SCREEN_TRACE = 1u;
+const uint REFLECT_FLAG_SCREEN_TRACE  = 1u;
+const uint REFLECT_FLAG_EMISSION_TAIL = 2u;
 
-// Above this the camera-view color is no longer a fair stand-in for the reflected radiance.
-const float RT_REFLECT_SCREEN_MAX_ROUGHNESS = 0.6;
+// Probability that a primary pixel takes the screen stage. Fades to RT-only over
+// [screenMaxRoughness - screenRoughnessFade, screenMaxRoughness] instead of a hard switch.
+float rtReflectScreenPrimaryWeight(float roughness)
+{
+	float fadeStart = rp.screenMaxRoughness - rp.screenRoughnessFade;
+
+	if (roughness <= fadeStart)
+		return 1.0;
+
+	if (roughness >= rp.screenMaxRoughness)
+		return 0.0;
+
+	return 1.0 - smoothstep(fadeStart, rp.screenMaxRoughness, roughness);
+}
 
 const uint RT_REFLECT_SAMPLE_RETRIES = 4u;
 

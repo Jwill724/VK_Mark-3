@@ -33,6 +33,10 @@ void RegisterContactShadowsPass(RenderGraph& graph)
 					RD::Renderer_RenderTarget::DepthResolved,
 					RD::ImageAccess::DepthRead)
 
+				.ReadResource(
+					RD::Renderer_RenderTarget::ViewNormals,
+					RD::ImageAccess::Read)
+
 				.WriteResource(RD::Renderer_RenderTarget::SSContactShadows,
 					RD::ImageAccess::ComputeWrite,
 					RD::ImageAccess::ComputeRead)
@@ -53,8 +57,10 @@ void RegisterContactShadowsPass(RenderGraph& graph)
 						auto& pso = std::get<ComputeScope>(pass.scope);
 
 						const auto& depthResolved = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::DepthResolved);
+						const auto& viewNormals = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::ViewNormals);
 						const auto& contactShadows = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::SSContactShadows);
 						const auto pointBorderSampler = ctx.imageTable->GetSampler(RD::Renderer_Sampler::PointBorder);
+						const auto nearestClamp = ctx.imageTable->GetSampler(RD::Renderer_Sampler::NearestClamp);
 
 						const auto& dispatchList = ctx.scene->GetDispatchList();
 
@@ -88,6 +94,12 @@ void RegisterContactShadowsPass(RenderGraph& graph)
 								pointBorderSampler,
 								UINT32_MAX,
 								RD::ImageAccess::DepthRead);
+
+							pso.BindReadImage(
+								pass.pushWriter,
+								RD::PUSH_BINDING_READ_2,
+								viewNormals,
+								nearestClamp);
 
 							pso.BindWriteImage(
 								pass.pushWriter,

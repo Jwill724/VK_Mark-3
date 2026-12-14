@@ -17,32 +17,30 @@ struct WorldProbeBudget
 {
 	float fullUpdateRatio;
 	float cascadePriorityFalloff;
+	bool  sweeping;
 };
 
-// A sky revision change (sun moved, atmosphere edited) restarts a sweep: cascade priority goes flat
-// so every probe is visited within one budget cycle. Relight reshades stored hits, so the normal
-// full/relight ratio holds; far cascades no longer wait hundreds of frames for a new sun.
+// A sky revision change (sun moved, atmosphere edited) starts a sweep: cascade priority goes flat and
+// relight runs until every probe has been visited once. Outside a sweep relight has nothing to carry
+// (bounce is current, sky texels would only be rewritten from one jitter seed), so it gets no budget.
 static WorldProbeBudget ResolveWorldProbeBudget(
 	const WorldProbeSettings& settings,
 	uint32_t skyRevision,
-	bool updatesActive,
+	uint32_t regularBudget,
 	WorldProbeLightingSweep& sweep)
 {
 	if (skyRevision != sweep.lastSkyRevision)
 	{
 		sweep.lastSkyRevision = skyRevision;
-		sweep.framesRemaining =
-			(RD::WORLD_PROBE_COUNT + settings.probesPerFrame - 1u) /
-			std::max(settings.probesPerFrame, 1u);
+		sweep.probesRemaining = RD::WORLD_PROBE_COUNT;
 	}
 
-	if (sweep.framesRemaining == 0u)
-		return { settings.fullUpdateRatio, settings.cascadePriorityFalloff };
+	if (sweep.probesRemaining == 0u)
+		return { settings.fullUpdateRatio, settings.cascadePriorityFalloff, false };
 
-	if (updatesActive)
-		--sweep.framesRemaining;
+	sweep.probesRemaining -= std::min(sweep.probesRemaining, regularBudget);
 
-	return { settings.fullUpdateRatio, 1.0f };
+	return { settings.fullUpdateRatio, 1.0f, true };
 }
 
 void Renderer::RequestWorldProbeReset() noexcept
@@ -201,13 +199,17 @@ void Renderer::UpdateWorldProbes(bool geometryDirty)
 	const uint32_t regular = requested > scrollCost ? requested - scrollCost : 0u;
 
 	const WorldProbeBudget budget = ResolveWorldProbeBudget(
-		s, state.skyRevision, regular != 0u, state.lightingSweep);
+		s, state.skyRevision, regular, state.lightingSweep);
 
 	const uint32_t full = regular == 0u ? 0u : std::clamp(
 		uint32_t(std::round(float(regular) * budget.fullUpdateRatio)), 1u, regular);
+
+	const uint32_t relight = budget.sweeping ? regular - full : 0u;
+
 	const auto fullCounts = DistributeWorldProbeBudget(full, budget.cascadePriorityFalloff);
-	const auto relightCounts = DistributeWorldProbeBudget(regular - full, budget.cascadePriorityFalloff);
-	h.schedule = glm::uvec4(regular, uint32_t(std::round(budget.fullUpdateRatio * 65535.0f)), RD::WORLD_PROBE_COUNT,
+	const auto relightCounts = DistributeWorldProbeBudget(relight, budget.cascadePriorityFalloff);
+
+	h.schedule = glm::uvec4(full + relight, uint32_t(std::round(budget.fullUpdateRatio * 65535.0f)), RD::WORLD_PROBE_COUNT,
 		s.quarterResolutionScrollIn ? WORLD_PROBE_QUARTER_SCROLL : 0u);
 
 	// Pass 2: cascade descriptors and round-robin cursors.
@@ -221,12 +223,28 @@ void Renderer::UpdateWorldProbes(bool geometryDirty)
 		cascade.originSpacing = glm::vec4(glm::vec3(runtime.baseCell) * spacing, spacing);
 		cascade.baseCell = glm::ivec4(runtime.baseCell, 2048);
 		cascade.trace = glm::vec4(s.maxTraceDistance, std::sqrt(3.0f) * spacing, s.cascadeEdgeFade, s.traceBias);
-		cascade.schedule = glm::uvec4(runtime.fullCursor, fullCounts[c], runtime.relightCursor, relightCounts[c]);
 
-		if (regular != 0u)
+		if (budget.sweeping)
 		{
-			runtime.fullCursor = (runtime.fullCursor + fullCounts[c]) % 2048u;
-			runtime.relightCursor = (runtime.relightCursor + relightCounts[c]) % 2048u;
+			// One cursor: relight starts where this frame's full window ends, so the two never overlap
+			// and the sweep visits exactly full + relight distinct probes per cascade per frame.
+			const uint32_t sweepStart = runtime.fullCursor;
+			const uint32_t relightStart = (sweepStart + fullCounts[c]) % 2048u;
+
+			cascade.schedule = glm::uvec4(sweepStart, fullCounts[c], relightStart, relightCounts[c]);
+
+			if (regular != 0u)
+			{
+				runtime.fullCursor = (relightStart + relightCounts[c]) % 2048u;
+				runtime.relightCursor = runtime.fullCursor;
+			}
+		}
+		else
+		{
+			cascade.schedule = glm::uvec4(runtime.fullCursor, fullCounts[c], runtime.relightCursor, 0u);
+
+			if (regular != 0u)
+				runtime.fullCursor = (runtime.fullCursor + fullCounts[c]) % 2048u;
 		}
 	}
 
@@ -238,6 +256,7 @@ void Renderer::UpdateWorldProbes(bool geometryDirty)
 	}
 
 	if (geometryDirty) ++state.geometryRevision;
+
 	state.skyInputs = skyInputs;
 	state.hasSettings = true;
 	state.wasEnabled = s.enabled;

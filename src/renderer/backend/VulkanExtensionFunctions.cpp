@@ -17,6 +17,10 @@
 #undef vkCmdBuildAccelerationStructuresKHR
 #undef vkCmdCopyAccelerationStructureKHR
 #undef vkCmdWriteAccelerationStructuresPropertiesKHR
+#undef vkCreateMicromapEXT
+#undef vkDestroyMicromapEXT
+#undef vkGetMicromapBuildSizesEXT
+#undef vkCmdBuildMicromapsEXT
 
 #undef vkCmdSetCheckpointNV
 #undef vkGetQueueCheckpointData2NV
@@ -48,6 +52,11 @@ PFN_vkGetAccelerationStructureDeviceAddressKHR    pfn_vkGetAccelerationStructure
 PFN_vkCmdBuildAccelerationStructuresKHR           pfn_vkCmdBuildAccelerationStructuresKHR = nullptr;
 PFN_vkCmdCopyAccelerationStructureKHR             pfn_vkCmdCopyAccelerationStructureKHR = nullptr;
 PFN_vkCmdWriteAccelerationStructuresPropertiesKHR pfn_vkCmdWriteAccelerationStructuresPropertiesKHR = nullptr;
+
+PFN_vkCreateMicromapEXT        pfn_vkCreateMicromapEXT = nullptr;
+PFN_vkDestroyMicromapEXT       pfn_vkDestroyMicromapEXT = nullptr;
+PFN_vkGetMicromapBuildSizesEXT pfn_vkGetMicromapBuildSizesEXT = nullptr;
+PFN_vkCmdBuildMicromapsEXT     pfn_vkCmdBuildMicromapsEXT = nullptr;
 
 static bool s_extensionLoadFailed = false;
 
@@ -103,6 +112,11 @@ void LoadDeviceExtensionFunctions(VkDevice device)
 	LOAD(vkCmdBuildAccelerationStructuresKHR);
 	LOAD(vkCmdCopyAccelerationStructureKHR);
 	LOAD(vkCmdWriteAccelerationStructuresPropertiesKHR);
+
+	LOAD_DEVICE_OPT(vkCreateMicromapEXT);
+	LOAD_DEVICE_OPT(vkDestroyMicromapEXT);
+	LOAD_DEVICE_OPT(vkGetMicromapBuildSizesEXT);
+	LOAD_DEVICE_OPT(vkCmdBuildMicromapsEXT);
 }
 
 bool DidExtensionLoadFail() { return s_extensionLoadFailed; }

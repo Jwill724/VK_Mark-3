@@ -876,6 +876,81 @@ namespace
 		ImGui::SetItemTooltip("Scaled by distance from camera. Total = normal + slope * dist.");
 	}
 
+	// Opacity micromaps live on the BLAS, so they apply to every RT pass: shadows, reflections, GI and probes.
+	static void groupOpacityMicromaps(UIContext& ui)
+	{
+		Profiler& profiler = *ui.profiler;
+		const OpacityMicromapStatus& status = profiler.opacityMicromapStatus;
+		auto& settings = profiler.opacityMicromapSettings;
+
+		if (!status.supported)
+		{
+			// Access stops here: no toggle on hardware without VK_EXT_opacity_micromap.
+			{
+				UI::DisabledScope disabled(true);
+				bool unsupported = false;
+				ImGui::Checkbox("Opacity Micromaps##omm", &unsupported);
+			}
+			ImGui::SetItemTooltip("VK_EXT_opacity_micromap is not supported on this GPU.");
+			return;
+		}
+
+		{
+			UI::DisabledScope disabled(!status.built);
+			ImGui::Checkbox("Opacity Micromaps##omm", &settings.enabled);
+		}
+		ImGui::SetItemTooltip(
+			"Alpha-tested BLASes resolve known opaque/transparent micro-triangles in hardware.\n"
+			"Off swaps the TLAS back to the plain BLASes for comparison (no rebuild).");
+
+		if (status.built)
+		{
+			const double mib = 1.0 / (1024.0 * 1024.0);
+
+			UI::MetricTable table("OMMState");
+			if (table)
+			{
+				UI::metric("State", status.active ? "active" : "inactive",
+					status.active ? Style::GOOD : Style::MUTED);
+				UI::metric("Source", status.loadedFromCache ? "cache" : "baked");
+				UI::metric("Meshes", UI::formatCount(status.meshCount));
+				UI::metric("Triangles", UI::formatCount(status.triangleCount));
+				UI::metric("Unique micromaps", UI::formatCount(status.uniqueMicromapCount));
+				UI::metric("Special-index tris", UI::formatCount(status.specialIndexTriangleCount));
+				UI::metric("Level", fmt::format("{}", status.subdivisionLevel));
+				UI::metric("Memory", fmt::format("{:.1f} MiB micromaps + {:.1f} MiB BLAS",
+					static_cast<double>(status.micromapBytes) * mib,
+					static_cast<double>(status.blasBytes) * mib));
+			}
+		}
+		else
+		{
+			ImGui::TextDisabled("No alpha-tested RT meshes built yet.");
+		}
+
+		UI::separatorText("Bake");
+
+		int level = static_cast<int>(settings.subdivisionLevel);
+		if (ImGui::SliderInt("Subdivision Level##omm", &level, 2, static_cast<int>(std::min(status.maxSubdivisionLevel, 7u))))
+			settings.subdivisionLevel = static_cast<uint32_t>(level);
+		ImGui::SetItemTooltip("4^level micro-triangles per triangle. Applies on rebuild.");
+
+		int maxTexels = static_cast<int>(settings.maxTexelsPerAxis);
+		if (ImGui::SliderInt("Max Texels Per Axis##omm", &maxTexels, 4, 128))
+			settings.maxTexelsPerAxis = static_cast<uint32_t>(maxTexels);
+		ImGui::SetItemTooltip("Micro-triangles covering more mip 0 texels than this stay unknown (shader alpha test). Applies on rebuild.");
+
+		{
+			// A rebuild destroys the OMM BLASes the address table still points at while active.
+			UI::DisabledScope disabled(status.active);
+			if (ImGui::Button("Rebuild Micromaps##omm"))
+				profiler.opacityMicromapRebuildRequested = true;
+		}
+		ImGui::SetItemTooltip(status.active
+			? "Turn Opacity Micromaps off before rebuilding."
+			: "Re-bakes on the GPU and overwrites the cache file.");
+	}
+
 	static void groupShadows(UIContext& ui)
 	{
 		RD::RenderToggles& dbg = *ui.dbg;
@@ -902,11 +977,61 @@ namespace
 		{
 			dbg.sunShadowFilter = static_cast<uint32_t>(sunFilter);
 		}
+		ImGui::SetItemTooltip(
+			"Ray-Traced: base ray per pixel, extra rays in penumbra tiles, alpha transmission,\n"
+			"SIGMA translucency. Optional raster far field past the RT range.");
 
-		const bool bRTSoft = dbg.sunShadowFilter >= static_cast<uint32_t>(RD::SunShadowFilter::RT_SOFT);
+		const bool bRTShadows = RD::IsRTSunShadowFilter(dbg.sunShadowFilter);
+		const bool bRasterFarField = bRTShadows && profiler.rtSunShadows.rasterFarField;
 
-		if (!bRTSoft)
+		if (bRTShadows)
 		{
+			UI::separatorText("Ray-Traced Sun Shadows");
+
+			auto& rtSunShadows = profiler.rtSunShadows;
+
+			int penumbraRays = static_cast<int>(rtSunShadows.penumbraRays);
+			if (ImGui::SliderInt("Penumbra Rays##rt", &penumbraRays, 1, static_cast<int>(RD::RT_SHADOW_MAX_PENUMBRA_RAYS)))
+				rtSunShadows.penumbraRays = static_cast<uint32_t>(penumbraRays);
+			ImGui::SetItemTooltip(
+				"Rays per pixel in 8x8 tiles where the base rays disagree (and their neighbours).\n"
+				"1 = base ray only.");
+
+			ImGui::SliderFloat("Refine Max Penumbra##rt", &rtSunShadows.refineMaxRadiusPx, 0.0f, 16.0f, "%.1f px");
+			ImGui::SetItemTooltip(
+				"Tiles whose narrowest base penumbra is at least this wide skip the extra rays;\n"
+				"SIGMA filters wide penumbras well from one ray. 0 = refine every mixed tile.");
+
+			ImGui::DragFloatRange2("Refine Variation##rt",
+				&rtSunShadows.refineVariationLow, &rtSunShadows.refineVariationHigh,
+				0.005f, 0.0f, 1.0f, "%.3f", "%.3f");
+			ImGui::SetItemTooltip(
+				"Mean visibility difference between neighbouring base rays in a tile.\n"
+				"Below the low end a tile keeps 1 ray; at the high end it gets Penumbra Rays.\n"
+				"A clean shadow edge sits near 0.07; overlapping occluders push towards 0.5.");
+
+			ImGui::Checkbox("Raster Far Field##rt", &rtSunShadows.rasterFarField);
+			ImGui::SetItemTooltip(
+				"Rays stop at the RT range; PCSS cascades shade past it (cascades drop to Medium when enabled).\n"
+				"Off: everything is ray traced and the cascade atlas is released.");
+
+			if (rtSunShadows.rasterFarField)
+			{
+				ImGui::SliderFloat("RT Range##rt", &rtSunShadows.rtRange, 5.0f, 300.0f, "%.0f m");
+				ImGui::SetItemTooltip("View depth where rays stop. Cascades fully inside it are skipped.");
+
+				ImGui::SliderFloat("Blend Band##rt", &rtSunShadows.blendBand, 0.5f, std::max(rtSunShadows.rtRange, 0.5f), "%.1f m");
+				ImGui::SetItemTooltip("Cascades fade in over this distance before the RT range ends.");
+
+				ImGui::TextDisabled("Screen-space shadows cover past Shadow Far when Contact Shadows are on.");
+			}
+		}
+
+		if (!bRTShadows || bRasterFarField)
+		{
+			if (bRasterFarField)
+				UI::separatorText("Far Field Cascades");
+
 			const char* qualityModes[] = { "Low", "Medium", "High" };
 			int currentQuality = static_cast<int>(profiler.shadowQuality);
 
@@ -942,15 +1067,18 @@ namespace
 				World::GetScene().ShouldUpdateCascadeSplits();
 			}
 
-			bool depthHack = shadowControl.enableShadowDepthExtendHack;
+			int cascadeLod[RD::MAX_SHADOW_CASCADES];
+			for (uint32_t cascade = 0u; cascade < RD::MAX_SHADOW_CASCADES; ++cascade)
+				cascadeLod[cascade] = static_cast<int>(shadowControl.cascadeShadowLod[cascade]);
 
-			if (ImGui::Checkbox("Enable Depth Hack##rt", &depthHack))
+			if (ImGui::SliderInt4("Cascade Shadow LODs##rt", cascadeLod, 0, 2))
 			{
-				shadowControl.enableShadowDepthExtendHack = depthHack;
-				World::GetScene().ShouldUpdateCascadeSplits();
+				for (uint32_t cascade = 0u; cascade < RD::MAX_SHADOW_CASCADES; ++cascade)
+					shadowControl.cascadeShadowLod[cascade] = static_cast<uint32_t>(cascadeLod[cascade]);
 			}
+			ImGui::SetItemTooltip("Shadow LOD drawn into each cascade (0 = shadowLod0 ... 2 = shadowLod2).");
 
-			if (dbg.sunShadowFilter == static_cast<uint32_t>(RD::SunShadowFilter::PCSS))
+			if (dbg.sunShadowFilter == static_cast<uint32_t>(RD::SunShadowFilter::PCSS) || bRasterFarField)
 			{
 				ImGui::SliderFloat(
 					"Sun Angular Radius##rt",
@@ -989,13 +1117,17 @@ namespace
 					"%.1f");
 			}
 		}
-		else
+
+		if (bRTShadows)
 		{
+			UI::separatorText("Shadow Rays");
+
 			rtShadowParamsUI(
 				profiler.rtShadowPush.shadow,
 				"rtsh",
 				1500.0f);
 		}
+
 
 		ImGui::Spacing();
 		UI::separatorText("Contact Shadows");
@@ -1033,6 +1165,70 @@ namespace
 
 			contactShadowSettings.shadowContrast =
 				static_cast<float>(shadowContrastInt);
+
+			ImGui::Spacing();
+			UI::separatorText("Contact Band");
+
+			bool gateDistance = (contactShadowSettings.contactGateFlags & SSS_CONTACT_GATE_DISTANCE) != 0u;
+			bool gateCrease = (contactShadowSettings.contactGateFlags & SSS_CONTACT_GATE_CREASE) != 0u;
+
+			ImGui::Checkbox("Gate By Distance##sss", &gateDistance);
+			ImGui::SetItemTooltip("Near field keeps only occluders within the contact band of the receiver.");
+
+			ImGui::Checkbox("Gate By Crease##sss", &gateCrease);
+			ImGui::SetItemTooltip("Near field keeps only hits where receiver and occluder meet at <= ~90 degrees.");
+
+			contactShadowSettings.contactGateFlags =
+				(gateDistance ? SSS_CONTACT_GATE_DISTANCE : 0u) |
+				(gateCrease ? SSS_CONTACT_GATE_CREASE : 0u);
+
+			if (contactShadowSettings.contactGateFlags != 0u)
+			{
+				ImGui::SliderFloat(
+					"Gap Base (m)##sss",
+					&contactShadowSettings.contactGapBase,
+					0.005f,
+					0.5f,
+					"%.3f",
+					ImGuiSliderFlags_Logarithmic);
+
+				ImGui::SliderFloat(
+					"Gap Slope (m/m)##sss",
+					&contactShadowSettings.contactGapSlope,
+					0.0f,
+					0.01f,
+					"%.4f");
+
+				ImGui::SliderFloat(
+					"Min NdotL##sss",
+					&contactShadowSettings.contactMinNdotL,
+					0.02f,
+					1.0f,
+					"%.2f");
+
+				ImGui::SliderFloat(
+					"Crease Cos Full##sss",
+					&contactShadowSettings.creaseCosFull,
+					-0.5f,
+					0.5f,
+					"%.2f");
+
+				ImGui::SliderFloat(
+					"Crease Cos Zero##sss",
+					&contactShadowSettings.creaseCosZero,
+					contactShadowSettings.creaseCosFull,
+					0.9f,
+					"%.2f");
+
+				ImGui::DragFloatRange2(
+					"Full Detail Range##sss",
+					&contactShadowSettings.fullDetailStart,
+					&contactShadowSettings.fullDetailEnd,
+					0.5f,
+					0.0f,
+					500.0f,
+					"%.1f m");
+			}
 		}
 	}
 
@@ -1059,6 +1255,24 @@ namespace
 		dbg.giMode = static_cast<uint32_t>(s_rtgiDisabled ? RD::GIMethod::OFF : RD::GIMethod::RTGI);
 	}
 
+	// Deferred hit binning per RT pass. Off = the single-pass inline-shading trace, for A/B timing.
+	static void rtHitBinningToggleReflections(UIContext& ui)
+	{
+		ImGui::Checkbox("Deferred Hit Binning##rtr", &ui.profiler->enableRTHitBinningReflections);
+		ImGui::SetItemTooltip(
+			"Per bounce: trace -> material bin -> sorted shade.\n"
+			"Off runs the single-pass bounce loop with inline hit shading.\n"
+			"Wins depend on hardware, material count and roughness cutoff;");
+	}
+
+	static void rtHitBinningToggleGI(UIContext& ui)
+	{
+		ImGui::Checkbox("Deferred Hit Binning##rtgi", &ui.profiler->enableRTHitBinningGI);
+		ImGui::SetItemTooltip(
+			"Trace -> material bin -> sorted shade for the RTGI candidate rays.\n"
+			"Off runs the single-pass trace with inline hit shading.\n");
+	}
+
 	static void groupRTGI(UIContext& ui)
 	{
 		RD::RenderToggles& dbg = *ui.dbg;
@@ -1074,6 +1288,14 @@ namespace
 		auto& trace = profiler.rtgiPush;
 		auto& spatial = profiler.rtgiSpatialPush;
 		auto& probeTrace = profiler.wpTracePush;
+
+		rtHitBinningToggleGI(ui);
+
+		ImGui::Checkbox("Ray Sort##rtgi", &profiler.enableRTGIRaySort);
+		ImGui::SetItemTooltip(
+			"Sorts RT rays by screen tile + direction before the BVH trace.\n"
+			"Improves traversal coherence, including the shadow rays fired by hit shading,\n"
+			"so the gain grows with light count. No cost in light scenes.");
 
 		ImGui::SliderFloat("GI Intensity##gi", &t.giIntensity, 0.0f, 25.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		ImGui::SetItemTooltip("RTGI is in physical units. Anything other than 1.0 is a global scale on indirect light.");
@@ -1136,6 +1358,25 @@ namespace
 		{
 			rtShadowParamsUI(trace.shadow, "rtgi", 1500.0f);
 			ImGui::TreePop();
+		}
+
+		if ((trace.flags & kRTGIFlagScreenTrace) != 0u)
+		{
+			UI::separatorText("Screen Trace");
+
+			UIWidgets::sliderU32("Steps##rtgis", &trace.screenSteps, 4u, 32u);
+			ImGui::SliderFloat("Max Distance##rtgis", &trace.screenMaxDistance, 0.25f, 8.0f, "%.2f m");
+			ImGui::SetItemTooltip("Also capped by the near-field distance.");
+			ImGui::SliderFloat("Min Distance##rtgis", &trace.screenMinDistance, 0.0f, 0.5f, "%.3f m");
+			ImGui::SliderFloat("Edge Fade Pixels##rtgis", &trace.screenEdgeFadePixels, 0.0f, 256.0f, "%.0f");
+			ImGui::SetItemTooltip("Screen-border band where hits dither over to RT. Match the reflection band (96).");
+
+			ImGui::SliderFloat("Thickness##rtgis", &trace.screenThickness, 0.01f, 1.0f, "%.3f");
+			ImGui::SliderFloat("Thickness Per Meter##rtgis", &trace.screenThicknessPerMeter, 0.0f, 0.1f, "%.4f");
+			ImGui::SliderFloat("Reproj Tolerance##rtgis", &trace.screenReprojTolerance, 0.005f, 0.2f, "%.3f");
+			ImGui::SliderFloat("Min Facing##rtgis", &trace.screenMinFacing, 0.0f, 0.5f, "%.2f");
+
+			trace.screenMinDistance = std::min(trace.screenMinDistance, trace.screenMaxDistance);
 		}
 
 		UI::separatorText("Hit Shading");
@@ -1336,12 +1577,16 @@ namespace
 		auto& rs = profiler.reflectPush;
 
 		UIWidgets::toggleU32("Enable RT Reflections##rtr", &dbg.enableRTReflections);
+		rtHitBinningToggleReflections(ui);
 
 		ImGui::SeparatorText("Ray");
 
 		static constexpr uint32_t kReflectFlagScreenTrace = 1u;
 		ImGui::CheckboxFlags("Screen Trace##rtr", &rs.flags, kReflectFlagScreenTrace);
 		ImGui::SetItemTooltip("Screen-space march before the primary RT ray. Confident hits reuse last frame's resolved color; misses fall back to RT from the original origin.");
+		static constexpr uint32_t kReflectFlagEmissionTail = 2u;
+		ImGui::CheckboxFlags("Emission Tail##rtr", &rs.flags, kReflectFlagEmissionTail);
+		ImGui::SetItemTooltip("When a range-limited ray resolves in the probe cache, trace the rest of the ray for emitters only. Probes store no emission.");
 		ImGui::SliderFloat("Reflect Roughness Cutoff##rtr", &rs.reflectRoughnessCutoff, 0.05f, 1.0f);
 
 		int maxBouncesInt = static_cast<int>(rs.maxBounces);
@@ -1363,6 +1608,54 @@ namespace
 		ImGui::SeparatorText("Resolve");
 		ImGui::SliderFloat("Roughness Fade##rtr", &rs.roughnessFadeStart, 0.0f, 1.0f);
 		ImGui::SliderFloat("Ambient Scale##rtr", &rs.ambientScale, 0.0f, 4.0f);
+
+		rs.roughnessFadeStart = std::min(rs.roughnessFadeStart, rs.reflectRoughnessCutoff);
+
+		if ((rs.flags & kReflectFlagScreenTrace) == 0u)
+			return;
+
+		ImGui::SeparatorText("Screen Trace Routing");
+
+		ImGui::SliderFloat("Primary Max Roughness##rtrs", &rs.screenMaxRoughness, 0.0f, 1.0f, "%.2f");
+		ImGui::SetItemTooltip("Primary pixels above this go RT-only. Clamped to the reflect cutoff.");
+		ImGui::SliderFloat("Primary Fade Width##rtrs", &rs.screenRoughnessFade, 0.0f, 0.4f, "%.2f");
+		ImGui::SetItemTooltip("Stochastic hand-off to RT below the max. 0 = hard switch.");
+
+		rs.screenMaxRoughness = std::min(rs.screenMaxRoughness, rs.reflectRoughnessCutoff);
+		rs.screenRoughnessFade = std::min(rs.screenRoughnessFade, rs.screenMaxRoughness);
+
+		ImGui::SeparatorText("Screen Hit Acceptance");
+
+		ImGui::SliderFloat("Hit Min Roughness##rtrs", &rs.screenHitRoughnessMin, 0.0f, 1.0f, "%.2f");
+		ImGui::SetItemTooltip("Dielectric hit surfaces start being accepted here.");
+		ImGui::SliderFloat("Hit Min Roughness Metal##rtrs", &rs.screenHitRoughnessMinMetal, 0.0f, 1.0f, "%.2f");
+		ImGui::SetItemTooltip("Metal hit surfaces start being accepted here.");
+		ImGui::SliderFloat("Hit Roughness Fade##rtrs", &rs.screenHitRoughnessFade, 0.0f, 0.5f, "%.2f");
+		ImGui::SetItemTooltip("Width over which acceptance ramps from 0 to 1.");
+		ImGui::SliderFloat("View Agreement Cos##rtrs", &rs.screenViewAgreementCos, 0.9f, 0.9999f, "%.4f");
+		ImGui::SetItemTooltip("Accept any hit when the ray arrives along the camera's view of it.");
+		ImGui::SliderFloat("Edge Fade Pixels##rtrs", &rs.screenEdgeFadePixels, 0.0f, 256.0f, "%.0f");
+		ImGui::SetItemTooltip("Screen-border band where hits dither over to RT. Match the RT g-buffer band (96).");
+		ImGui::SliderFloat("Reproj Tolerance##rtrs", &rs.screenReprojTolerance, 0.005f, 0.1f, "%.3f");
+		ImGui::SliderFloat("Min Facing##rtrs", &rs.screenMinFacing, 0.0f, 0.5f, "%.2f");
+
+		ImGui::SeparatorText("Screen March");
+
+		ImGui::SliderFloat("Max Distance##rtrs", &rs.screenMaxDistance, 1.0f, 200.0f, "%.1f");
+		ImGui::SliderFloat("Thickness##rtrs", &rs.screenThickness, 0.005f, 0.5f, "%.3f");
+		ImGui::SliderFloat("Thickness Per Meter##rtrs", &rs.screenThicknessPerMeter, 0.0f, 0.05f, "%.4f");
+		ImGui::SliderFloat("Start Pixels##rtrs", &rs.screenStartPixels, 0.5f, 4.0f, "%.2f");
+		ImGui::SliderFloat("Coarse Step Pixels##rtrs", &rs.screenCoarsePixels, 2.0f, 32.0f, "%.1f");
+
+		int coarseStepsInt = static_cast<int>(rs.screenCoarseSteps);
+		if (ImGui::SliderInt("Coarse Steps##rtrs", &coarseStepsInt, 8, 128)) {
+			rs.screenCoarseSteps = static_cast<uint32_t>(coarseStepsInt);
+		}
+
+		int fineBudgetInt = static_cast<int>(rs.screenFineBudget);
+		if (ImGui::SliderInt("Fine Step Budget##rtrs", &fineBudgetInt, 16, 256)) {
+			rs.screenFineBudget = static_cast<uint32_t>(fineBudgetInt);
+		}
 	}
 
 	static void groupVolumetrics(UIContext& ui)
@@ -1575,7 +1868,7 @@ namespace
 		UI::separatorText("Time & Place");
 
 		ImGui::SliderFloat("Time of Day##cel", &celestial.timeOfDayHours, 0.0f, 24.0f, "%.2f h", ImGuiSliderFlags_AlwaysClamp);
-		ImGui::SliderFloat("Day Cycle Speed##cel", &celestial.dayCycleHoursPerSecond, 0.0f, 1.0f, "%.3f h/s");
+		ImGui::SliderFloat("Day Cycle Speed##cel", &celestial.dayCycleHoursPerSecond, 0.0f, 0.5f, "%.4f h/s");
 		ImGui::SliderFloat("Latitude##cel", &celestial.latitudeDegrees, -89.0f, 89.0f, "%.1f deg", ImGuiSliderFlags_AlwaysClamp);
 
 		ImGui::SliderFloat("Sun Declination##cel", &celestial.sunDeclinationDegrees, -23.44f, 23.44f, "%.2f deg", ImGuiSliderFlags_AlwaysClamp);
@@ -1889,20 +2182,20 @@ namespace
 	// Returns why a view can't show live data right now, or nullptr when it can.
 	static const char* debugViewBlockReason(RD::DebugViewRequirement requirement, const RD::RenderToggles& dbg)
 	{
-		const bool rtShadowFilter =
-			dbg.sunShadowFilter == static_cast<uint32_t>(RD::SunShadowFilter::RT_SOFT);
+		const bool rtShadowFilter = RD::IsRTSunShadowFilter(dbg.sunShadowFilter);
+		const bool noCascades = rtShadowFilter && dbg.rtShadowNearDistance <= 0.0f;
 		const bool hasRTInstances = dbg.activeRTInstances > 0u;
 
 		switch (requirement)
 		{
 		case RD::DebugViewRequirement::RasterShadows:
 			if (!dbg.enableShadows) return "Sun shadows are off.";
-			if (rtShadowFilter) return "Sun shadows are ray traced (no cascades).";
+			if (noCascades) return "Sun shadows are ray traced (no cascades).";
 			return nullptr;
 
 		case RD::DebugViewRequirement::RTShadows:
 			if (!dbg.enableShadows) return "Sun shadows are off.";
-			if (!rtShadowFilter) return "Sun shadow filter is not RT Soft.";
+			if (!rtShadowFilter) return "Sun shadow filter is not ray traced.";
 			if (!hasRTInstances) return "No ray-traced instances in the scene.";
 			return nullptr;
 
@@ -2096,6 +2389,10 @@ namespace
 		{ "Transparency",              &groupTransparency,   false },
 	};
 
+	static const ControlGroup RAY_TRACING_GROUPS[] = {
+	{ "Opacity Micromaps", &groupOpacityMicromaps, true },
+	};
+
 	static const ControlGroup SKY_WEATHER_GROUPS[] = {
 		{ "Sun & Moon",             &groupCelestial,       true  },
 		{ "Shadows",                &groupShadows,         false },
@@ -2185,6 +2482,11 @@ namespace
 			"Scene Lighting",
 			LIGHTING_GROUPS,
 			IM_ARRAYSIZE(LIGHTING_GROUPS)
+		},
+		{
+			"Ray Tracing",
+			RAY_TRACING_GROUPS,
+			IM_ARRAYSIZE(RAY_TRACING_GROUPS)
 		},
 		{
 			"Camera & Post",

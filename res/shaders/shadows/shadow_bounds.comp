@@ -84,6 +84,14 @@ void main()
 	float sliceNear = (c == 0u) ? nearPlane : csm.cascadeSplits[c - 1u] * CASCADE_BLEND_FRACTION;
 	float sliceFar  = csm.cascadeSplits[c];
 
+	// RT raster far field: rays cover everything before the blend band,
+	// so cascades fully inside it deactivate and partial ones only bound the far part.
+	if (sunShadowRasterFarField())
+	{
+		float rasterStart = max(debug.rtShadowNearDistance - debug.rtShadowBlendBand, nearPlane);
+		sliceNear = max(sliceNear, rasterStart);
+	}
+
 	// clamp slice to visible depth range
 	sliceNear = max(sliceNear, nearVisible);
 	sliceFar  = min(sliceFar,  farVisible);

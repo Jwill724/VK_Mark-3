@@ -4,6 +4,7 @@
 #extension GL_ARB_separate_shader_objects : require
 
 #include "../include/common.glsl"
+#include "../include/depth.glsl"
 
 layout(local_size_x = 64) in;
 
@@ -17,19 +18,35 @@ const int DEPTH_BOUNDS_MAX = 1;
 const int NEAR_DEPTH_VALUE = 1;
 const int FAR_DEPTH_VALUE = 0;
 
+const uint SSS_CONTACT_GATE_DISTANCE = 1u;
+const uint SSS_CONTACT_GATE_CREASE   = 2u;
+
 // Screen space contact shadows based off bend studios code.
 // https://www.bendstudio.com/blog/inside-bend-screen-space-shadows/
 
 layout(set = PUSH_SET, binding = PUSH_BINDING_READ_1) uniform sampler2D inDepth;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_2) uniform sampler2D inViewNormals;
 layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1) writeonly uniform image2D outShadowMask;
 
 layout(push_constant) uniform SSSPush {
 	vec4 lightCoords;
 	ivec2 waveOffsets;
 	vec2 invDepthSize;
+
 	float surfaceThickness;
 	float bilinearThreshold;
 	float shadowContrast;
+	float contactGapBase;
+
+	float contactGapSlope;
+	float creaseCosFull;
+	float creaseCosZero;
+	float contactMinNdotL;
+
+	uint contactGateFlags;
+	float fullDetailStart;
+	float fullDetailEnd;
+	float pad0;
 } pc;
 
 void ComputeWaveExtents(
@@ -90,6 +107,19 @@ void ComputeWaveExtents(
 }
 
 shared float DepthData[READ_COUNT * WAVE_SIZE];
+shared uint SampleTexelData[READ_COUNT * WAVE_SIZE];
+
+uint packTexel(vec2 sampleUV, vec2 depthSize)
+{
+	ivec2 texel = ivec2(floor(sampleUV * depthSize));
+	texel = clamp(texel, ivec2(0), ivec2(depthSize) - 1);
+	return uint(texel.x) | (uint(texel.y) << 16u);
+}
+
+ivec2 unpackTexel(uint packedTexel)
+{
+	return ivec2(int(packedTexel & 0xFFFFu), int(packedTexel >> 16u));
+}
 
 void main()
 {
@@ -112,6 +142,7 @@ void main()
 	float shadowing_depth[READ_COUNT];
 	float depth_thickness_scale[READ_COUNT];
 	float sample_distance[READ_COUNT];
+	uint sample_texel[READ_COUNT];
 
 	const float direction = -pc.lightCoords.w;
 	const float z_sign = NEAR_DEPTH_VALUE > FAR_DEPTH_VALUE ? -1 : +1;
@@ -126,6 +157,7 @@ void main()
 	write_xy.y = scene.renderExtentSize.y - write_xy.y;
 
 	vec2 fullTexelSize = pc.invDepthSize; // 1/fullscreensize
+	vec2 depthSize = 1.0 / fullTexelSize;
 
 	for (i = 0; i < READ_COUNT; i++) {
 		// We sample depth twice per pixel per sample, and interpolate with an edge detect filter
@@ -148,6 +180,8 @@ void main()
 		read_xy_two.y = 1.0 - read_xy_two.y;
 		depths.x = textureLod(inDepth, read_xy_one, 0).r;
 		depths.y = textureLod(inDepth, read_xy_two, 0).r;
+
+		sample_texel[i] = packTexel(read_xy_one, depthSize);
 
 		// Depth thresholds (bilinear/shadow thickness) are based on a fractional ratio of the difference between sampled depth and the far clip depth
 		depth_thickness_scale[i] = abs(FAR_DEPTH_VALUE - depths.x);
@@ -194,6 +228,7 @@ void main()
 		// Store the depth values in groupshared
 		int idx = (i * WAVE_SIZE) + int(gl_LocalInvocationID.x);
 		DepthData[idx] = stored_depth;
+		SampleTexelData[idx] = sample_texel[i];
 	}
 
 	// Sync wavesfront now shared DepthData is written
@@ -205,9 +240,6 @@ void main()
 
 	float start_depth = sampling_depth[0];
 
-	//// far depth precision offset
-	//start_depth = mix(start_depth, FAR_DEPTH_VALUE, -1.0 / 65535.0);
-
 	// perspective correct the depth
 	start_depth = (start_depth - pc.lightCoords.z) / sample_distance[0];
 
@@ -216,6 +248,10 @@ void main()
 
 	vec4 shadow_value = vec4(1.0);
 	float hard_shadow = 1.0;
+
+	// A sample counts as the occluding hit once its contrast-mapped value drops below 0.5
+	float hit_delta_threshold = (pc.shadowContrast - 0.5) / pc.shadowContrast;
+	int first_hit_index = SAMPLE_COUNT;
 
 	// This is the inverse of how large the shadowing window is for the projected sample data.
 	// All values in the LDS sample list are scaled by 1.0 / sample_distance, such that all light directions become parallel.
@@ -233,6 +269,9 @@ void main()
 
 		// We want to find the distance of the sample that is closest to the reference depth
 		hard_shadow = min(hard_shadow, depth_delta);
+
+		if (depth_delta < hit_delta_threshold)
+			first_hit_index = min(first_hit_index, i);
 	}
 
 	// Brute force go!
@@ -243,6 +282,9 @@ void main()
 		// Do the same as the hard_shadow code above, but this will accumulate to 4 separate values.
 		// By using 4 values, the average shadow can be taken, which can help soften single-pixel shadows.
 		shadow_value[i & 3] = min(shadow_value[i & 3], depth_delta);
+
+		if (depth_delta < hit_delta_threshold)
+			first_hit_index = min(first_hit_index, i);
 	}
 
 	// Final fade out samples
@@ -253,6 +295,9 @@ void main()
 		const float fade_out = float(i + 1 - (SAMPLE_COUNT - FADE_OUT_SAMPLES)) / float(FADE_OUT_SAMPLES + 1) * 0.75;
 
 		shadow_value[i & 3] = min(shadow_value[i & 3], depth_delta + fade_out);
+
+		if (depth_delta + fade_out < hit_delta_threshold)
+			first_hit_index = min(first_hit_index, i);
 	}
 
 	// Apply the contrast value.
@@ -269,5 +314,65 @@ void main()
 	// If the first samples are always producing a hard shadow, then compute this value separately.
 	result = min(hard_shadow, result);
 
-	imageStore(outShadowMask, ivec2(write_xy), vec4(result, 0.0, 0.0, 1.0));
+	// Near field: keep only occluders within the contact band of the receiver, stretched along
+	// the light by 1 / NdotL. Far field: the full result fades back in over fullDetailStart..End.
+	ivec2 receiver_texel = unpackTexel(sample_texel[0]);
+
+	ViewReconstructResult receiver_recon = reconstructWorldPosFromDepth(
+		(vec2(receiver_texel) + 0.5) * fullTexelSize,
+		sampling_depth[0],
+		scene.invProj,
+		scene.invView);
+
+	float contact_shadow = result;
+
+	if (pc.contactGateFlags != 0u)
+	{
+		float contact_weight = 0.0;
+
+		if (first_hit_index < SAMPLE_COUNT)
+		{
+			ivec2 hit_texel = unpackTexel(SampleTexelData[sample_index + first_hit_index]);
+			vec3 receiver_normal_vs = octDecode(texelFetch(inViewNormals, receiver_texel, 0).rg * 2.0 - 1.0);
+
+			float distance_weight = 1.0;
+			if ((pc.contactGateFlags & SSS_CONTACT_GATE_DISTANCE) != 0u)
+			{
+				float hit_device_depth = texelFetch(inDepth, hit_texel, 0).r;
+				ViewReconstructResult hit_recon = reconstructWorldPosFromDepth(
+					(vec2(hit_texel) + 0.5) * fullTexelSize,
+					hit_device_depth,
+					scene.invProj,
+					scene.invView);
+
+				vec3 receiver_normal_ws = normalize(mat3(scene.invView) * receiver_normal_vs);
+				vec3 sun_direction_ws = normalize(scene.sunlightDirection.xyz);
+				float receiver_ndotl = max(dot(receiver_normal_ws, sun_direction_ws), pc.contactMinNdotL);
+
+				float contact_gap = pc.contactGapBase + receiver_recon.viewDepth * pc.contactGapSlope;
+				float gap_length = contact_gap / receiver_ndotl;
+				float hit_distance = length(hit_recon.pos - receiver_recon.pos);
+
+				distance_weight = 1.0 - smoothstep(gap_length, gap_length * 1.5, hit_distance);
+			}
+
+			float crease_weight = 1.0;
+			if ((pc.contactGateFlags & SSS_CONTACT_GATE_CREASE) != 0u)
+			{
+				vec3 hit_normal_vs = octDecode(texelFetch(inViewNormals, hit_texel, 0).rg * 2.0 - 1.0);
+				float crease_cos = dot(receiver_normal_vs, hit_normal_vs);
+
+				crease_weight = 1.0 - smoothstep(pc.creaseCosFull, pc.creaseCosZero, crease_cos);
+			}
+
+			contact_weight = distance_weight * crease_weight;
+		}
+
+		contact_shadow = mix(1.0, result, contact_weight);
+	}
+
+	float full_detail_blend = smoothstep(pc.fullDetailStart, pc.fullDetailEnd, receiver_recon.viewDepth);
+	float final_shadow = mix(contact_shadow, result, full_detail_blend);
+
+	imageStore(outShadowMask, ivec2(write_xy), vec4(final_shadow, result, 0.0, 1.0));
 }

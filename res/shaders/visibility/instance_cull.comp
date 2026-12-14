@@ -138,7 +138,7 @@ void main()
 
 	// Surface CSM — opaque only, test all instances
 	if (DBG(enableShadows) &&
-		debug.sunShadowFilter != SUN_SHADOW_FILTER_RT_SOFT &&
+		(debug.sunShadowFilter != SUN_SHADOW_FILTER_RT || sunShadowRasterFarField()) &&
 		!DBG(csmAtlasCached) &&
 		isSunCaster)
 	{

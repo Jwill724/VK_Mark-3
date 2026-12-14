@@ -13,9 +13,16 @@ const ivec2 RT_NOISE_OFFSET_SHADOW     = ivec2(0, 0);
 const ivec2 RT_NOISE_OFFSET_REFLECTION = ivec2(23, 41);
 const ivec2 RT_NOISE_OFFSET_GI         = ivec2(71, 113);
 
+// Multi-dimensional consumers (GI, reflections): Hilbert-ordered R2.
 vec2 rtNoise(ivec2 px, uint hilbertLutID, uint frameNumber, ivec2 passOffset)
 {
 	return SpatioTemporalNoise(px + passOffset, hilbertLutID, frameNumber % 64u);
+}
+
+// Sun shadow: x = Vogel rotation, y = radius jitter. Same pixel/frame indexing as the raster path.
+vec2 rtShadowNoise(ivec2 px, uint stbnID, uint frameNumber)
+{
+	return ShadowSTBN(px, stbnID, frameNumber);
 }
 
 mat3 buildTBN(vec3 n)

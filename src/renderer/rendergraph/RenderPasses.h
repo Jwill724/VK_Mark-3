@@ -33,6 +33,7 @@ void RegisterInstanceCullPass(RenderGraph& graph);
 void RegisterDrawBuildPass(RenderGraph& graph);
 
 void RegisterTLASBuildPass(RenderGraph& graph);
+void RegisterOpacityMicromapBuildPass(RenderGraph& graph);
 
 void RegisterRTReflectionsPass(RenderGraph& graph);
 

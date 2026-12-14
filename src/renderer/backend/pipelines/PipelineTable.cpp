@@ -79,6 +79,12 @@ namespace
 			return *this;
 		}
 
+		Reg& DepthClamp(bool enable)
+		{
+			d->depthClamp = enable;
+			return *this;
+		}
+
 		Reg& Like(RP source)
 		{
 			const PipelineDef& src = g_defs[static_cast<size_t>(source)];
@@ -130,7 +136,8 @@ void PipelineTable::Build()
 		.Task("shadows/shadowT.spv")
 		.Mesh("shadows/shadowM.spv")
 		.DepthWrite(Fmt::D32, Cmp::Less)
-		.Cull(CullMode::None);
+		.Cull(CullMode::None)
+		.DepthClamp(true);
 
 	Graphics(RP::ShadowMeshMaskedD32)
 		.Like(RP::ShadowMesh)
@@ -139,11 +146,13 @@ void PipelineTable::Build()
 
 	Graphics(RP::ShadowMeshMaskedD16)
 		.Like(RP::ShadowMeshMaskedD32)
-		.DepthWrite(Fmt::D16, Cmp::Less);
+		.DepthWrite(Fmt::D16, Cmp::Less)
+		.DepthClamp(false);
 
 	Graphics(RP::ShadowMeshOpaqueD16)
 		.Like(RP::ShadowMesh)
-		.DepthWrite(Fmt::D16, Cmp::Less);
+		.DepthWrite(Fmt::D16, Cmp::Less)
+		.DepthClamp(false);
 
 	Graphics(RP::WireframeMesh)
 		.Task("visibility/meshlet_cull.spv")
@@ -184,7 +193,12 @@ void PipelineTable::Build()
 	Compute(RP::HiZGen, "core/hi_z_gen.spv");
 	Compute(RP::NRDPrepare, "core/nrd_prepare.spv");
 	Compute(RP::TlasInstances, "core/tlas_instances.spv");
+	Compute(RP::OpacityMicromapBake, "core/omm_bake.spv");
 	Compute(RP::RTRayArgs, "core/rt_ray_args.spv");
+	Compute(RP::RTHitBinScan, "core/rt_hit_bin_scan.spv");
+	Compute(RP::RTHitBinScatter, "core/rt_hit_bin_scatter.spv");
+	Compute(RP::RTHitWaveAdvance, "core/rt_hit_wave_advance.spv");
+	Compute(RP::RTRaySortScatter, "core/rt_ray_sort_scatter.spv");
 
 	Compute(RP::InstanceCull, "visibility/instance_cull.spv");
 	Compute(RP::DrawArgs, "visibility/draw_args.spv");
@@ -197,15 +211,16 @@ void PipelineTable::Build()
 	Compute(RP::ShadowReceiverTransparent, "shadows/shadow_receiver_transparent.spv");
 	Compute(RP::ShadowReceiverReduce, "shadows/shadow_receiver_reduce.spv");
 	Compute(RP::ScreenSpaceContactShadows, "shadows/bend_sss.spv");
-	Compute(RP::RTShadowVolumeBuild, "shadows/rt_shadow_volume_build.spv");
-	Compute(RP::RTShadowInvalidMask, "shadows/rt_shadow_invalid_mask.spv");
-	Compute(RP::RTShadowClassify, "shadows/rt_shadow_classify.spv");
-	Compute(RP::RTShadowTrace, "shadows/rt_shadow_trace.spv");
+	Compute(RP::RTShadowBase, "shadows/rt_shadow_base.spv");
+	Compute(RP::RTShadowTiles, "shadows/rt_shadow_tiles.spv");
+	Compute(RP::RTShadowRefine, "shadows/rt_shadow_refine.spv");
 	Compute(RP::VolumetricShadowHiZBuild, "shadows/vol_shadow_hzb.spv");
 
 	Compute(RP::ReflectClassify, "reflections/reflect_classify.spv");
 	Compute(RP::ReflectScreenTrace, "reflections/reflect_screen_trace.spv");
 	Compute(RP::RTReflectTrace, "reflections/rt_reflect_trace.spv");
+	Compute(RP::RTReflectShade, "reflections/rt_reflect_shade.spv");
+	Compute(RP::RTReflectTraceInline, "reflections/rt_reflect_trace_inline.spv");
 
 	//Compute(RP::HiZPrefilter, "ssgi/hi_z_prefilter.spv");
 	//Compute(RP::VBGI, "ssgi/vbgi_main.spv");
@@ -246,8 +261,10 @@ void PipelineTable::Build()
 	//Compute(RP::SHIrradiance, "environment/sh_irradiance.spv");
 	Compute(RP::BRDFLUT, "environment/brdf_lut.spv");
 
-	Compute(RP::RTGIRayGen, "global_illumination/rtgi_raygen.spv");
+	Compute(RP::RTGIRayGen, "global_illumination/rtgi_ray_gen.spv");
 	Compute(RP::RTGIRayTrace, "global_illumination/rtgi_ray_trace.spv");
+	Compute(RP::RTGIRayShade, "global_illumination/rtgi_ray_shade.spv");
+	Compute(RP::RTGIRayTraceInline, "global_illumination/rtgi_ray_trace_inline.spv");
 	Compute(RP::RTGITemporal, "global_illumination/rtgi_temporal.spv");
 	Compute(RP::RTGISpatial, "global_illumination/rtgi_spatial.spv");
 	Compute(RP::RTGIHashGather, "global_illumination/rtgi_hash_gather.spv");

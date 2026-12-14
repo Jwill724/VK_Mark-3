@@ -176,7 +176,12 @@ void NRDContext::CreateInstance()
 		{ SPEC_ID, nrd::Denoiser::REBLUR_SPECULAR },
 		{ DIFF_ID, nrd::Denoiser::REBLUR_DIFFUSE_SH }
 	};
-	const nrd::DenoiserDesc shadowDenoisers[] = { { SHADOW_ID, nrd::Denoiser::SIGMA_SHADOW } };
+
+	// RT sun shadows feed a visible fraction per pixel (translucency), not a binary hit.
+	const nrd::DenoiserDesc shadowDenoisers[] =
+	{
+		{ SHADOW_ID, nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY }
+	};
 
 	const bool shadows = (m_mode == DenoiserMode::Shadows);
 
@@ -199,6 +204,7 @@ void NRDContext::DestroyInstance()
 void NRDContext::ResetFrameState()
 {
 	m_io = {};
+	m_nrdFrameIndex = 0u;
 	m_ringCursor = 0u;
 	m_lastCBOffset = 0u;
 	m_frameSlot = 0u;
@@ -484,6 +490,7 @@ VkImageView NRDContext::ResolveView(const nrd::ResourceDesc& res) const
 	case nrd::ResourceType::OUT_DIFF_SH0:              return m_io.diffSh0Out;
 	case nrd::ResourceType::OUT_DIFF_SH1:              return m_io.diffSh1Out;
 	case nrd::ResourceType::IN_PENUMBRA:               return m_io.penumbra;
+	case nrd::ResourceType::IN_TRANSLUCENCY:           return m_io.translucency;
 	case nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY:   return m_io.shadowOut;
 	default: break;
 	}
@@ -507,9 +514,11 @@ void NRDContext::BindIOViews(const BindlessImageTable& imageTable)
 		m_io.normalRoughness = view(Target::NRDShadowNormalRoughness);
 		m_io.viewZ = view(Target::NRDShadowViewZ);
 		m_io.penumbra = view(Target::RTShadowPenumbra);
+		m_io.translucency = view(Target::RTShadowTranslucency);
 		m_io.shadowOut = view(Target::RTShadowDenoised);
 
 		INVARIANT(m_io.penumbra != m_io.shadowOut);
+		INVARIANT(m_io.translucency != m_io.shadowOut);
 		return;
 	}
 
@@ -573,12 +582,15 @@ void NRDContext::ApplyCommonSettings(const SceneInfo& scene, float deltaSeconds,
 	common.resourceSize[1] = common.resourceSizePrev[1] = common.rectSize[1] = common.rectSizePrev[1] = rh;
 
 	common.viewZScale = 1.0f;
-	common.denoisingRange = scene.cameraClips.y;
+	common.denoisingRange = (m_denoisingRangeOverride > 0.0f)
+		? std::min(m_denoisingRangeOverride, scene.cameraClips.y)
+		: scene.cameraClips.y;
 	common.disocclusionThreshold = 0.01f;
 	//common.disocclusionThresholdAlternate = 0.05f;
 	//common.isDisocclusionThresholdMixAvailable = true;
 	common.timeDeltaBetweenFrames = deltaSeconds * 1000.0f;
 	common.frameIndex = scene.temporal.x;
+	//common.frameIndex = m_nrdFrameIndex++;
 	common.isMotionVectorInWorldSpace = false;
 	common.accumulationMode = m_bAccumulationReset
 		? nrd::AccumulationMode::CLEAR_AND_RESTART
@@ -637,6 +649,8 @@ void NRDContext::ApplyShadowSettings(const SceneInfo& scene, float framesPerSeco
 		nrd::GetMaxAccumulatedFrameNum(nrd::SIGMA_DEFAULT_ACCUMULATION_TIME, framesPerSecond),
 		nrd::SIGMA_MAX_HISTORY_FRAME_NUM);
 
+	settings.planeDistanceSensitivity = 0.005f;
+
 	INVARIANT(nrd::SetDenoiserSettings(*m_instance, SHADOW_ID, &settings) == nrd::Result::SUCCESS);
 }
 
@@ -666,6 +680,7 @@ void NRDContext::SetFrameSettings(
 	if (m_activeMask == 0u) return;
 
 	m_frameSlot = scene.temporal.x % RING_FRAMES;
+	//m_frameSlot = m_nrdFrameIndex % RING_FRAMES;
 	m_ringCursor = 0u;
 	m_lastCBOffset = m_frameSlot * m_constantSliceBytes;
 

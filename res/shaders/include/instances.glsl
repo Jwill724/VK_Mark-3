@@ -147,30 +147,13 @@ uint selectLODIndex(
 	else                          return LOD_IDX_LOD0;
 }
 
+// Defined in common.glsl after the CSM uniform: per-cascade shadow LOD, editor tunable.
+// Defaults: C0 -> shadow0, C1 -> shadow0, C2 -> shadow1, C3 -> shadow2.
+uint cascadeShadowLodIndex(uint cascadeIndex);
+
 uint selectShadowLODIndex(InstanceInput instance, uint cascadeIndex)
 {
-	uint lodIdx;
-
-	// Surface CSM:
-	// C0 -> shadow0
-	// C1 -> shadow0
-	// C2 -> shadow1
-	// C3 -> shadow2
-	switch (cascadeIndex)
-	{
-		case 0u:
-		case 1u:
-			lodIdx = LOD_IDX_SHADOW0;
-			break;
-
-		case 2u:
-			lodIdx = LOD_IDX_SHADOW1;
-			break;
-
-		default:
-			lodIdx = LOD_IDX_SHADOW2;
-			break;
-	}
+	uint lodIdx = cascadeShadowLodIndex(cascadeIndex);
 
 	// Preserve more silhouette detail for alpha-tested trees.
 	bool isAlphaTested = (instance.flags & ALPHA_TESTED) != 0u;

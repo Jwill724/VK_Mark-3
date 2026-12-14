@@ -1,0 +1,237 @@
+#version 460
+
+#extension GL_GOOGLE_include_directive : require
+
+#include "../include/rt_geometry.glsl"
+
+// Bakes 4-state opacity micromap states for one alpha-tested BLAS mesh.
+// One invocation per micro-triangle: gl_GlobalInvocationID.x = micro-triangle,
+// gl_WorkGroupID.y = triangle within this dispatch's chunk.
+// A micro-triangle is only marked opaque or transparent when every mip 0 texel its
+// bilinear footprint can touch agrees with the alpha cutoff. Mixed footprints become
+// unknown-opaque or unknown-transparent from a 4-tap coverage estimate, so a forced
+// 2-state trace picks the closer answer. The CPU reads the states back, compacts
+// them and builds the triangle array, so this pass only writes state words.
+
+layout(local_size_x = 64) in;
+
+layout(buffer_reference, scalar) buffer OMMWords { uint words[]; };
+
+layout(push_constant) uniform OMMBakePush
+{
+	uint64_t stateWordsAddress;     // packed 2-bit states, LSB first
+
+	uint meshID;
+	uint materialID;
+	uint triangleBase;
+	uint triangleCount;
+
+	uint stateWordOffset;           // first state word of this mesh
+	uint subdivisionLevel;
+	uint maxTexelsPerAxis;
+	uint pad0;
+} pc;
+
+const uint OMM_STATE_TRANSPARENT         = 0u;
+const uint OMM_STATE_OPAQUE              = 1u;
+const uint OMM_STATE_UNKNOWN_TRANSPARENT = 2u;
+const uint OMM_STATE_UNKNOWN_OPAQUE      = 3u;
+
+// Vulkan spec, VK_EXT_opacity_micromap appendix "Reference Code".
+uint barycentricsToSpaceFillingCurveIndex(float u, float v, uint level)
+{
+	u = clamp(u, 0.0, 1.0);
+	v = clamp(v, 0.0, 1.0);
+
+	float fu = u * float(1u << level);
+	float fv = v * float(1u << level);
+
+	uint iu = uint(fu);
+	uint iv = uint(fv);
+
+	float uf = fu - float(iu);
+	float vf = fv - float(iv);
+
+	if (iu >= (1u << level)) iu = (1u << level) - 1u;
+	if (iv >= (1u << level)) iv = (1u << level) - 1u;
+
+	uint iuv = iu + iv;
+
+	if (iuv >= (1u << level))
+		iu -= iuv - (1u << level) + 1u;
+
+	uint iw = ~(iu + iv);
+
+	if (uf + vf >= 1.0 && iuv < (1u << level) - 1u) --iw;
+
+	uint b0 = ~(iu ^ iw);
+	b0 &= ((1u << level) - 1u);
+	uint t = (iu ^ iv) & b0;
+
+	uint f = t;
+	f ^= f >> 1u;
+	f ^= f >> 2u;
+	f ^= f >> 4u;
+	f ^= f >> 8u;
+	uint b1 = ((f ^ iu) & ~b0) | t;
+
+	b0 = (b0 | (b0 << 8u)) & 0x00ff00ffu;
+	b0 = (b0 | (b0 << 4u)) & 0x0f0f0f0fu;
+	b0 = (b0 | (b0 << 2u)) & 0x33333333u;
+	b0 = (b0 | (b0 << 1u)) & 0x55555555u;
+	b1 = (b1 | (b1 << 8u)) & 0x00ff00ffu;
+	b1 = (b1 | (b1 << 4u)) & 0x0f0f0f0fu;
+	b1 = (b1 | (b1 << 2u)) & 0x33333333u;
+	b1 = (b1 | (b1 << 1u)) & 0x55555555u;
+
+	return b0 | (b1 << 1u);
+}
+
+// Row-major walk over the 4^level micro-triangles. Row j holds (N - j) upright and
+// (N - j - 1) inverted triangles, alternating upright, inverted, upright, ...
+// Corners come out in discrete barycentrics (u = weight of vertex 1, v = vertex 2).
+void microTriangleCorners(
+	uint microIndex, uint gridSize,
+	out vec2 cornerA, out vec2 cornerB, out vec2 cornerC, out vec2 microCentroid)
+{
+	uint row = 0u;
+	uint remaining = microIndex;
+
+	for (; row < gridSize; ++row)
+	{
+		uint rowTriangles = 2u * (gridSize - row) - 1u;
+		if (remaining < rowTriangles) break;
+		remaining -= rowTriangles;
+	}
+
+	uint column = remaining >> 1u;
+	bool upright = (remaining & 1u) == 0u;
+
+	float columnF = float(column);
+	float rowF    = float(row);
+
+	if (upright)
+	{
+		cornerA = vec2(columnF,       rowF);
+		cornerB = vec2(columnF + 1.0, rowF);
+		cornerC = vec2(columnF,       rowF + 1.0);
+	}
+	else
+	{
+		cornerA = vec2(columnF + 1.0, rowF);
+		cornerB = vec2(columnF,       rowF + 1.0);
+		cornerC = vec2(columnF + 1.0, rowF + 1.0);
+	}
+
+	float invGrid = 1.0 / float(gridSize);
+	cornerA *= invGrid;
+	cornerB *= invGrid;
+	cornerC *= invGrid;
+	microCentroid = (cornerA + cornerB + cornerC) * (1.0 / 3.0);
+}
+
+vec2 interpolateUV(vec2 uv0, vec2 uv1, vec2 uv2, vec2 bary)
+{
+	return uv0 * (1.0 - bary.x - bary.y) + uv1 * bary.x + uv2 * bary.y;
+}
+
+uint classifyMicroTriangle(Material mat, vec2 uvA, vec2 uvB, vec2 uvC)
+{
+	if (mat.albedoID == INVALID_TEXTURE_ID)
+	{
+		return (mat.colorFactor.a >= mat.alphaCutoff) ? OMM_STATE_OPAQUE : OMM_STATE_TRANSPARENT;
+	}
+
+	ivec2 textureDims = textureSize(TEX2D(mat.albedoID), 0);
+	vec2  texelScale  = vec2(textureDims);
+
+	// Texel-center space; a bilinear tap touches floor(p) and floor(p) + 1.
+	vec2 texelA = uvA * texelScale - 0.5;
+	vec2 texelB = uvB * texelScale - 0.5;
+	vec2 texelC = uvC * texelScale - 0.5;
+
+	ivec2 texelMin = ivec2(floor(min(min(texelA, texelB), texelC)));
+	ivec2 texelMax = ivec2(floor(max(max(texelA, texelB), texelC))) + ivec2(1);
+
+	ivec2 texelSpan = texelMax - texelMin + ivec2(1);
+	if (texelSpan.x > int(pc.maxTexelsPerAxis) || texelSpan.y > int(pc.maxTexelsPerAxis))
+		return OMM_STATE_UNKNOWN_OPAQUE;
+
+	bool sawOpaque = false;
+	bool sawTransparent = false;
+
+	// Exact check over the full footprint, stopping at the first disagreement.
+	for (int texelY = texelMin.y; texelY <= texelMax.y && !(sawOpaque && sawTransparent); ++texelY)
+	{
+		for (int texelX = texelMin.x; texelX <= texelMax.x; ++texelX)
+		{
+			// Repeat addressing, matching the material samplers.
+			ivec2 wrapped = ivec2(
+				((texelX % textureDims.x) + textureDims.x) % textureDims.x,
+				((texelY % textureDims.y) + textureDims.y) % textureDims.y);
+
+			float alpha = texelFetch(TEX2D(mat.albedoID), wrapped, 0).a * mat.colorFactor.a;
+
+			if (alpha >= mat.alphaCutoff) sawOpaque = true;
+			else                          sawTransparent = true;
+
+			if (sawOpaque && sawTransparent) break;
+		}
+	}
+
+	if (!sawTransparent) return OMM_STATE_OPAQUE;
+	if (!sawOpaque)      return OMM_STATE_TRANSPARENT;
+
+	// Mixed: pick the unknown state from 4 bilinear taps (corners + centroid), so a
+	// forced 2-state trace takes the closer answer without a full-footprint scan.
+	vec2 uvCentroid = (uvA + uvB + uvC) * (1.0 / 3.0);
+
+	uint opaqueTaps = 0u;
+	opaqueTaps += (textureLod(TEX2D(mat.albedoID), uvA, 0.0).a * mat.colorFactor.a >= mat.alphaCutoff) ? 1u : 0u;
+	opaqueTaps += (textureLod(TEX2D(mat.albedoID), uvB, 0.0).a * mat.colorFactor.a >= mat.alphaCutoff) ? 1u : 0u;
+	opaqueTaps += (textureLod(TEX2D(mat.albedoID), uvC, 0.0).a * mat.colorFactor.a >= mat.alphaCutoff) ? 1u : 0u;
+	opaqueTaps += (textureLod(TEX2D(mat.albedoID), uvCentroid, 0.0).a * mat.colorFactor.a >= mat.alphaCutoff) ? 1u : 0u;
+
+	return (opaqueTaps >= 2u) ? OMM_STATE_UNKNOWN_OPAQUE : OMM_STATE_UNKNOWN_TRANSPARENT;
+}
+
+void main()
+{
+	uint level      = pc.subdivisionLevel;
+	uint gridSize   = 1u << level;
+	uint microCount = gridSize * gridSize;
+
+	uint microIndex = gl_GlobalInvocationID.x;
+	uint triangle   = pc.triangleBase + gl_WorkGroupID.y;
+
+	if (microIndex >= microCount || triangle >= pc.triangleCount) return;
+
+	// 2 bits per micro-triangle, so 4^level / 16 words per triangle (level >= 2).
+	uint wordsPerTriangle = microCount >> 4u;
+
+	Mesh mesh = getMeshBuffer().meshes[pc.meshID];
+	Material mat = getMaterialBuffer().materials[pc.materialID];
+
+	int vertexIndex0, vertexIndex1, vertexIndex2;
+	rtFetchIndices(mesh, triangle, vertexIndex0, vertexIndex1, vertexIndex2);
+
+	VertexBuffer vb = getVertexBuffer();
+	vec2 uv0 = unpackUV(vb.vertices[vertexIndex0].uvX, vb.vertices[vertexIndex0].uvY);
+	vec2 uv1 = unpackUV(vb.vertices[vertexIndex1].uvX, vb.vertices[vertexIndex1].uvY);
+	vec2 uv2 = unpackUV(vb.vertices[vertexIndex2].uvX, vb.vertices[vertexIndex2].uvY);
+
+	vec2 cornerA, cornerB, cornerC, microCentroid;
+	microTriangleCorners(microIndex, gridSize, cornerA, cornerB, cornerC, microCentroid);
+
+	uint state = classifyMicroTriangle(mat,
+		interpolateUV(uv0, uv1, uv2, cornerA),
+		interpolateUV(uv0, uv1, uv2, cornerB),
+		interpolateUV(uv0, uv1, uv2, cornerC));
+
+	uint curveIndex = barycentricsToSpaceFillingCurveIndex(microCentroid.x, microCentroid.y, level);
+	uint bitOffset  = curveIndex * 2u;
+	uint stateWord  = pc.stateWordOffset + triangle * wordsPerTriangle + (bitOffset >> 5u);
+
+	if (state != OMM_STATE_TRANSPARENT)
+		atomicOr(OMMWords(pc.stateWordsAddress).words[stateWord], state << (bitOffset & 31u));
+}

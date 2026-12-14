@@ -48,7 +48,7 @@ void RegisterShadowReceiverMaskPass(RenderGraph& graph)
 							ctx.frameState->InstancesActive() &&
 							!ctx.frameState->IsCSMAtlasCached() &&
 							!ctx.frameState->DebugRenderFastPath() &&
-							!ctx.frameState->RTShadowsEnabled();
+							ctx.frameState->CSMRasterEnabled();
 					})
 
 				.ReadResource(

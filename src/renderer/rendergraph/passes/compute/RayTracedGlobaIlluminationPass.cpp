@@ -29,15 +29,35 @@ static bool RTGIRadianceHashActive(const RenderPassExecutionContext& ctx)
 }
 
 // ReSTIR GI pass 1, dispatch split (all half resolution):
-//   raygen (per pixel: ray + screen trace) -> args -> RT trace (indirect over misses) -> temporal
+//   raygen (per pixel: ray + screen trace) -> args -> RT trace (indirect over misses)
+//   -> bin scan -> bin scatter -> material-sorted shade (indirect over deferred hits) -> temporal
+// With Profiler::enableRTHitBinningGI off, the RT stage is the single-pass inline-shading trace instead.
+// With Profiler::enableRTGIRaySort on, the RT_RAY_SLOT_GI rays are counting-sorted by screen tile +
+// direction cell before the trace (raygen ranks, bin scan sizes the trace, rt_ray_sort_scatter orders).
+
+// 1:1 with rtgi_ray_sort.glsl. Set on this pass's push copy only; the stored push never carries it.
+static constexpr uint32_t RTGI_FLAG_RAY_SORT = 128u;
+
+// rt_ray_sort_scatter.comp push.
+struct alignas(16) RTRaySortPush
+{
+	uint32_t raySlot = 0u;
+	uint32_t rayBase = 0u;
+	uint32_t groupSize = 64u;
+	uint32_t capacity = 0u;
+};
+static_assert(sizeof(RTRaySortPush) == 16);
 // The candidate lives in this frame's reservoir slot between stages; temporal replaces it with
 // the reservoir in place. See rtgi_common.glsl for the candidate layout.
 void RegisterRTGITracePass(RenderGraph& graph)
 {
 	graph.AddPass(
 		"RTGI_Trace",
-		{ RP::RTGIRayGen, RP::RTRayArgs, RP::RTGIRayTrace, RP::RTGITemporal },
-		[&](RenderPassBuilder& builder)
+		{
+			RP::RTGIRayGen, RP::RTRayArgs, RP::RTGIRayTrace,
+			RP::RTHitBinScan, RP::RTHitBinScatter, RP::RTGIRayShade, RP::RTGIRayTraceInline,
+			RP::RTRaySortScatter, RP::RTGITemporal },
+			[&](RenderPassBuilder& builder)
 		{
 			builder
 				.RunOnAsyncCompute()
@@ -83,7 +103,14 @@ void RegisterRTGITracePass(RenderGraph& graph)
 
 						VkCommandBuffer cmd = ctx.commandBuffer;
 
-						const auto& tracePush = ctx.profiler->rtgiPush;
+						const bool bHitBinning = ctx.profiler->enableRTHitBinningGI;
+						const bool bRaySort = ctx.profiler->enableRTGIRaySort;
+
+						auto tracePush = ctx.profiler->rtgiPush;
+
+						tracePush.flags = bRaySort
+							? (tracePush.flags | RTGI_FLAG_RAY_SORT)
+							: (tracePush.flags & ~RTGI_FLAG_RAY_SORT);
 
 						const uint64_t frameIndex = static_cast<uint64_t>(ctx.frameState->GetTemporalIndex());
 
@@ -94,6 +121,7 @@ void RegisterRTGITracePass(RenderGraph& graph)
 
 						const auto& indirectArgs = ctx.frameCtx->GetGPUBuffer(RD::Renderer_Buffer::DispatchIndirectArgs);
 						const auto& rtRayList = ctx.frameCtx->GetGPUBuffer(RD::Renderer_Buffer::RTRayList);
+						const auto& hitQueue = ctx.bufferTable->GetGPUBuffer(RD::Renderer_Buffer::RTHitQueue);
 
 						const auto& depth = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::DepthResolved);
 						const auto& normalMetal = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::GBufferNormalMaterial);
@@ -146,6 +174,22 @@ void RegisterRTGITracePass(RenderGraph& graph)
 								pso.BindWriteImage(pass.pushWriter, RD::PUSH_BINDING_WRITE_3, currentAux);
 							};
 
+						// ================
+						// Hit queue reset
+						// ================
+
+						// Before raygen: the ray sort ranks rays into the bins as raygen appends them.
+						// Shared with the other RT pass and with other frames in flight: wait out every
+						// earlier use on this queue, then reset control + bin counts in one fill.
+						if (bHitBinning || bRaySort)
+						{
+							B::ComputeRWToCmdFillRW(cmd, hitQueue);
+
+							pso.FillGpuBuffer(cmd, hitQueue, 0u, 0u, RTHitQueueLayout::RESET_BYTES);
+
+							B::CmdFillToComputeRW(cmd, hitQueue);
+						}
+
 						// =================================
 						// Ray generation + screen trace
 						// =================================
@@ -163,32 +207,129 @@ void RegisterRTGITracePass(RenderGraph& graph)
 						B::ComputeWriteToRead(cmd, rtRayList);
 						transitionCurrent(RD::ImageAccess::ComputeWrite, RD::ImageAccess::Write);
 
-						// ==============
-						// Indirect args
-						// ==============
+						if (bRaySort)
+						{
+							B::ComputeWriteToRW(cmd, hitQueue);
 
-						pso.SetPush(RTArgsPush{
-							RD::RT_RAY_SLOT_GI,
-							RD::INDIRECT_DISPATCH_SLOT_GI_RAYS,
-							64u,
-							tracePush.rayCapacity });
+							// ==================================================
+							// Ray sort scan: bin offsets + trace args over GI rays
+							// ==================================================
 
-						pso.UpdateWorkgroups(WORKGROUP_1, true);
-						pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTRayArgs), pass.pushWriter);
+							pso.SetPush(RTArgsPush{
+								RD::RT_RAY_SLOT_GI + 1u,   // countSource: ray slot, not hitCount
+								RD::INDIRECT_DISPATCH_SLOT_GI_RAYS,
+								64u,
+								tracePush.rayCapacity });
 
-						B::ComputeWriteToIndirectRead(cmd, indirectArgs);
+							pso.UpdateWorkgroups(WORKGROUP_1, true);
+							pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTHitBinScan), pass.pushWriter);
 
-						// ==================================
-						// RT trace over screen-trace misses
-						// ==================================
+							B::ComputeWriteToIndirectRead(cmd, indirectArgs);
+							B::ComputeWriteToRW(cmd, hitQueue);
 
-						pso.SetPush(tracePush);
+							// =================
+							// Ray sort scatter
+							// =================
 
-						bindCurrent();
+							pso.SetPush(RTRaySortPush{
+								RD::RT_RAY_SLOT_GI,
+								tracePush.rayBase,
+								64u,
+								tracePush.rayCapacity });
 
-						pso.SetIndirect(indirectArgs.m_buffer, RD::DISPATCH_GI_RAYS_OFFSET_BYTES);
-						pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTGIRayTrace), pass.pushWriter);
-						pso.ClearIndirect();
+							pso.SetIndirect(indirectArgs.m_buffer, RD::DISPATCH_GI_RAYS_OFFSET_BYTES);
+							pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTRaySortScatter), pass.pushWriter);
+							pso.ClearIndirect();
+
+							B::ComputeWriteToRW(cmd, hitQueue);
+						}
+						else
+						{
+							// ==============
+							// Indirect args
+							// ==============
+
+							pso.SetPush(RTArgsPush{
+								RD::RT_RAY_SLOT_GI,
+								RD::INDIRECT_DISPATCH_SLOT_GI_RAYS,
+								64u,
+								tracePush.rayCapacity });
+
+							pso.UpdateWorkgroups(WORKGROUP_1, true);
+							pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTRayArgs), pass.pushWriter);
+
+							B::ComputeWriteToIndirectRead(cmd, indirectArgs);
+						}
+
+						if (bHitBinning)
+						{
+							// ==================================
+							// RT trace over screen-trace misses
+							// ==================================
+
+							pso.SetPush(tracePush);
+
+							bindCurrent();
+
+							pso.SetIndirect(indirectArgs.m_buffer, RD::DISPATCH_GI_RAYS_OFFSET_BYTES);
+							pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTGIRayTrace), pass.pushWriter);
+							pso.ClearIndirect();
+
+							B::ComputeWriteToRW(cmd, hitQueue);
+							transitionCurrent(RD::ImageAccess::Write, RD::ImageAccess::Write);
+
+							// =========
+							// Bin scan
+							// =========
+
+							const RTArgsPush hitArgs{
+								0u,
+								RD::INDIRECT_DISPATCH_SLOT_GI_HITS,
+								64u,
+								tracePush.rayCapacity };
+
+							pso.SetPush(hitArgs);
+
+							pso.UpdateWorkgroups(WORKGROUP_1, true);
+							pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTHitBinScan), pass.pushWriter);
+
+							B::ComputeWriteToIndirectRead(cmd, indirectArgs);
+							B::ComputeWriteToRW(cmd, hitQueue);
+
+							// ============
+							// Bin scatter
+							// ============
+
+							pso.SetIndirect(indirectArgs.m_buffer, RD::DISPATCH_GI_HITS_OFFSET_BYTES);
+							pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTHitBinScatter), pass.pushWriter);
+
+							B::ComputeWriteToRW(cmd, hitQueue);
+
+							// =====================================
+							// Material-sorted shade of deferred hits
+							// =====================================
+
+							pso.SetPush(tracePush);
+
+							bindCurrent();
+
+							pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTGIRayShade), pass.pushWriter);
+							pso.ClearIndirect();
+						}
+						else
+						{
+							// ==========================================
+							// Hit binning off: inline-shading RT trace
+							// ==========================================
+
+							pso.SetPush(tracePush);
+
+							bindCurrent();
+
+							pso.SetIndirect(indirectArgs.m_buffer, RD::DISPATCH_GI_RAYS_OFFSET_BYTES);
+							pso.DispatchComputePass(cmd, ctx.Pipe(RP::RTGIRayTraceInline), pass.pushWriter);
+							pso.ClearIndirect();
+						}
 
 						transitionCurrent(RD::ImageAccess::Write, RD::ImageAccess::Write);
 

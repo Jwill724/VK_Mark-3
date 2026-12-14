@@ -31,6 +31,7 @@ void RenderGraph::Sync(
 		rtInstanceActivityChanged ||
 		(m_recentFrameState.RTReflectionsEnabled() != frameState.RTReflectionsEnabled()) ||
 		(m_recentFrameState.RTShadowsEnabled() != frameState.RTShadowsEnabled()) ||
+		(m_recentFrameState.RTShadowsRasterFarField() != frameState.RTShadowsRasterFarField()) ||
 		(m_recentFrameState.IsScreenSpaceShadowsOn() != frameState.IsScreenSpaceShadowsOn()) ||
 		(m_recentFrameState.IsChromaticAberrationOn() != frameState.IsChromaticAberrationOn()) ||
 		(m_recentFrameState.IsWorldProbesDebugOn() != frameState.IsWorldProbesDebugOn()) ||
@@ -59,6 +60,7 @@ void RenderGraph::Sync(
 
 	m_schedule.bValid = true;
 }
+
 
 bool RenderGraph::IsResourceActive(const RenderResourceUsage& res) const
 {

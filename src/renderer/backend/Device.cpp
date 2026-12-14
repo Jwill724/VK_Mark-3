@@ -376,12 +376,59 @@ void Device::InitLogical(const PhysicalDeviceCandidate& candidate)
 	};
 	faultFeatures.deviceFault = VK_TRUE;
 
+	// Optional: opacity micromaps for alpha-tested ray tracing geometry.
+	{
+		uint32_t extensionCount = 0;
+		vkEnumerateDeviceExtensionProperties(m_context.physicalDevice, nullptr, &extensionCount, nullptr);
+
+		std::vector<VkExtensionProperties> availableExtensions(extensionCount);
+		vkEnumerateDeviceExtensionProperties(
+			m_context.physicalDevice, nullptr, &extensionCount, availableExtensions.data());
+
+		bool extensionAvailable = false;
+		for (const auto& extension : availableExtensions)
+		{
+			if (strcmp(extension.extensionName, VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME) == 0)
+			{
+				extensionAvailable = true;
+				break;
+			}
+		}
+
+		if (extensionAvailable)
+		{
+			VkPhysicalDeviceOpacityMicromapFeaturesEXT supportedMicromap{
+				VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_FEATURES_EXT };
+			VkPhysicalDeviceFeatures2 supportedFeatures{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+			supportedFeatures.pNext = &supportedMicromap;
+			vkGetPhysicalDeviceFeatures2(m_context.physicalDevice, &supportedFeatures);
+
+			VkPhysicalDeviceOpacityMicromapPropertiesEXT micromapProps{
+				VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_PROPERTIES_EXT };
+			VkPhysicalDeviceProperties2 micromapProps2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+			micromapProps2.pNext = &micromapProps;
+			vkGetPhysicalDeviceProperties2(m_context.physicalDevice, &micromapProps2);
+
+			m_maxOpacity4StateLevel = micromapProps.maxOpacity4StateSubdivisionLevel;
+			m_bOpacityMicromapSupported =
+				supportedMicromap.micromap == VK_TRUE && m_maxOpacity4StateLevel >= 2u;
+		}
+
+		fmt::println("[Device] opacity micromaps: {} (max 4-state level {})",
+			m_bOpacityMicromapSupported ? "supported" : "not supported", m_maxOpacity4StateLevel);
+	}
+
+	VkPhysicalDeviceOpacityMicromapFeaturesEXT opacityMicromapFeatures{
+		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_FEATURES_EXT };
+	opacityMicromapFeatures.micromap = VK_TRUE;
+
 	features14.pNext = &accelerationStructureFeatures;
 	accelerationStructureFeatures.pNext = &positionFetchFeatures;
 	positionFetchFeatures.pNext = &rayQueryFeatures;
 	rayQueryFeatures.pNext = &meshShaderFeatures;
 	meshShaderFeatures.pNext = &faultFeatures;
-	faultFeatures.pNext = nullptr;
+	faultFeatures.pNext = m_bOpacityMicromapSupported ? &opacityMicromapFeatures : nullptr;
+	opacityMicromapFeatures.pNext = nullptr;
 
 	features13.pNext = &features14;
 	features12.pNext = &features13;
@@ -452,7 +499,7 @@ void Device::InitThreadCommandPool(uint32_t threadCount)
 VkCommandPool Device::CreateCommandPool(QueueType qType)
 {
 	uint32_t qFamilyIndex = UINT32_MAX;
-	switch(qType)
+	switch (qType)
 	{
 	case QueueType::Graphics:
 		qFamilyIndex = m_graphicsQueue.GetFamilyIndex();
@@ -553,7 +600,7 @@ void Device::RecordDeferredCommand(
 	VkCommandBuffer cmd = CreateCommandBuffer(cmdPool);
 	VK_CHECK(vkResetCommandBuffer(cmd, 0));
 
-	VkCommandBufferBeginInfo cmdBeginInfo {
+	VkCommandBufferBeginInfo cmdBeginInfo{
 		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
 		.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
 	};
@@ -823,6 +870,12 @@ std::vector<const char*> Device::BuildEnabledExtensionList() const
 	vkEnumerateDeviceExtensionProperties(m_context.physicalDevice, nullptr, &count, available.data());
 
 	std::vector<const char*> enabled = m_deviceExtensions;
+
+	if (m_bOpacityMicromapSupported)
+	{
+		enabled.push_back(VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME);
+		fmt::println("[Device] optional extension enabled: {}", VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME);
+	}
 
 	for (const char* opt : m_optionalDeviceExtensions)
 	{
