@@ -100,7 +100,7 @@ Older implementations are retained for reference, testing, and comparison. They 
 ## Screenshots
 
 ![Classroom](res/screenshots/classroom.png)
-![Sponza](res/screenshots/sponza.png)
+![Sponza](res/screenshots/Sponza.png)
 ![Bistro](res/screenshots/bistro.png)
 ![San Miguel](res/screenshots/sanmiguel.png)
 ![200k Ducks](res/screenshots/ducks.png)
