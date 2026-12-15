@@ -1,0 +1,114 @@
+#version 460
+
+#extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+// RT_Light_Build, stage 5: one workgroup. Inclusive prefix of light power for CDF sampling, and the
+// ReGIR grid header, copied from this frame's world probe cascades so the grid and the probes agree.
+
+#include "../include/world_probe.glsl"
+#include "../include/rt_light_build.glsl"
+
+layout(local_size_x = 1024) in;
+
+const uint LIGHTS_PER_THREAD = MAX_RT_LIGHTS / 1024u;
+
+shared float sharedSubgroupOffsets[64];
+
+void main()
+{
+	RTLightBuffer lightBuffer = getRTLightBuffer();
+
+	uint threadIndex = gl_LocalInvocationIndex;
+	uint lightCount  = lightBuffer.header.counts.z;
+	uint firstLight  = threadIndex * LIGHTS_PER_THREAD;
+
+	float lightPower[LIGHTS_PER_THREAD];
+	float threadTotal = 0.0;
+
+	for (uint local = 0u; local < LIGHTS_PER_THREAD; ++local)
+	{
+		uint  lightIndex = firstLight + local;
+		float power      = 0.0;
+
+		if (lightIndex < lightCount)
+			power = max(lightBuffer.lights[lightIndex].power, 0.0);
+
+		lightPower[local] = power;
+		threadTotal      += power;
+	}
+
+	float subgroupPrefix = subgroupExclusiveAdd(threadTotal);
+	float subgroupTotal  = subgroupAdd(threadTotal);
+
+	if (subgroupElect())
+		sharedSubgroupOffsets[gl_SubgroupID] = subgroupTotal;
+
+	barrier();
+
+	if (threadIndex == 0u)
+	{
+		float running = 0.0;
+
+		for (uint subgroupIndex = 0u; subgroupIndex < gl_NumSubgroups; ++subgroupIndex)
+		{
+			float subgroupSum = sharedSubgroupOffsets[subgroupIndex];
+			sharedSubgroupOffsets[subgroupIndex] = running;
+			running += subgroupSum;
+		}
+
+		lightBuffer.header.power = vec4(running, 0.0, 0.0, 0.0);
+
+		WPHeader probeHeader  = getWorldProbeFrameInfo().header;
+		uint     cascadeCount = min(probeHeader.layoutInfo.x, REGIR_MAX_CASCADES);
+		uvec3    dims         = probeHeader.cascades[0].dimsCount.xyz;
+		uint     cellCount    = dims.x * dims.y * dims.z;
+		uint     slots        = clamp(lp.gridSlots, 1u, REGIR_MAX_SLOTS);
+
+		bool gridOn =
+			(lp.flags & RT_LIGHT_BUILD_REGIR) != 0u &&
+			cascadeCount > 0u &&
+			cellCount > 0u &&
+			cascadeCount * cellCount <= REGIR_MAX_CELLS &&
+			lightCount > 0u &&
+			running > 0.0 && !isinf(running);
+
+		uvec3 bricks           = (dims + (REGIR_BRICK_CELLS - 1u)) / REGIR_BRICK_CELLS;
+		uint  bricksPerCascade = bricks.x * bricks.y * bricks.z;
+		bool  regionsOn        = gridOn && cascadeCount * bricksPerCascade <= REGIR_MAX_REGIONS;
+
+		lightBuffer.header.grid        = uvec4(cascadeCount, slots, cellCount, gridOn ? 1u : 0u);
+		uint currentHalf = lp.frameIndex & 1u;
+
+		lightBuffer.header.gridDims    = uvec4(dims, currentHalf);
+		lightBuffer.header.gridRegions = uvec4(bricks, regionsOn ? bricksPerCascade : 0u);
+
+		for (uint cascade = 0u; cascade < REGIR_MAX_CASCADES; ++cascade)
+		{
+			vec4 originSpacing = cascade < cascadeCount
+				? probeHeader.cascades[cascade].originSpacing
+				: vec4(0.0);
+
+			lightBuffer.header.gridCascades[cascade]                 = originSpacing;
+			lightBuffer.gridLayouts[currentHalf].cascades[cascade]   = originSpacing;
+		}
+
+		lightBuffer.gridLayouts[currentHalf].info = uvec4(lp.frameIndex, cascadeCount, slots, gridOn ? 1u : 0u);
+	}
+
+	barrier();
+
+	float running = sharedSubgroupOffsets[gl_SubgroupID] + subgroupPrefix;
+
+	for (uint local = 0u; local < LIGHTS_PER_THREAD; ++local)
+	{
+		uint lightIndex = firstLight + local;
+
+		if (lightIndex >= lightCount)
+			break;
+
+		running += lightPower[local];
+		lightBuffer.powerCdf[lightIndex] = running;
+	}
+}

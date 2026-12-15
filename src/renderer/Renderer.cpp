@@ -247,6 +247,11 @@ void Renderer::Init(
 			m_rtHitQueueLayout.totalBytes,
 			m_allocator);
 
+		m_globalAddressTable.AddGPUBufferToAddressTable(
+			RD::Renderer_Buffer::RTLights,
+			RD::RT_LIGHT_BUFFER_BYTES,
+			m_allocator);
+
 		m_luminanceReadbackBuffer = m_allocator.AllocateBuffer({
 			m_luminanceBufferSize,
 			Vulkan_BufferUsage::READ_BACK,

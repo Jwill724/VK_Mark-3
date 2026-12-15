@@ -52,17 +52,18 @@ namespace World
 		{ ModelID::YellowMech,        {} },
 		{ ModelID::Mini,              {} },
 
-		//{ ModelID::DarkRoom,          {} },
-		//{ ModelID::CornellBox,        {} },
-		//{ ModelID::BreakfastRoom,     {} },
-		//{ ModelID::FireplaceRoom,     {} },
-		//{ ModelID::Conference,        {} },
-		//{ ModelID::Sibenik,           {} },
-		//{ ModelID::MandarinOrange,           {} },
-		//{ ModelID::CandleHolder,           {} },
-		//{ ModelID::TransmissionTest,           {} },
-		//{ ModelID::CompareClearCoat,           {} },
-		//{ ModelID::MosquitoInAmber,           {} },
+		{ ModelID::Classroom,              {} },
+		{ ModelID::Market,                 {} },
+		{ ModelID::Backrooms,              {} },
+		{ ModelID::MountWario,             {} },
+		{ ModelID::BangkokRush,            {} },
+
+		{ ModelID::Spiderman,{} },
+		{ ModelID::Ironman,{} },
+		{ ModelID::Warehouse,{} },
+		{ ModelID::DeNuke,{} },
+		{ ModelID::SpaceShipHall,{} },
+		{ ModelID::StarwarsHallway,{} },
 	};
 
 	//std::vector<AsteroidState> _asteroidStates;

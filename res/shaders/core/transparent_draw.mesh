@@ -26,6 +26,8 @@ layout(location = 7)  flat out uint outMaterialID[];
 layout(location = 8)  flat out uint outBHasNormalMap[];
 layout(location = 9)  out vec4  outCurrClip[];
 layout(location = 10) out vec4  outPrevClip[];
+layout(location = 11) flat out uint  outInstanceFlags[];
+layout(location = 12) flat out float outWorldScale[];
 
 // Not used here
 layout(push_constant) uniform ForwardPush
@@ -58,6 +60,8 @@ void main()
 	mat4 model       = getInstanceTransform(inst);
 
 	mat3 normalMat = mat3(model);
+
+	float worldScale = max_world_scale(model);
 
 	MeshletVertsBuffer mv = getMeshletVertsBuffer();
 
@@ -102,6 +106,9 @@ void main()
 
 		outBHasNormalMap[i] =
 			uint((inst.flags & HAS_NORMALS) != 0u);
+
+		outInstanceFlags[i] = inst.flags;
+		outWorldScale[i]    = worldScale;
 
 		outCurrClip[i] =
 			scene.viewProjUnjittered * worldPos4;

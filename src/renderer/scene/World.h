@@ -31,19 +31,21 @@ enum class ModelID // TODO: This goes somewhere else, not here
 	WrathDragon,
 	Mech,
 	YellowMech,
+	YellowMech4k,
 	Mini,
 
-	//DarkRoom,
-	//CornellBox,
-	//BreakfastRoom,
-	//FireplaceRoom,
-	//Conference,
-	//Sibenik,
-	//MandarinOrange,
-	//CandleHolder,
-	//TransmissionTest,
-	//CompareClearCoat,
-	//MosquitoInAmber,
+	Backrooms,
+	Market,
+	Classroom,
+	MountWario,
+	BangkokRush,
+
+	DeNuke,
+	Spiderman,
+	Ironman,
+	SpaceShipHall,
+	Warehouse,
+	StarwarsHallway,
 
 	Count
 };

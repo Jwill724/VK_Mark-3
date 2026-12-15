@@ -1,0 +1,153 @@
+#version 460
+
+#extension GL_GOOGLE_include_directive : require
+
+// RT_Light_Build, stage 4: one lane per accepted triangle light. A binary search over the task offsets
+// finds the instance; the triangle goes to world space with the same BLAS mesh and transform the TLAS
+// uses. Emission is the material emissive at the UV triangleCenter, sampled at the mip whose texel covers the
+// triangle, so the stored radiance is the triangle's average. Front face follows the vertex normals.
+
+#include "../include/rt_geometry.glsl"
+#include "../include/rt_light_build.glsl"
+
+layout(local_size_x = 64) in;
+
+uint rtFindEmissiveTask(RTLightBuffer lightBuffer, uint taskCount, uint triangleLight)
+{
+	uint low  = 0u;
+	uint high = taskCount - 1u;
+
+	while (low < high)
+	{
+		uint middle = (low + high + 1u) >> 1u;
+
+		if (lightBuffer.emissiveTasks[middle].w <= triangleLight)
+			low = middle;
+		else
+			high = middle - 1u;
+	}
+
+	return low;
+}
+
+void main()
+{
+	RTLightBuffer lightBuffer = getRTLightBuffer();
+
+	uint triangleLight = gl_GlobalInvocationID.x;
+	uint triangleCount = lightBuffer.header.counts.y;
+
+	if (triangleLight >= triangleCount)
+		return;
+
+	uint  taskCount = lightBuffer.header.emissive.x;
+	uint  taskIndex = rtFindEmissiveTask(lightBuffer, taskCount, triangleLight);
+	uvec4 task      = lightBuffer.emissiveTasks[taskIndex];
+
+	uint instanceID    = task.x;
+	uint localTriangle = triangleLight - task.w;
+
+	InstanceInput instance = getInstanceInputBuffer().instanceInputs[instanceID];
+	Mesh          mesh     = getMeshBuffer().meshes[rtBlasMeshID(instance)];
+	Material      material = getMaterialBuffer().materials[instance.materialID];
+
+	int vertexIndex0;
+	int vertexIndex1;
+	int vertexIndex2;
+	rtFetchIndices(mesh, localTriangle, vertexIndex0, vertexIndex1, vertexIndex2);
+
+	vec2  uv0, uv1, uv2;
+	vec4  color0, color1, color2;
+	vec3  normal0, normal1, normal2;
+	vec3  tangent0, tangent1, tangent2;
+	float handedness0, handedness1, handedness2;
+	vec3  localPosition0, localPosition1, localPosition2;
+
+	unpackVertex(vertexIndex0, uv0, color0, normal0, tangent0, handedness0, localPosition0);
+	unpackVertex(vertexIndex1, uv1, color1, normal1, tangent1, handedness1, localPosition1);
+	unpackVertex(vertexIndex2, uv2, color2, normal2, tangent2, handedness2, localPosition2);
+
+	mat4 model      = getInstanceTransform(instance);
+	mat3 modelBasis = mat3(model);
+
+	vec3 worldPosition0 = (model * vec4(localPosition0, 1.0)).xyz;
+	vec3 worldPosition1 = (model * vec4(localPosition1, 1.0)).xyz;
+	vec3 worldPosition2 = (model * vec4(localPosition2, 1.0)).xyz;
+
+	vec3 edgeA = worldPosition1 - worldPosition0;
+	vec3 edgeB = worldPosition2 - worldPosition0;
+
+	vec3  faceCross = cross(edgeA, edgeB);
+	float area      = 0.5 * length(faceCross);
+
+	vec3 averageNormal = modelBasis * (normal0 + normal1 + normal2);
+
+	if (dot(faceCross, averageNormal) < 0.0)
+	{
+		vec3 swapEdge = edgeA;
+		edgeA = edgeB;
+		edgeB = swapEdge;
+	}
+
+	vec2 uvCentroid = (uv0 + uv1 + uv2) * (1.0 / 3.0);
+
+	float emissionLod = 0.0;
+
+	if (material.emissiveID != INVALID_TEXTURE_ID)
+	{
+		vec2  textureDims = vec2(SampleTextureSize(material.emissiveID, 0));
+		vec2  uvEdgeA     = uv1 - uv0;
+		vec2  uvEdgeB     = uv2 - uv0;
+		float texelArea   = 0.5 * abs(uvEdgeA.x * uvEdgeB.y - uvEdgeA.y * uvEdgeB.x) * textureDims.x * textureDims.y;
+
+		emissionLod = 0.5 * log2(max(texelArea, 1.0));
+	}
+
+	vec3 radiance =
+		SampleTextureLod(material.emissiveID, uvCentroid, emissionLod).rgb *
+		material.emissiveColor *
+		material.emissiveStrength;
+
+	bool doubleSided = (instance.flags & DOUBLE_SIDED) != 0u;
+
+	float radianceLuminance = rtLuminance(radiance);
+	float power             = PI * radianceLuminance * area * (doubleSided ? 2.0 : 1.0);
+
+	vec3  triangleCenter     = worldPosition0 + (edgeA + edgeB) * (1.0 / 3.0);
+	float boundsRadius = sqrt(max(
+		max(dot(worldPosition0 - triangleCenter, worldPosition0 - triangleCenter),
+			dot(worldPosition1 - triangleCenter, worldPosition1 - triangleCenter)),
+		dot(worldPosition2 - triangleCenter, worldPosition2 - triangleCenter)));
+
+	// On-axis illuminance L * A / d^2 falls to LIGHT_CULL_NITS here, the same cutoff analytic lights use.
+	float emissionRange = min(
+		sqrt(radianceLuminance * area / LIGHT_CULL_NITS),
+		lp.triangleMaxRange);
+
+	bool finite =
+		!any(isnan(radiance)) && !any(isinf(radiance)) &&
+		!isnan(power) && !isinf(power) &&
+		!isnan(emissionRange) && !isnan(boundsRadius);
+
+	bool usable = finite && area > 1e-8 && radianceLuminance > lp.minTriangleLuminance;
+
+	RTLight light = rtEmptyLight();
+	light.position       = worldPosition0;
+	light.type           = usable ? RT_LIGHT_TYPE_TRIANGLE : RT_LIGHT_TYPE_NONE;
+	light.edgeA          = edgeA;
+	light.range          = emissionRange + boundsRadius;
+	light.edgeB          = edgeB;
+	light.power          = usable ? power : 0.0;
+	light.radiance       = radiance;
+	light.sourceIndex    = instanceID;
+	light.primitiveIndex = localTriangle;
+	light.stableID       = instanceID;
+	light.flags          = doubleSided ? RT_LIGHT_FLAG_DOUBLE_SIDED : 0u;
+
+	uint analyticCount = lightBuffer.header.counts.x;
+
+	lightBuffer.lights[analyticCount + triangleLight] = light;
+
+	if (usable)
+		rtLightKeyInsert(lightBuffer, rtLightKey(light), analyticCount + triangleLight);
+}

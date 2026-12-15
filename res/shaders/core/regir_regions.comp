@@ -1,0 +1,127 @@
+#version 460
+
+#extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+
+// RT_Light_Build, ReGIR candidate regions: one workgroup per brick of 4 x 4 x 4 cells. Lists every
+// light that can reach the union of the brick's cell lookup boxes, in light-list order, with an
+// inclusive power prefix. The grid build draws its candidates from these lists instead of the whole
+// scene, so cells stop spending candidates on lights that cannot reach them. A full list keeps its
+// prefix but is flagged; cells in it fall back to the global CDF.
+
+#include "../include/rt_light_build.glsl"
+
+layout(local_size_x = 256) in;
+
+shared uint  sharedSubgroupCount[64];
+shared float sharedSubgroupPower[64];
+shared uint  sharedRunningCount;
+shared float sharedRunningPower;
+
+void main()
+{
+	RTLightBuffer lightBuffer = getRTLightBuffer();
+	RTLightHeader header      = lightBuffer.header;
+
+	uint regionIndex       = gl_WorkGroupID.x;
+	uint bricksPerCascade  = header.gridRegions.w;
+
+	if (header.grid.w == 0u || bricksPerCascade == 0u || regionIndex >= header.grid.x * bricksPerCascade)
+		return;
+
+	uint  cascade    = regionIndex / bricksPerCascade;
+	uint  localBrick = regionIndex % bricksPerCascade;
+	uvec3 bricks     = header.gridRegions.xyz;
+	uvec3 brickCoord = uvec3(
+		localBrick % bricks.x,
+		(localBrick / bricks.x) % bricks.y,
+		localBrick / (bricks.x * bricks.y));
+
+	uvec3 firstCell = brickCoord * REGIR_BRICK_CELLS;
+	uvec3 lastCell  = min(firstCell + (REGIR_BRICK_CELLS - 1u), header.gridDims.xyz - 1u);
+
+	vec4 originSpacing = header.gridCascades[cascade];
+
+	vec3 boxMin = originSpacing.xyz + vec3(firstCell) * originSpacing.w - originSpacing.w;
+	vec3 boxMax = originSpacing.xyz + vec3(lastCell)  * originSpacing.w + originSpacing.w;
+
+	uint threadIndex = gl_LocalInvocationIndex;
+	uint lightCount  = header.counts.z;
+	uint regionBase  = regionIndex * REGIR_REGION_CAPACITY;
+
+	if (threadIndex == 0u)
+	{
+		sharedRunningCount = 0u;
+		sharedRunningPower = 0.0;
+	}
+
+	barrier();
+
+	for (uint chunkBase = 0u; chunkBase < lightCount; chunkBase += 256u)
+	{
+		uint  lightIndex = chunkBase + threadIndex;
+		bool  inRegion   = false;
+		float power      = 0.0;
+
+		if (lightIndex < lightCount)
+		{
+			RTLight light = lightBuffer.lights[lightIndex];
+
+			inRegion = rtLightReachesBox(light, boxMin, boxMax);
+			power    = inRegion ? light.power : 0.0;
+		}
+
+		uint  laneRank  = subgroupExclusiveAdd(inRegion ? 1u : 0u);
+		float lanePower = subgroupInclusiveAdd(power);
+		uint  waveCount = subgroupAdd(inRegion ? 1u : 0u);
+		float wavePower = subgroupAdd(power);
+
+		if (subgroupElect())
+		{
+			sharedSubgroupCount[gl_SubgroupID] = waveCount;
+			sharedSubgroupPower[gl_SubgroupID] = wavePower;
+		}
+
+		barrier();
+
+		uint  countBefore = sharedRunningCount;
+		float powerBefore = sharedRunningPower;
+
+		for (uint subgroupIndex = 0u; subgroupIndex < gl_SubgroupID; ++subgroupIndex)
+		{
+			countBefore += sharedSubgroupCount[subgroupIndex];
+			powerBefore += sharedSubgroupPower[subgroupIndex];
+		}
+
+		uint slot = countBefore + laneRank;
+
+		if (inRegion && slot < REGIR_REGION_CAPACITY)
+		{
+			lightBuffer.regionLights[regionBase + slot] = lightIndex;
+			lightBuffer.regionCdf[regionBase + slot]    = powerBefore + lanePower;
+		}
+
+		barrier();
+
+		if (threadIndex == 0u)
+		{
+			for (uint subgroupIndex = 0u; subgroupIndex < gl_NumSubgroups; ++subgroupIndex)
+			{
+				sharedRunningCount += sharedSubgroupCount[subgroupIndex];
+				sharedRunningPower += sharedSubgroupPower[subgroupIndex];
+			}
+		}
+
+		barrier();
+	}
+
+	if (threadIndex == 0u)
+	{
+		uint listed = min(sharedRunningCount, REGIR_REGION_CAPACITY);
+
+		lightBuffer.regionInfo[regionIndex] =
+			listed | (sharedRunningCount > REGIR_REGION_CAPACITY ? REGIR_REGION_OVERFLOW : 0u);
+	}
+}

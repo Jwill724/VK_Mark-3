@@ -184,6 +184,7 @@ public:
 	RTShadowPush        rtShadowPush{};
 	RTSunShadowSettings rtSunShadows{};
 	OpacityMicromapSettings opacityMicromapSettings{};
+	RTLightSettings     rtLightSettings{};
 	OpacityMicromapStatus   opacityMicromapStatus{};
 	bool                    opacityMicromapRebuildRequested = false;
 	CASPush             casSettings{};

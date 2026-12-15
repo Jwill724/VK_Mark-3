@@ -36,7 +36,14 @@ const uint DBG_RESTIR_VIRTUAL        = 20u;
 const uint DBG_RT_REFLECTIONS        = 21u;
 const uint DBG_RT_REFLECT_HIT_DIST   = 22u;
 
-const uint DBG_COUNT                 = 23u;
+// RT lights
+const uint DBG_RT_LIGHTS_DIRECT      = 23u;
+const uint DBG_RT_LIGHTS_EMISSIVE    = 24u;
+const uint DBG_EMISSIVE_LIGHT_STATUS = 25u;
+const uint DBG_REGIR_CELLS           = 26u;
+const uint DBG_REGIR_LIGHT_MIX       = 27u;
+
+const uint DBG_COUNT                 = 28u;
 
 // Must match RD::DBG_CAPS_TEMPORAL_RESOLVE. These are written into HDRScene by opaque lighting
 // and resolved by TAA like the final image; everything else is drawn after TAA by gbuffer_view.

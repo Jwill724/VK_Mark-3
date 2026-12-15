@@ -1,0 +1,26 @@
+#version 460
+
+#extension GL_GOOGLE_include_directive : require
+
+// RT_Light_Build, stage 1: analytic lights copied 1:1 from the frame light buffer.
+
+#include "../include/rt_light_build.glsl"
+
+layout(local_size_x = 64) in;
+
+void main()
+{
+	uint lightIndex = gl_GlobalInvocationID.x;
+
+	if (lightIndex >= min(lp.analyticCount, MAX_RT_ANALYTIC_LIGHTS))
+		return;
+
+	LocalLight    local       = getLightBuffer().lights[lightIndex];
+	RTLight       light       = rtLightFromLocal(local, lightIndex);
+	RTLightBuffer lightBuffer = getRTLightBuffer();
+
+	lightBuffer.lights[lightIndex] = light;
+
+	if (light.type != RT_LIGHT_TYPE_NONE)
+		rtLightKeyInsert(lightBuffer, rtLightKey(light), lightIndex);
+}

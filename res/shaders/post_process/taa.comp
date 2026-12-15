@@ -14,6 +14,9 @@ const float TAA_CLAMP_FRESH         = 1.0;
 
 const float TAA_OIT_MIN_WEIGHT      = 1e-4;
 const float TAA_REACTIVE_FRAMES     = 2.0;
+const float TAA_TRANSPARENT_SHARE_LOW     = 0.35;
+const float TAA_TRANSPARENT_SHARE_HIGH    = 0.65;
+const float TAA_TRANSPARENT_PARALLAX_GAIN = 0.5;
 const float TAA_SHADING_MIN_FRAMES  = 4.0;
 const float TAA_SHADING_EPS         = 0.02;
 const float TAA_SHADING_BIAS        = 0.015;
@@ -315,15 +318,19 @@ struct TransparentTap
 {
 	vec2  velocity;
 	float coverage;
+	float share;     // fraction of the composited pixel's luminance the transparent layer contributes
 };
 
+// Coverage says how much of the background is hidden, not what the eye sees: a faint reflection on
+// clear glass in front of the sky is low share. The share decides whose motion the colour follows.
 TransparentTap sampleTransparent(TAAInputs inputs, ivec2 pixel)
 {
 	TransparentTap t;
 	t.velocity = vec2(0.0);
 	t.coverage = 0.0;
+	t.share    = 0.0;
 
-	float coverage = 1.0 - saturate(dot(texelFetch(TEX2D(inputs.transparentReveal), pixel, 0).rgb, vec3(1.0 / 3.0)));
+	float coverage = 1.0 - saturate(texelFetch(TEX2D(inputs.transparentReveal), pixel, 0).a);
 	if (coverage <= 1e-4) return t;
 
 	vec4 accum = texelFetch(TEX2D(inputs.transparentAccum), pixel, 0);
@@ -333,8 +340,12 @@ TransparentTap sampleTransparent(TAAInputs inputs, ivec2 pixel)
 		any(isnan(vel))   || any(isinf(vel))   ||
 		accum.a <= TAA_OIT_MIN_WEIGHT) return t;
 
+	vec3 composited       = max(texelFetch(TEX2D(inputs.colorCurrent), pixel, 0).rgb, vec3(0.0));
+	vec3 transparentLayer = max(accum.rgb / accum.a, vec3(0.0)) * coverage;
+
 	t.velocity = vel / accum.a;
 	t.coverage = coverage;
+	t.share    = saturate(luminance(transparentLayer) / max(luminance(composited), 1e-6));
 	return t;
 }
 
@@ -557,10 +568,26 @@ void main()
 		}
 	}
 
-	vec2 velocity = texelFetch(TEX2D(inputs.velocity), nearestPx, 0).rg;
+	vec2 opaqueVelocity = texelFetch(TEX2D(inputs.velocity), nearestPx, 0).rg;
 
 	TransparentTap trans = sampleTransparent(inputs, pixel);
-	velocity = mix(velocity, trans.velocity, trans.coverage);
+
+	// Follow the layer the eye actually sees. A blend of the two vectors is wrong for both and drags
+	// history across opaque/sky silhouettes behind glass.
+	float transparentDominance = smoothstep(
+		TAA_TRANSPARENT_SHARE_LOW, TAA_TRANSPARENT_SHARE_HIGH, trans.share);
+
+	vec2 velocity = mix(opaqueVelocity, trans.velocity, transparentDominance);
+
+	// The minority layer still ghosts when the two move apart on screen; shorten history for it.
+	float minorityShare       = min(trans.share, 1.0 - trans.share);
+	float layerParallaxPx     = length((trans.velocity - opaqueVelocity) * outRes);
+	float transparentReactive =
+		saturate(layerParallaxPx * TAA_TRANSPARENT_PARALLAX_GAIN) *
+		saturate(minorityShare * 2.0);
+
+	// Depth only describes the opaque layer, so its disocclusion tests use the opaque motion.
+	vec2  depthHistoryUV = uv - opaqueVelocity;
 
 	vec2  historyUV  = uv - velocity;
 	float velocityPx = length(velocity * outRes);
@@ -568,7 +595,7 @@ void main()
 	float staticness = pc.cameraStatic * (1.0 - saturate(velocityPx / pc.staticVelocityPx));
 
 	vec4  reflectionMotion = texelFetch(TEX2D(inputs.reflectionMotion), pixel, 0);
-	float reflectionWeight = saturate(reflectionMotion.z * TAA_REFLECTION_WEIGHT_GAIN) * (1.0 - trans.coverage);
+	float reflectionWeight = saturate(reflectionMotion.z * TAA_REFLECTION_WEIGHT_GAIN) * (1.0 - transparentDominance);
 	float reflectionMoving = reflectionWeight * saturate(pc.cameraTranslating);
 
 	vec2 colorHistoryUV = uv - mix(velocity, reflectionMotion.xy, reflectionWeight);
@@ -648,7 +675,7 @@ void main()
 
 		float skyViewZ   = linMult / linAdd;
 		bool  currAllSky = viewZMin >= skyViewZ * 0.999;
-		vec4  prevGather = textureGather(TEX2D(inputs.prevDepth), historyUV, 0);
+		vec4  prevGather = textureGather(TEX2D(inputs.prevDepth), depthHistoryUV, 0);
 		bool  prevAllGeo = all(greaterThan(prevGather, vec4(0.0)));
 
 		float skyDisocclusion = (currAllSky && prevAllGeo) ? (1.0 - pc.cameraStatic) : 0.0;
@@ -667,7 +694,7 @@ void main()
 		float reconDisocclusion = reconstructedDisocclusion(inputs, pixel, res, sViewZ[ci], linMult, linAdd, reconRequired);
 
 		float rejected = max(
-			max(depthRejection(inputs.prevDepth, historyUV, prevViewRange, linMult, linAdd, prevNearZ), skyDisocclusion),
+			max(depthRejection(inputs.prevDepth, depthHistoryUV, prevViewRange, linMult, linAdd, prevNearZ), skyDisocclusion),
 			reconDisocclusion);
 
 		ivec2 lockPx      = clamp(ivec2(historyUV * outRes), ivec2(0), res - 1);
@@ -680,7 +707,7 @@ void main()
 
 		shadingReject = shadingRejection(inputs, uv, historyUV, shadingUVScale, histScale, staticness) * shadingSurfaceTrust(ci);
 
-		float reactive         = sColor[ci].a;
+		float reactive         = max(sColor[ci].a, transparentReactive);
 		float reactiveFrames   = mix(targetFrames, TAA_REACTIVE_FRAMES,    reactive);
 		float shadingFrames    = mix(targetFrames, TAA_SHADING_MIN_FRAMES, shadingReject);
 		float motionFrames     = mix(targetFrames, targetFrames * TAA_MOTION_FRAME_SCALE, motion);

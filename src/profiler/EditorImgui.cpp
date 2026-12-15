@@ -1393,6 +1393,35 @@ namespace
 		UIWidgets::sliderU32("Light Candidates##wpt", &probeTrace.maxLights, 0u, 8u);
 		ImGui::SliderFloat("Hit Mip Bias##wpt", &probeTrace.hitMipBias, 0.0f, 6.0f, "%.2f");
 
+		UI::separatorText("RT Lights");
+
+		{
+			auto& lights = profiler.rtLightSettings;
+
+			ImGui::Checkbox("ReGIR##rtlights", &lights.regir);
+			ImGui::SetItemTooltip("Light candidates come from a reservoir grid on the world probe clipmap. Off samples the whole list by power.");
+
+			{
+				UI::DisabledScope disabled(!lights.regir);
+				UIWidgets::sliderU32("Cell Slots##rtlights", &lights.gridSlots, 1u, RD::REGIR_MAX_SLOTS);
+				UIWidgets::sliderU32("Build Candidates##rtlights", &lights.gridBuildCandidates, 1u, 32u);
+				ImGui::SetItemTooltip("Power-sampled lights resampled into each cell slot per frame.");
+				UIWidgets::sliderU32("History##rtlights", &lights.gridHistory, 0u, 32u);
+				ImGui::SetItemTooltip("Reuse each slot's previous-frame light, worth up to this many frames of candidates. 0 rebuilds every slot from scratch.");
+			}
+
+			ImGui::Checkbox("Emissive Triangles##rtlights", &lights.emissiveTriangles);
+			ImGui::SetItemTooltip("Gather emissive triangles from RT instances into the light list every frame.");
+
+			{
+				UI::DisabledScope disabled(!lights.emissiveTriangles);
+				UIWidgets::sliderU32("Triangle Budget##rtlights", &lights.triangleBudget, 256u, RD::MAX_RT_TRIANGLE_LIGHTS);
+				ImGui::SliderFloat("Gather Distance##rtlights", &lights.gatherDistance, 8.0f, 512.0f, "%.0f m", ImGuiSliderFlags_AlwaysClamp);
+				ImGui::SliderFloat("Triangle Max Range##rtlights", &lights.triangleMaxRange, 1.0f, 64.0f, "%.1f m", ImGuiSliderFlags_AlwaysClamp);
+				ImGui::SliderFloat("Min Triangle Nits##rtlights", &lights.minTriangleLuminance, 0.0f, 10.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+			}
+		}
+
 		UI::separatorText("Spatial Reuse");
 
 		{
@@ -1595,7 +1624,7 @@ namespace
 		}
 
 		int maxReflectLightsInt = static_cast<int>(rs.maxReflectLights);
-		if (ImGui::SliderInt("Max Reflected Lights##rtr", &maxReflectLightsInt, 1, 300)) {
+		if (ImGui::SliderInt("Light Candidates##rtr", &maxReflectLightsInt, 1, 32)) {
 
 			rs.maxReflectLights = static_cast<uint32_t>(maxReflectLightsInt);
 		}
@@ -2014,6 +2043,14 @@ namespace
 		ImGui::SliderFloat("Bloom Intensity", &profiler.debugToggles.bloomIntensity, 0.001f, 0.1f, "%.3f");
 		ImGui::SliderFloat("Bloom Threshold", &bloom.bloomThreshold, 0.1f, 20.0f, "%.2f");
 		ImGui::SliderFloat("Bloom Knee", &bloom.bloomKnee, 0.01f, 5.0f, "%.2f");
+
+		ImGui::SliderFloat("Area Ceiling##bloom", &bloom.bloomAreaCeiling, 0.1f, 20.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+		ImGui::SetItemTooltip("Luminance shoulder on deep bloom mips. Large saturated regions (daylight through openings, skyline) are capped; compact emissives dilute below it. Lower = stronger limiting.");
+
+		int areaStartMip = int(bloom.bloomAreaStartMip);
+		if (ImGui::SliderInt("Area Start Mip##bloom", &areaStartMip, 0, 8))
+			bloom.bloomAreaStartMip = uint32_t(areaStartMip);
+		ImGui::SetItemTooltip("First mip the area limiter ramps in on (full strength one mip later). Lower also tightens near-field glow around openings and the sun disc.");
 	}
 
 	static void groupChromaticAberration(UIContext& ui)
@@ -2209,6 +2246,10 @@ namespace
 			if (!hasRTInstances) return "No ray-traced instances in the scene.";
 			return nullptr;
 
+		case RD::DebugViewRequirement::RTLights:
+			if (!hasRTInstances) return "No ray-traced instances in the scene.";
+			return nullptr;
+
 		default:
 			return nullptr;
 		}
@@ -2221,6 +2262,26 @@ namespace
 
 		switch (display)
 		{
+		case RD::DebugViewDisplay::LightRadiance:
+		{
+			float exposureStops = std::log2(push.displayExposure);
+			if (ImGui::SliderFloat("Exposure##dbglights", &exposureStops, -8.0f, 8.0f, "%+.1f EV", kClamp)) {
+				push.displayExposure = std::exp2(exposureStops);
+			}
+			ImGui::SetItemTooltip("Relative to scene exposure. Tonemapped with the same GT curve as the final image.");
+
+			ImGui::SameLine();
+			if (ImGui::SmallButton("Reset##dbglightsexp")) {
+				push.displayExposure = 1.0f;
+			}
+
+			UIWidgets::sliderU32("Samples##dbglights", &push.lightSamples, 1u, 64u);
+			ImGui::SetItemTooltip("Independent RIS estimates averaged per pixel. 1 shows the per-hit noise GI sees.");
+			UIWidgets::sliderU32("Candidates##dbglights", &push.lightCandidates, 1u, 32u);
+			ImGui::SetItemTooltip("Candidates per estimate. Match Light Candidates in RTGI to see what GI hits get.");
+			break;
+		}
+
 		case RD::DebugViewDisplay::Radiance:
 		{
 			float exposureStops = std::log2(push.displayExposure);

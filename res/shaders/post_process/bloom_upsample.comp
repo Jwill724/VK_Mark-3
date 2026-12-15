@@ -20,6 +20,9 @@ layout(push_constant) uniform BloomPush
 	uint  flags;
 	float bloomThreshold;
 	float bloomKnee;
+	float bloomAreaCeiling;
+	uint  bloomAreaStartMip;
+	uint  mipLevel;
 } pc;
 
 vec3 Sanitize(vec3 c)

@@ -1,0 +1,140 @@
+#version 460
+
+#extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+// RT_Light_Build, stage 3: one workgroup. Picks the lowest weight octave whose triangles still fit the
+// budget, then prefix-sums the accepted tasks into light offsets and writes the list counts. Bins are
+// taken whole so the accepted set does not depend on append order; only when the heaviest non-empty bin
+// alone overflows the budget is it truncated.
+
+#include "../include/rt_light_build.glsl"
+
+layout(local_size_x = 1024) in;
+
+const uint TASKS_PER_THREAD = RT_EMISSIVE_MAX_TASKS / 1024u;
+
+shared uint sharedThresholdBin;
+shared uint sharedRequested;
+shared uint sharedSubgroupOffsets[64];
+
+void main()
+{
+	RTLightBuffer lightBuffer = getRTLightBuffer();
+
+	uint threadIndex   = gl_LocalInvocationIndex;
+	uint analyticCount = min(lp.analyticCount, MAX_RT_ANALYTIC_LIGHTS);
+	uint budget        = min(lp.triangleBudget, MAX_RT_TRIANGLE_LIGHTS);
+	bool emissiveOn    = (lp.flags & RT_LIGHT_BUILD_EMISSIVE) != 0u;
+	uint taskCount     = emissiveOn ? min(lightBuffer.header.emissive.x, RT_EMISSIVE_MAX_TASKS) : 0u;
+
+	if (threadIndex == 0u)
+	{
+		uint thresholdBin = RT_EMISSIVE_HISTOGRAM_BINS;
+		uint accepted     = 0u;
+		uint requested    = 0u;
+		bool open         = emissiveOn && budget > 0u;
+
+		for (int bin = int(RT_EMISSIVE_HISTOGRAM_BINS) - 1; bin >= 0; --bin)
+		{
+			uint binTriangles = emissiveOn ? lightBuffer.emissiveHistogram[bin] : 0u;
+			requested += binTriangles;
+
+			if (!open || binTriangles == 0u)
+				continue;
+
+			if (accepted + binTriangles <= budget || accepted == 0u)
+			{
+				thresholdBin = uint(bin);
+				accepted    += binTriangles;
+				open         = accepted < budget;
+			}
+			else
+			{
+				open = false;
+			}
+		}
+
+		sharedThresholdBin = thresholdBin;
+		sharedRequested    = requested;
+	}
+
+	barrier();
+
+	uint thresholdBin = sharedThresholdBin;
+	uint firstTask    = threadIndex * TASKS_PER_THREAD;
+
+	uint taskTriangles[TASKS_PER_THREAD];
+	uint threadTotal = 0u;
+
+	for (uint local = 0u; local < TASKS_PER_THREAD; ++local)
+	{
+		uint taskIndex = firstTask + local;
+		uint triangles = 0u;
+
+		if (taskIndex < taskCount)
+		{
+			uvec4 task = lightBuffer.emissiveTasks[taskIndex];
+
+			if (rtEmissiveWeightBin(uintBitsToFloat(task.z)) >= thresholdBin)
+				triangles = task.y;
+		}
+
+		taskTriangles[local] = triangles;
+		threadTotal         += triangles;
+	}
+
+	uint subgroupPrefix = subgroupExclusiveAdd(threadTotal);
+	uint subgroupTotal  = subgroupAdd(threadTotal);
+
+	if (subgroupElect())
+		sharedSubgroupOffsets[gl_SubgroupID] = subgroupTotal;
+
+	barrier();
+
+	if (threadIndex == 0u)
+	{
+		uint running = 0u;
+
+		for (uint subgroupIndex = 0u; subgroupIndex < gl_NumSubgroups; ++subgroupIndex)
+		{
+			uint subgroupSum = sharedSubgroupOffsets[subgroupIndex];
+			sharedSubgroupOffsets[subgroupIndex] = running;
+			running += subgroupSum;
+		}
+
+		uint acceptedTriangles = min(running, budget);
+
+		lightBuffer.header.counts   = uvec4(analyticCount, acceptedTriangles, analyticCount + acceptedTriangles, 0u);
+		lightBuffer.header.emissive = uvec4(taskCount, sharedRequested, acceptedTriangles, thresholdBin);
+	}
+
+	barrier();
+
+	uint offset = sharedSubgroupOffsets[gl_SubgroupID] + subgroupPrefix;
+
+	for (uint local = 0u; local < TASKS_PER_THREAD; ++local)
+	{
+		uint taskIndex = firstTask + local;
+
+		if (taskIndex >= taskCount)
+			break;
+
+		uint clampedOffset = min(offset, budget);
+		uint accepted      = min(taskTriangles[local], budget - clampedOffset);
+
+		lightBuffer.emissiveTasks[taskIndex].y = accepted;
+		lightBuffer.emissiveTasks[taskIndex].w = clampedOffset;
+
+		uint instanceID = lightBuffer.emissiveTasks[taskIndex].x;
+		uint state      = accepted == 0u
+			? RT_EMISSIVE_STATE_REJECTED
+			: (accepted < taskTriangles[local] ? RT_EMISSIVE_STATE_PARTIAL : RT_EMISSIVE_STATE_ACCEPTED);
+
+		if ((instanceID >> 4u) < RT_INSTANCE_STATE_WORDS)
+			atomicOr(lightBuffer.instanceEmissiveState[instanceID >> 4u], state << ((instanceID & 15u) * 2u));
+
+		offset += taskTriangles[local];
+	}
+}

@@ -59,6 +59,9 @@ struct Material
 	uint32_t metalRoughnessID = UINT32_MAX;
 	uint32_t normalID = UINT32_MAX;
 	uint32_t emissiveID = UINT32_MAX;
+
+	uint32_t transmissionID = UINT32_MAX;
+	uint32_t thicknessID = UINT32_MAX;
 };
 
 enum class MaterialType

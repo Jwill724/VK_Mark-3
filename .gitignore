@@ -22,6 +22,7 @@ lib/
 *.cache
 *.editorconfig
 *.ini
+*.elf
 
 # Misc
 Renderer-Goals.txt
@@ -31,8 +32,10 @@ res/cache/
 res/assets/bistro/
 res/assets/sponza_intel/
 res/assets/San_Miguel/
-res/assets/caldera/
-res/assets/caldera_gltf/
+res/assets/ironman.glb
+res/assets/market.glb
+res/assets/spiderman.glb
+res/assets/yellow_mech.glb
 res/assets/node_modules/
 res/assets/*.mjs
 res/assets/*.tsv
@@ -44,10 +47,21 @@ res/assets/package-lock.json
 !res/assets/noise/
 !res/assets/flashlight_cookie/
 !res/assets/smaa_tex/
+!res/assets/moon/
 !res/assets/*.glb
 !res/assets/**/*.glb
 
-res/assets/Bistro.glb
+# Large downloadable scenes (see README Assets), kept after the .glb re-includes so they stay ignored
+res/assets/Bistro*.glb
+res/assets/bistro*.glb
+res/assets/San_Miguel*.glb
+res/assets/san_miguel*.glb
+res/assets/SanMiguel*.glb
+res/assets/sanmiguel*.glb
+res/assets/*Sponza*.glb
+res/assets/*sponza*.glb
+res/assets/yellow_mech_4k/
+res/assets/yellow_mech_4k*.glb
 
 # Shaders
 *.spv

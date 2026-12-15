@@ -5,7 +5,7 @@ const std::unordered_map<ModelID, AssetEntry>& GetAssetRegistry()
 {
 	static const std::unordered_map<ModelID, AssetEntry> registry
 	{
-		{ ModelID::Sponza,            { "sponza.glb", {.importScale = 1.0f } }},
+		//{ ModelID::Sponza,            { "sponza.glb", {.importScale = 1.0f } }},
 		//{ ModelID::SponzaIntelMain,     { "sponza_intel/main/NewSponza_Main_glTF_003.gltf", {.importScale = 1.0f } }},
 		//{ ModelID::SponzaIntelCurtains, { "sponza_intel/curtains/NewSponza_Curtains_glTF.gltf", {.importScale = 1.0f } }},
 		//{ ModelID::SponzaIntelIvy,      { "sponza_intel/ivy/NewSponza_IvyGrowth_glTF.gltf", {.importScale = 1.0f } }},
@@ -21,8 +21,22 @@ const std::unordered_map<ModelID, AssetEntry>& GetAssetRegistry()
 		//{ ModelID::Structure,         { "structure.glb", {.importScale = 1.0f}}},
 		//{ ModelID::WrathDragon,       { "wrath_of_the_dragon.glb", {.importScale = 1.0f}}},
 		//{ ModelID::Mech,              { "mech.glb", {.importScale = 1.0f}}},
-		//{ ModelID::YellowMech,        { "yellow_mech.glb", {.importScale = 1.0f}}},
+		//{ ModelID::YellowMech,         { "yellow_mech.glb", {.importScale = 1.0f}}},
+		//{ ModelID::YellowMech4k,        { "yellow_mech_4k.glb", {.importScale = 1.0f}}},
+		//{ ModelID::Backrooms,          { "backrooms_vr.glb", {.importScale = 1.0f}}},
+		//{ ModelID::Market,             { "market.glb", {.importScale = 1.0f}}},
+		{ ModelID::Classroom,          { "classroom.glb", {.importScale = 1.0f}}},
+		//{ ModelID::MountWario,          { "mk8_mount_wario.glb", {.importScale = 1.0f}}},
+		//{ ModelID::BangkokRush,        { "mk8_bangkok_rush.glb", {.importScale = 0.1f}}},
 		//{ ModelID::Mini,              { "mini.glb", {.importScale = 1.0f}}},
+
+		//{ ModelID::Spiderman,         { "spiderman.glb", {.importScale = 1.0f}}},
+		//{ ModelID::Ironman,           { "ironman.glb", {.importScale = 500.0f}}},
+		//{ ModelID::Warehouse,         { "warehouse.glb",{ .importScale = 1.0f } } },
+		//{ ModelID::DeNuke,            { "de_nuke_cs.glb", {.importScale = 1.0f}}},
+		//{ ModelID::SpaceShipHall,     { "space_ship.glb", {.importScale = 1.0f}}},
+		//{ ModelID::StarwarsHallway,   { "starwars_hallway.glb", {.importScale = 1.0f}}},
+
 	};
 	return registry;
 }

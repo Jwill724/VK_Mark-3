@@ -104,10 +104,11 @@ void RegisterBloomPass(RenderGraph& graph)
 
 							const uint32_t flags = (mip == 0) ? BLOOM_FIRST_DOWNSAMPLE_BIT : 0u;
 
-							pso.EditPush<BloomPush>([srcExtent, dstExtent, flags](BloomPush& push) {
+							pso.EditPush<BloomPush>([srcExtent, dstExtent, flags, mip](BloomPush& push) {
 								push.srcTexelSize = { 1.0f / float(srcExtent.Width()), 1.0f / float(srcExtent.Height()) };
 								push.dstRes = { dstExtent.Width(), dstExtent.Height() };
 								push.flags = flags;
+								push.mipLevel = mip;
 								});
 
 							pso.UpdateExtent(dstExtent);

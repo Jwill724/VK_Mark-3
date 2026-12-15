@@ -1,0 +1,66 @@
+#version 460
+
+#extension GL_GOOGLE_include_directive : require
+
+// RT_Light_Build, stage 2: one lane per TLAS row. Emissive instances within the gather distance append a
+// task and add their triangle count to an octave histogram of per-triangle weight, which the budget
+// stage turns into a cutoff that fits MAX_RT_TRIANGLE_LIGHTS. Instance weight is a bound, not exact
+// power: emission upper bound times world AABB surface area over squared camera distance. Binning it
+// per triangle (weight / triangle count) ranks emitters by what each triangle slot buys, so one large
+// mesh close to the camera, mostly unlit under its emissive texture, cannot take the whole budget.
+
+#include "../include/rt_core.glsl"
+#include "../include/rt_light_build.glsl"
+
+layout(local_size_x = 64) in;
+
+void main()
+{
+	uint rowIndex = gl_GlobalInvocationID.x;
+
+	if (rowIndex >= lp.rtInstanceCount)
+		return;
+
+	uint          instanceID = getRTRowsBuffer().rows[rowIndex];
+	InstanceInput instance   = getInstanceInputBuffer().instanceInputs[instanceID];
+	Material      material   = getMaterialBuffer().materials[instance.materialID];
+
+	float emissiveLuminance = rtLuminance(material.emissiveColor) * material.emissiveStrength;
+
+	if (emissiveLuminance <= max(lp.minTriangleLuminance, 0.0))
+		return;
+
+	Mesh mesh          = getMeshBuffer().meshes[rtBlasMeshID(instance)];
+	uint triangleCount = mesh.indexCount / 3u;
+
+	if (triangleCount == 0u)
+		return;
+
+	AABB worldBounds = TransformAABB(mesh.localAABB, getInstanceTransform(instance));
+
+	vec3  cameraPosition = getSceneData().cameraPos.xyz;
+	vec3  closestPoint   = clamp(cameraPosition, worldBounds.vmin, worldBounds.vmax);
+	float cameraDistance = distance(cameraPosition, closestPoint);
+
+	if (cameraDistance > lp.gatherDistance)
+		return;
+
+	vec3  boundsSize   = worldBounds.vmax - worldBounds.vmin;
+	float boundsArea   = 2.0 * (boundsSize.x * boundsSize.y + boundsSize.y * boundsSize.z + boundsSize.z * boundsSize.x);
+	float weight       = emissiveLuminance * boundsArea / max(cameraDistance * cameraDistance, 1.0);
+	float triangleWeight = weight / float(triangleCount);
+
+	if (!(triangleWeight > 0.0) || isinf(triangleWeight))
+		return;
+
+	RTLightBuffer lightBuffer = getRTLightBuffer();
+
+	uint taskIndex = atomicAdd(lightBuffer.header.emissive.x, 1u);
+
+	if (taskIndex >= RT_EMISSIVE_MAX_TASKS)
+		return;
+
+	lightBuffer.emissiveTasks[taskIndex] = uvec4(instanceID, triangleCount, floatBitsToUint(triangleWeight), 0u);
+
+	atomicAdd(lightBuffer.emissiveHistogram[rtEmissiveWeightBin(triangleWeight)], triangleCount);
+}

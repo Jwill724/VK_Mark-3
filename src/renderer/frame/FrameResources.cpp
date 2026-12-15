@@ -85,7 +85,7 @@ void Renderer::InitRenderSettings(
 	toggles.enableVolumetrics = enableVolumetrics ? 1u : 0u;
 	toggles.enableRTReflections = enableRTReflections ? 1u : 0u;
 
-	toggles.bloomIntensity = 0.015f;
+	toggles.bloomIntensity = 0.03f;
 
 	toggles.aaMode = static_cast<uint32_t>(aaMode);
 	toggles.giMode = static_cast<uint32_t>(giMode);
@@ -297,8 +297,10 @@ void Renderer::ApplyPushConstantDefaults()
 	{
 		auto& p = m_profiler.bloomPush;
 		p.filterRadius = 1.0f;
-		p.bloomThreshold = 10.0f;
+		p.bloomThreshold = 2.0f;
 		p.bloomKnee = 3.0f;
+		p.bloomAreaCeiling = 2.0f;
+		p.bloomAreaStartMip = 2u;
 	}
 
 	{
@@ -307,8 +309,8 @@ void Renderer::ApplyPushConstantDefaults()
 		p.manualExposure = 0u;
 		p.manualEV100 = 9.0f;
 		p.exposureCompensation = 0.0f;
-		p.adaptSpeedUp = 4.0f;
-		p.adaptSpeedDown = 2.0f;
+		p.adaptSpeedUp = 4.2f;
+		p.adaptSpeedDown = 2.5f;
 		p.minEV100 = -3.0f;
 		p.maxEV100 = 18.0f;
 
@@ -341,7 +343,7 @@ void Renderer::ApplyPushConstantDefaults()
 		p.bounceRoughnessCutoff = 0.35f;
 
 		p.maxBounces = 3u;
-		p.maxReflectLights = 50u;
+		p.maxReflectLights = 8u;
 		p.shadowSkipThreshold = 0.01f;
 
 		p.flags = REFLECT_FLAG_SCREEN_TRACE | REFLECT_FLAG_EMISSION_TAIL;

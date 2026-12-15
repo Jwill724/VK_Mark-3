@@ -31,6 +31,9 @@ The project is under continuous research and development, and many of its render
 * Ray-traced global illumination using ReSTIR GI, with occlusion arising from the traced indirect signal rather than a separate AO term
 * Hash-based hierarchical radiance binning (GPU Zen 4) that merges RTGI samples sharing a surface cell, direction, and hit distance before NRD denoising
 * Cascaded world probes acting as a radiance cache for RTGI, with ray-traced sky visibility
+* Unified ray-traced light list of analytic lights and emissive triangles, rebuilt on the GPU every frame
+* GPU-gathered emissive triangle lights from ray-traced instances, fitted to a fixed budget by per-triangle weight
+* ReGIR (reservoir-based grid importance resampling) on the world probe clipmap, with per-region candidate lists and temporal reservoir reuse, driving light sampling for GI, probe, and reflection hits
 * Reduced-resolution probe lighting resolve with edge-aware reconstruction for opaque surfaces
 * Shared spatial lighting cache for transparent surfaces and volumetric fog
 * Clustered lighting for point, spot, and area lights
@@ -65,7 +68,7 @@ The project is under continuous research and development, and many of its render
 * glTF 2.0 cached asset pipeline
 * Block-compressed texture support
 * Runtime shader compilation, shader caching, and hot reloading
-* ImGui debugging and renderer controls
+* ImGui debugging and renderer controls, including debug views for the RT light list, emissive light status, and the ReGIR grid
 * Tracy CPU/GPU profiling integration
 
 ### Legacy Rendering Paths
@@ -85,7 +88,8 @@ Older implementations are retained for reference, testing, and comparison. They 
 * Parallax-corrected cubemaps
 * Water rendering
 * Spot light shadow atlas
-* Restir Direct Illumination
+* ReSTIR direct illumination
+* Cached emissive triangle lists per mesh and material
 * DLSS/FSR
 * Ray-traced transmission
 * Volumetric clouds
@@ -95,9 +99,9 @@ Older implementations are retained for reference, testing, and comparison. They 
 
 ## Screenshots
 
+![Classroom](res/screenshots/classroom.png)
 ![Sponza](res/screenshots/sponza.png)
 ![Bistro](res/screenshots/bistro.png)
-![Indirect Light](res/screenshots/indirect_light.png)
 ![San Miguel](res/screenshots/sanmiguel.png)
 ![200k Ducks](res/screenshots/ducks.png)
 

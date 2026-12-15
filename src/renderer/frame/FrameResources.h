@@ -296,8 +296,13 @@ struct alignas(16) DebugViewPush
 	uint32_t restirAuxID = UINT32_MAX;
 	float hitDistanceRange = 10.0f;
 	float motionFullScalePixels = 16.0f;
+
+	uint32_t brdfID = UINT32_MAX;
+	uint32_t lightSamples = 4u;
+	uint32_t lightCandidates = 4u;
+	uint32_t pad0 = 0u;
 };
-static_assert(sizeof(DebugViewPush) == 32);
+static_assert(sizeof(DebugViewPush) == 48);
 static_assert(offsetof(DebugViewPush, restirRadianceID) == 16);
 
 struct alignas(16) ForwardPush
@@ -533,6 +538,9 @@ struct alignas(16) BloomPush
 	uint32_t flags = 0u; // 0 = first downsample
 	float bloomThreshold = 0.0f;
 	float bloomKnee = 0.0f;
+	float bloomAreaCeiling = 0.0f;
+	uint32_t bloomAreaStartMip = 0u;
+	uint32_t mipLevel = 0u;
 };
 
 struct alignas(16) DownsamplePush
@@ -587,6 +595,43 @@ struct alignas(16) TlasPush
 {
 	uint32_t instanceCount = 0;
 	uint32_t pad0[3];
+};
+
+// 1:1 with RTLightPushBlock in rt_light_build.glsl; shared by every RT_Light_Build dispatch.
+struct alignas(16) RTLightPush
+{
+	uint32_t analyticCount = 0u;
+	uint32_t rtInstanceCount = 0u;
+	uint32_t flags = 0u;
+	uint32_t frameIndex = 0u;
+
+	uint32_t triangleBudget = 0u;
+	uint32_t gridSlots = 0u;
+	uint32_t gridBuildCandidates = 0u;
+	float    gatherDistance = 0.0f;
+
+	float    triangleMaxRange = 0.0f;
+	float    minTriangleLuminance = 0.0f;
+	uint32_t gridHistory = 0u;
+	float    pad0 = 0.0f;
+};
+static_assert(sizeof(RTLightPush) == 48);
+
+inline constexpr uint32_t RT_LIGHT_BUILD_EMISSIVE = 1u << 0;
+inline constexpr uint32_t RT_LIGHT_BUILD_REGIR = 1u << 1;
+
+struct RTLightSettings
+{
+	bool     emissiveTriangles = true;
+	bool     regir = true;
+
+	uint32_t triangleBudget = RD::MAX_RT_TRIANGLE_LIGHTS; // accepted emissive triangles per frame
+	uint32_t gridSlots = 16u;                             // reservoirs per ReGIR cell
+	uint32_t gridBuildCandidates = 8u;                    // power-CDF candidates per reservoir
+	uint32_t gridHistory = 8u;                            // last frame's slot M cap, x build candidates; 0 = no reuse
+	float    gatherDistance = 96.0f;                      // metres from the camera to an emissive instance's bounds
+	float    triangleMaxRange = 16.0f;                    // metres, cap on a triangle's influence range
+	float    minTriangleLuminance = 0.01f;                // nits; dimmer emissive triangles are not lights
 };
 
 struct alignas(16) NRDPush

@@ -84,6 +84,7 @@ void RegisterGBufferDebugPass(RenderGraph& graph)
 						DebugViewPush push = ctx.profiler->debugViewPush;
 						push.halfTexel = ctx.profiler->forwardPush.halfTexel;
 						push.giIntensity = ctx.profiler->forwardPush.giIntensity;
+						push.brdfID = ctx.profiler->forwardPush.brdfID;
 						push.restirRadianceID = ctx.imageTable->GetRenderTargetCombinedID(restirRadianceSlots.write);
 						push.restirAuxID = ctx.imageTable->GetRenderTargetCombinedID(restirAuxSlots.write);
 

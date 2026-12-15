@@ -52,6 +52,7 @@ void RenderGraph::Build(
 	// U0: scene-only async compute, concurrent with G0
 	RegisterOpacityMicromapBuildPass(*this);
 	RegisterTLASBuildPass(*this);
+	RegisterRTLightBuildPass(*this);
 
 	RegisterAtmosphereLUTUpdatePass(*this);
 	RegisterAtmosphereSkyViewPass(*this);

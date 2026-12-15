@@ -86,7 +86,10 @@ const uint ABT_ShadowReceiverMask         = 58u;
 const uint ABT_RadianceHashKeys           = 59u;
 const uint ABT_RadianceHashValues         = 60u;
 
-const uint ABT_Count                      = 61u;
+// --- Global, appended after the frame block ---
+const uint ABT_RTLights                   = 61u;  // RT light list, power CDF, emissive gather, ReGIR grid
+
+const uint ABT_Count                      = 62u;
 
 const uint MAX_SHADOW_INVALID_VOLUMES = 64u;
 

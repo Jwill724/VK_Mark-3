@@ -193,6 +193,13 @@ void PipelineTable::Build()
 	Compute(RP::HiZGen, "core/hi_z_gen.spv");
 	Compute(RP::NRDPrepare, "core/nrd_prepare.spv");
 	Compute(RP::TlasInstances, "core/tlas_instances.spv");
+	Compute(RP::RTLightAnalytic, "core/rt_light_analytic.spv");
+	Compute(RP::RTEmissiveInstances, "core/rt_emissive_instances.spv");
+	Compute(RP::RTEmissiveBudget, "core/rt_emissive_budget.spv");
+	Compute(RP::RTEmissiveTriangles, "core/rt_emissive_triangles.spv");
+	Compute(RP::RTLightCdf, "core/rt_light_cdf.spv");
+	Compute(RP::ReGIRRegions, "core/regir_regions.spv");
+	Compute(RP::ReGIRBuild, "core/regir_build.spv");
 	Compute(RP::OpacityMicromapBake, "core/omm_bake.spv");
 	Compute(RP::RTRayArgs, "core/rt_ray_args.spv");
 	Compute(RP::RTHitBinScan, "core/rt_hit_bin_scan.spv");

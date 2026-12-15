@@ -380,6 +380,58 @@ namespace RendererDefinitions
 	inline constexpr uint32_t RADIANCE_HASH_EMPTY_KEY = 0xFFFFFFFFu;
 	static_assert((RADIANCE_HASH_CAPACITY& (RADIANCE_HASH_CAPACITY - 1u)) == 0u);
 
+	// RT light list (RT_Light_Build). 1:1 with rt_lights.glsl.
+	inline constexpr uint32_t MAX_RT_TRIANGLE_LIGHTS = 8192u;
+	inline constexpr uint32_t MAX_RT_LIGHTS = MAX_LIGHTS + MAX_RT_TRIANGLE_LIGHTS;
+	inline constexpr uint32_t RT_EMISSIVE_MAX_TASKS = 4096u;
+	inline constexpr uint32_t RT_EMISSIVE_HISTOGRAM_BINS = 64u;
+	inline constexpr uint32_t REGIR_MAX_CASCADES = 5u;
+	inline constexpr uint32_t REGIR_MAX_CELLS = WORLD_PROBE_COUNT;
+	inline constexpr uint32_t REGIR_MAX_SLOTS = 32u;
+	inline constexpr uint32_t REGIR_MAX_REGIONS = 160u;       // 5 cascades x (4 x 2 x 4) bricks of 4^3 cells
+	inline constexpr uint32_t REGIR_REGION_CAPACITY = 2048u;  // lights per region candidate list
+	inline constexpr uint32_t RT_LIGHT_KEY_TABLE_SIZE = 32768u; // light key -> list index, power of two
+	inline constexpr size_t   REGIR_LAYOUT_BYTES = REGIR_MAX_CASCADES * 16u + 16u;
+	static_assert((RT_LIGHT_KEY_TABLE_SIZE& (RT_LIGHT_KEY_TABLE_SIZE - 1u)) == 0u);
+	static_assert(RT_LIGHT_KEY_TABLE_SIZE >= 3u * (MAX_LIGHTS + MAX_RT_TRIANGLE_LIGHTS));
+	inline constexpr uint32_t RT_INSTANCE_STATE_WORDS = MAX_FRAME_INSTANCES_TOTAL / 16u; // 2 bits per instance
+	static_assert(MAX_FRAME_INSTANCES_TOTAL % 16u == 0u && RT_INSTANCE_STATE_WORDS == 62500u,
+		"rt_lights.glsl RT_INSTANCE_STATE_WORDS");
+
+	inline constexpr size_t RT_LIGHT_HEADER_BYTES = 6u * 16u + REGIR_MAX_CASCADES * 16u;
+	inline constexpr size_t RT_LIGHT_RECORD_BYTES = 80u;
+	inline constexpr size_t RT_LIGHT_BUFFER_BYTES =
+		RT_LIGHT_HEADER_BYTES
+		+ size_t(RT_EMISSIVE_HISTOGRAM_BINS) * sizeof(uint32_t)
+		+ size_t(RT_INSTANCE_STATE_WORDS) * sizeof(uint32_t)
+		+ size_t(RT_LIGHT_KEY_TABLE_SIZE) * 16u
+		+ 2u * REGIR_LAYOUT_BYTES
+		+ size_t(RT_EMISSIVE_MAX_TASKS) * 16u
+		+ size_t(MAX_RT_LIGHTS) * RT_LIGHT_RECORD_BYTES
+		+ size_t(MAX_RT_LIGHTS) * sizeof(float)
+		+ 2u * size_t(REGIR_MAX_CELLS) * REGIR_MAX_SLOTS * 16u
+		+ size_t(REGIR_MAX_REGIONS) * sizeof(uint32_t)
+		+ size_t(REGIR_MAX_REGIONS) * REGIR_REGION_CAPACITY * (sizeof(uint32_t) + sizeof(float));
+
+	// Bytes rt_light_build clears each frame: header, emissive histogram, per-instance emissive state,
+	// light key table. The grid layouts right after it must survive into the next frame.
+	inline constexpr size_t RT_LIGHT_CLEAR_BYTES =
+		RT_LIGHT_HEADER_BYTES
+		+ size_t(RT_EMISSIVE_HISTOGRAM_BINS) * sizeof(uint32_t)
+		+ size_t(RT_INSTANCE_STATE_WORDS) * sizeof(uint32_t)
+		+ size_t(RT_LIGHT_KEY_TABLE_SIZE) * 16u;
+
+	// Offsets checked against the SPIR-V of rt_lights.glsl RTLightBuffer (scalar layout).
+	static_assert(RT_LIGHT_CLEAR_BYTES == 774720u, "rt_lights.glsl: gridLayouts must start right after the cleared range");
+	static_assert(RT_LIGHT_BUFFER_BYTES == 14808448u, "rt_lights.glsl RTLightBuffer size");
+
+	static_assert(MAX_LIGHTS == 2048u, "rt_lights.glsl MAX_RT_ANALYTIC_LIGHTS");
+	static_assert(MAX_RT_LIGHTS % 1024u == 0u, "rt_light_cdf.comp runs 1024 threads");
+	static_assert(REGIR_MAX_REGIONS ==
+		WORLD_PROBE_CASCADE_COUNT * ((WORLD_PROBE_GRID_X + 3u) / 4u) * ((WORLD_PROBE_GRID_Y + 3u) / 4u) * ((WORLD_PROBE_GRID_Z + 3u) / 4u),
+		"rt_lights.glsl REGIR_MAX_REGIONS: one region per 4^3 cell brick of every cascade");
+	static_assert(RT_EMISSIVE_MAX_TASKS % 1024u == 0u, "rt_emissive_budget.comp runs 1024 threads");
+
 	inline constexpr uint32_t SHADOW_RECEIVER_MASK_MAX_CASCADES = 4u;
 	inline constexpr uint32_t SHADOW_RECEIVER_MASK_HEADER_WORDS = 4u;
 	inline constexpr uint32_t SHADOW_RECEIVER_MASK_CASCADE_WORDS = 128u * 128u + 21845u;
@@ -458,6 +510,7 @@ namespace RendererDefinitions
 	enum class Renderer_Pass
 	{
 		TlasBuild,
+		RTLightBuild,
 		OpacityMicromapBuild,
 		AtmosphereLUTUpdate,
 		AtmosphereSkyView,
@@ -636,6 +689,13 @@ namespace RendererDefinitions
 		GBufferDebug,
 
 		TlasInstances,
+		RTLightAnalytic,
+		RTEmissiveInstances,
+		RTEmissiveBudget,
+		RTEmissiveTriangles,
+		RTLightCdf,
+		ReGIRRegions,
+		ReGIRBuild,
 		OpacityMicromapBake,
 
 		RTRayArgs,
@@ -975,6 +1035,9 @@ namespace RendererDefinitions
 		RadianceHashKeys,
 		RadianceHashValues,
 
+		// Global, appended after the frame block (ABT indices stay stable)
+		RTLights,
+
 		Count
 	};
 
@@ -1161,9 +1224,16 @@ namespace RendererDefinitions
 		RTReflections,
 		RTReflectionHitDistance,
 
+		RTLightsDirect,
+		RTLightsEmissive,
+		EmissiveLightStatus,
+		ReGIRCells,
+		ReGIRLightMix,
+
 		Count
 	};
-	static_assert(static_cast<uint32_t>(DebugView::Count) == 23u, "Keep DBG_* constants in debug_views.glsl in sync");
+	static_assert(static_cast<uint32_t>(DebugView::Count) == 28u, "Keep DBG_* constants in debug_views.glsl in sync");
+	static_assert(static_cast<uint32_t>(DebugView::Count) <= 32u, "DebugViewBit packs views into 32 bits");
 
 	enum class DebugViewGroup : uint8_t
 	{
@@ -1173,6 +1243,7 @@ namespace RendererDefinitions
 		Shadows,
 		GlobalIllumination,
 		Reflections,
+		RTLights,
 	};
 
 	enum class DebugViewRequirement : uint8_t
@@ -1182,6 +1253,7 @@ namespace RendererDefinitions
 		RTShadows,
 		RTGI,
 		RTReflections,
+		RTLights,
 	};
 
 	enum class DebugViewDisplay : uint8_t
@@ -1190,6 +1262,7 @@ namespace RendererDefinitions
 		Radiance,
 		Distance,
 		Motion,
+		LightRadiance,
 	};
 
 	inline constexpr uint32_t DebugViewBit(DebugView v)
@@ -1211,7 +1284,12 @@ namespace RendererDefinitions
 		DebugViewBit(DebugView::RestirSampleCount) |
 		DebugViewBit(DebugView::RestirVirtualSamples) |
 		DebugViewBit(DebugView::RTReflections) |
-		DebugViewBit(DebugView::RTReflectionHitDistance);
+		DebugViewBit(DebugView::RTReflectionHitDistance) |
+		DebugViewBit(DebugView::RTLightsDirect) |
+		DebugViewBit(DebugView::RTLightsEmissive) |
+		DebugViewBit(DebugView::EmissiveLightStatus) |
+		DebugViewBit(DebugView::ReGIRCells) |
+		DebugViewBit(DebugView::ReGIRLightMix);
 
 	// Lit views that act like a final image: opaque lighting writes them into HDRScene and TAA
 	inline constexpr uint32_t DBG_CAPS_TEMPORAL_RESOLVE =
@@ -1275,6 +1353,12 @@ namespace RendererDefinitions
 
 		{ DebugView::RTReflections,              DebugViewGroup::Reflections,           DebugViewRequirement::RTReflections,      DebugViewDisplay::Radiance, "RT Reflections",     "Denoised reflected radiance, before material weighting." },
 		{ DebugView::RTReflectionHitDistance,    DebugViewGroup::Reflections,           DebugViewRequirement::RTReflections,      DebugViewDisplay::Distance, "Hit Distance",       "Denoised specular hit distance. Purple = miss." },
+
+		{ DebugView::RTLightsDirect,             DebugViewGroup::RTLights,              DebugViewRequirement::RTLights,           DebugViewDisplay::LightRadiance, "Light List Direct", "Unshadowed direct light from the RT light list at the primary surface, sampled like GI, probe and reflection hits." },
+		{ DebugView::RTLightsEmissive,           DebugViewGroup::RTLights,              DebugViewRequirement::RTLights,           DebugViewDisplay::LightRadiance, "Emissive Triangles", "Light List Direct restricted to emissive triangle lights." },
+		{ DebugView::EmissiveLightStatus,        DebugViewGroup::RTLights,              DebugViewRequirement::RTLights,           DebugViewDisplay::Direct,   "Emissive Status",    "Green = all triangles are lights, yellow = truncated by budget, red = below budget cutoff, purple = emissive but not gathered." },
+		{ DebugView::ReGIRCells,                 DebugViewGroup::RTLights,              DebugViewRequirement::RTLights,           DebugViewDisplay::Direct,   "ReGIR Cells",        "Grid cells by cascade (hue) with cell borders. Hatched = outside the grid." },
+		{ DebugView::ReGIRLightMix,              DebugViewGroup::RTLights,              DebugViewRequirement::RTLights,           DebugViewDisplay::Direct,   "ReGIR Light Mix",    "Mix of each cell's reservoir lights (stable hash colour per light), dimmed by empty slots." },
 	};
 	static_assert(sizeof(DEBUG_VIEW_TABLE) / sizeof(DEBUG_VIEW_TABLE[0]) == static_cast<size_t>(DebugView::Count), "DEBUG_VIEW_TABLE must list every DebugView");
 
@@ -1287,6 +1371,7 @@ namespace RendererDefinitions
 		case DebugViewGroup::Shadows:            return "Shadows";
 		case DebugViewGroup::GlobalIllumination: return "Global Illumination";
 		case DebugViewGroup::Reflections:        return "Reflections";
+		case DebugViewGroup::RTLights:           return "RT Lights";
 		default:                                 return "";
 		}
 	}

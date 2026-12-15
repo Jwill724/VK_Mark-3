@@ -162,6 +162,7 @@
     <ClCompile Include="src\renderer\rendergraph\passes\compute\FinalCompositePass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\GBufferDebugPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\GIShadowTracePass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\RTLightBuildPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\HDRSceneCompositePass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\HierarchicalDepthGenerationPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\InstanceCullPass.cpp" />
@@ -455,6 +456,16 @@
     <None Include="res\shaders\core\rt_ray_args.comp" />
     <None Include="res\shaders\core\rt_ray_sort_scatter.comp" />
     <None Include="res\shaders\core\tlas_instances.comp" />
+    <None Include="res\shaders\core\rt_light_analytic.comp" />
+    <None Include="res\shaders\core\rt_emissive_instances.comp" />
+    <None Include="res\shaders\core\rt_emissive_budget.comp" />
+    <None Include="res\shaders\core\rt_emissive_triangles.comp" />
+    <None Include="res\shaders\core\rt_light_cdf.comp" />
+    <None Include="res\shaders\core\regir_build.comp" />
+    <None Include="res\shaders\core\regir_regions.comp" />
+    <None Include="res\shaders\include\rt_lights.glsl" />
+    <None Include="res\shaders\include\rt_light_eval.glsl" />
+    <None Include="res\shaders\include\rt_light_build.glsl" />
     <None Include="res\shaders\core\transparent_cull.task" />
     <None Include="res\shaders\core\transparent_draw.mesh" />
     <None Include="res\shaders\core\transparent_forward.frag" />

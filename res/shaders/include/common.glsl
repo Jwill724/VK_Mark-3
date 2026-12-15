@@ -253,6 +253,9 @@ struct Material
 	uint metalRoughnessID;
 	uint normalID;
 	uint emissiveID;
+
+	uint transmissionID;
+	uint thicknessID;
 };
 
 struct Mesh

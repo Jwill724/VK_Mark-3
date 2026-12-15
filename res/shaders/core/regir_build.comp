@@ -1,0 +1,194 @@
+#version 460
+
+#extension GL_GOOGLE_include_directive : require
+
+// RT_Light_Build, stage 6: ReGIR. One lane per (cell, slot). Each slot is a RIS reservoir over
+// gridBuildCandidates lights drawn by power from the cell's region list (global CDF if the region
+// overflowed), resampled to power / distance^2 from the cell volume. Lights that cannot reach the
+// cell's lookup box (range, emitter facing, spot cone) get zero target; every light that can reach it
+// is in the region list with non-zero power, so shading-time resampling stays unbiased.
+// Temporal: last frame's reservoir for the same world cell and slot is merged in as one more
+// candidate, weighted by its M (capped at gridHistory x this frame's candidates). Its light is found
+// again by key, re-tested for reach and re-weighted with this frame's target; if it is gone or cannot
+// reach the cell, its M is dropped instead of darkening the slot.
+// Stored per slot: light index | M << 16, contribution weight (weightSum / (M * target)), light key.
+
+#include "../include/rt_light_build.glsl"
+
+layout(local_size_x = 64) in;
+
+// Target distance clamp, in cell spacings: keeps lights inside the cell from dominating every slot.
+const float REGIR_TARGET_MIN_DISTANCE = 0.25;
+
+void main()
+{
+	RTLightBuffer lightBuffer = getRTLightBuffer();
+	RTLightHeader header      = lightBuffer.header;
+
+	if (header.grid.w == 0u)
+		return;
+
+	uint slotIndex  = gl_GlobalInvocationID.x;
+	uint slotsTotal = header.grid.x * header.grid.z * header.grid.y;
+
+	if (slotIndex >= slotsTotal)
+		return;
+
+	uint cellGlobal = slotIndex / header.grid.y;
+	uint cascade    = cellGlobal / header.grid.z;
+	uint localCell  = cellGlobal % header.grid.z;
+
+	uvec3 dims = header.gridDims.xyz;
+	uvec3 cellCoord = uvec3(
+		localCell % dims.x,
+		(localCell / dims.x) % dims.y,
+		localCell / (dims.x * dims.y));
+
+	vec4  originSpacing = header.gridCascades[cascade];
+	float spacing       = originSpacing.w;
+	vec3  cellCenter    = originSpacing.xyz + vec3(cellCoord) * spacing;
+
+	vec3 lookupMin;
+	vec3 lookupMax;
+	rtGridLookupBox(cellCenter, spacing, lookupMin, lookupMax);
+
+	vec3  cellMin      = cellCenter - 0.5 * spacing;
+	vec3  cellMax      = cellCenter + 0.5 * spacing;
+	float minDistance  = REGIR_TARGET_MIN_DISTANCE * spacing;
+	float minDistance2 = minDistance * minDistance;
+
+	// Candidate source: this cell's region list, or the whole list if the region overflowed.
+	uint  lightCount  = header.counts.z;
+	uint  regionBase  = 0u;
+	uint  regionCount = 0u;
+	bool  useRegion   = false;
+	float sourcePower = lightBuffer.powerCdf[lightCount - 1u];
+
+	if (header.gridRegions.w > 0u)
+	{
+		uvec3 brickCoord  = cellCoord / REGIR_BRICK_CELLS;
+		uvec3 bricks      = header.gridRegions.xyz;
+		uint  regionIndex = cascade * header.gridRegions.w +
+			brickCoord.x + bricks.x * (brickCoord.y + bricks.y * brickCoord.z);
+
+		uint regionInfo = lightBuffer.regionInfo[regionIndex];
+
+		if ((regionInfo & REGIR_REGION_OVERFLOW) == 0u)
+		{
+			regionCount = regionInfo;
+			regionBase  = regionIndex * REGIR_REGION_CAPACITY;
+			useRegion   = true;
+
+			if (regionCount == 0u)
+			{
+				lightBuffer.gridSlots[header.gridDims.w * REGIR_SLOTS_PER_FRAME + slotIndex] =
+					uvec4(REGIR_SLOT_EMPTY, 0u, 0u, 0u);
+				return;
+			}
+
+			sourcePower = lightBuffer.regionCdf[regionBase + regionCount - 1u];
+		}
+	}
+
+	uint rngState = rtLightBuildHash(slotIndex ^ rtLightBuildHash(lp.frameIndex * 0x9E3779B9u));
+
+	uint  candidateCount = max(lp.gridBuildCandidates, 1u);
+	uint  selectedLight  = RT_LIGHT_INVALID;
+	uvec2 selectedKey    = uvec2(0u);
+	float selectedTarget = 0.0;
+	float weightSum      = 0.0;
+	uint  sampleCount    = candidateCount;
+
+	for (uint candidate = 0u; candidate < candidateCount; ++candidate)
+	{
+		float sampleTarget = rtLightBuildRandom(rngState) * sourcePower;
+
+		uint lightIndex = useRegion
+			? lightBuffer.regionLights[regionBase + rtRegionSampleCdf(lightBuffer, regionBase, regionCount, sampleTarget)]
+			: rtLightSampleCdf(lightBuffer, lightCount, sampleTarget);
+
+		RTLight light = lightBuffer.lights[lightIndex];
+
+		if (!rtLightReachesBox(light, lookupMin, lookupMax))
+			continue;
+
+		float distance2 = rtBoxDistance2(rtLightCenter(light), cellMin, cellMax);
+		float target    = light.power / max(distance2, minDistance2);
+		float sourcePdf = light.power / sourcePower;
+		float risWeight = target / sourcePdf;
+
+		weightSum += risWeight;
+
+		if (rtLightBuildRandom(rngState) * weightSum < risWeight)
+		{
+			selectedLight  = lightIndex;
+			selectedKey    = rtLightKey(light);
+			selectedTarget = target;
+		}
+	}
+
+	// Last frame's reservoir for this world cell and slot.
+	uint previousHalf = header.gridDims.w ^ 1u;
+
+	ReGIRLayout previousLayout = lightBuffer.gridLayouts[previousHalf];
+
+	bool historyUsable =
+		lp.gridHistory > 0u &&
+		previousLayout.info.w != 0u &&
+		previousLayout.info.x + 1u == lp.frameIndex &&
+		previousLayout.info.y == header.grid.x &&
+		previousLayout.info.z == header.grid.y &&
+		previousLayout.cascades[cascade].w == spacing;
+
+	if (historyUsable)
+	{
+		ivec3 previousCell = ivec3(floor((cellCenter - previousLayout.cascades[cascade].xyz) / spacing + 0.5));
+
+		if (all(greaterThanEqual(previousCell, ivec3(0))) && all(lessThan(previousCell, ivec3(dims))))
+		{
+			uint previousLocalCell = uint(previousCell.x + int(dims.x) * (previousCell.y + int(dims.y) * previousCell.z));
+			uint previousSlotIndex = ((cascade * header.grid.z + previousLocalCell) * header.grid.y) + slotIndex % header.grid.y;
+
+			uvec4 previousSlot = lightBuffer.gridSlots[previousHalf * REGIR_SLOTS_PER_FRAME + previousSlotIndex];
+
+			uint previousM = min(rtGridSlotM(previousSlot), lp.gridHistory * candidateCount);
+
+			if (rtGridSlotLight(previousSlot) != REGIR_SLOT_EMPTY && previousM > 0u)
+			{
+				uint lightIndex = rtLightKeyFind(lightBuffer, previousSlot.zw);
+
+				if (lightIndex != RT_LIGHT_INVALID)
+				{
+					RTLight light = lightBuffer.lights[lightIndex];
+
+					if (rtLightReachesBox(light, lookupMin, lookupMax))
+					{
+						float distance2 = rtBoxDistance2(rtLightCenter(light), cellMin, cellMax);
+						float target    = light.power / max(distance2, minDistance2);
+						float risWeight = target * rtGridSlotWeight(previousSlot) * float(previousM);
+
+						weightSum   += risWeight;
+						sampleCount += previousM;
+
+						if (risWeight > 0.0 && rtLightBuildRandom(rngState) * weightSum < risWeight)
+						{
+							selectedLight  = lightIndex;
+							selectedKey    = previousSlot.zw;
+							selectedTarget = target;
+						}
+					}
+				}
+			}
+		}
+	}
+
+	bool  selected           = selectedTarget > 0.0 && selectedLight != RT_LIGHT_INVALID;
+	float contributionWeight = selected
+		? weightSum / (float(sampleCount) * selectedTarget)
+		: 0.0;
+
+	lightBuffer.gridSlots[header.gridDims.w * REGIR_SLOTS_PER_FRAME + slotIndex] = uvec4(
+		selected ? (selectedLight | (min(sampleCount, 0xFFFFu) << 16u)) : REGIR_SLOT_EMPTY,
+		floatBitsToUint(contributionWeight),
+		selectedKey);
+}

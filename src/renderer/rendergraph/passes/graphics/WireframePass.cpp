@@ -20,6 +20,8 @@ static constexpr WireframeVariant kWireframeVariants[] =
 	  RP::WireframeMesh },
 	{ RD::VIS_SLOT_OPAQUE_MASKED,
 	  RP::WireframeMaskedMesh },
+	{ RD::VIS_SLOT_TRANSPARENT,
+	  RP::WireframeMaskedMesh },
 };
 
 void RegisterWireframePass(RenderGraph& graph)

@@ -26,9 +26,11 @@ layout(location = 7) flat in uint inMaterialID;
 layout(location = 8) flat in uint inBHasNormalMap;
 layout(location = 9) in vec4 inCurrClip;
 layout(location = 10) in vec4 inPrevClip;
+layout(location = 11) flat in uint  inInstanceFlags;
+layout(location = 12) flat in float inWorldScale;
 
 layout(location = 0) out vec4 outAccum;
-layout(location = 1) out vec4 outReveal;    // 1 - transmittance per channel; blend multiplies dst by transmittance
+layout(location = 1) out vec4 outReveal;    // rgb: 1 - transmittance, a: coverage; blend multiplies dst by (1 - src)
 layout(location = 2) out vec2 outVelocity;
 
 layout(push_constant) uniform ForwardPush
@@ -44,8 +46,40 @@ layout(push_constant) uniform ForwardPush
 	uint flashlightCookieTexID;
 } pc;
 
+// Matches rtShadowPush defaults (FrameResources.cpp).
+const float TRANSPARENT_SUN_RAY_TMIN        = 0.001;
+const float TRANSPARENT_SUN_RAY_TMAX        = 100.0;
+const float TRANSPARENT_SUN_NORMAL_BIAS     = 0.03;
+const float TRANSPARENT_SUN_DISTANCE_BIAS   = 1e-4;
+const float TRANSPARENT_SUN_MIP_BIAS        = 1.0;
+
+// The SIGMA target holds the shadow of the opaque surface BEHIND this fragment. Reading it made glass
+// inherit the shadow of whatever it was in front of, so transparents trace their own ray.
+float traceTransparentSunVisibility(vec3 worldPos, vec3 geometricNormalWS, vec3 sunDirection, vec2 sunNoise, float viewDistance)
+{
+	vec3 offsetNormal = dot(geometricNormalWS, sunDirection) >= 0.0
+		? geometricNormalWS
+		: -geometricNormalWS;
+
+	vec3 origin = worldPos + offsetNormal *
+		(TRANSPARENT_SUN_NORMAL_BIAS + viewDistance * TRANSPARENT_SUN_DISTANCE_BIAS);
+
+	vec3 rayDirection = rtSampleSunCone(sunDirection, TAN_SUN_ANGULAR_RADIUS, sunNoise);
+
+	float hitDistance = rtShadowFirstHit(
+		origin, rayDirection,
+		TRANSPARENT_SUN_RAY_TMIN, TRANSPARENT_SUN_RAY_TMAX,
+		TRANSPARENT_SUN_MIP_BIAS);
+
+	return hitDistance >= NRD_FP16_MAX ? 1.0 : 0.0;
+}
+
 void main()
 {
+	// Closed volumes carry their full path length in the thickness term; back faces would attenuate twice.
+	if (!gl_FrontFacing && (inInstanceFlags & DOUBLE_SIDED) == 0u)
+		discard;
+
 	Material mat = getMaterialBuffer().materials[inMaterialID];
 	SceneData scene = getSceneData();
 	const vec4 base = SampleTextureBiasTAA(mat.albedoID, inUV) * mat.colorFactor;
@@ -87,20 +121,24 @@ void main()
 
 	WPLighting wp = sampleWorldProbesCachedSurface(inWorldPos, N, geometricNormalWS);
 	float probeCoverage = wp.valid ? saturate(wp.coverage) : 0.0;
-	vec3 irradiance = wp.sky * (PI * probeCoverage);
+
+	// Probe sky + bounce are E / PI, the same quantity RTGI resolves for opaque pixels, so they go through
+	// the same giRadiance slot with the same giIntensity. Outside the cache, fall back to the open sky
+	// the fog path uses rather than to black.
+	vec3 fallbackSky = max(getWPSpatialCacheInfo().fallbackSky.rgb, vec3(0.0));
+	vec3 probeSky    = wp.valid ? max(wp.sky, vec3(0.0)) : vec3(0.0);
+	vec3 probeBounce = wp.valid ? max(wp.bounce, vec3(0.0)) : vec3(0.0);
+
+	vec3 indirectSky = mix(fallbackSky, probeSky, probeCoverage);
+	vec3 giRadiance  = (indirectSky + probeBounce * probeCoverage) * pc.giIntensity;
 
 	vec3 R = reflect(-surf.V, N);
 
 	float horizon = saturate(
 		1.0 + dot(R, geometricNormalWS));
 
-	float skyVis =
-		saturate(wp.skyVisibility) *
-		probeCoverage *
-		horizon * horizon;
-
-	// Cached RT probe bounce; no screen-space lookup on transparent surfaces.
-	vec3 cachedGI = wp.bounce * (probeCoverage * pc.giIntensity);
+	float skyVisibility = mix(1.0, saturate(wp.skyVisibility), probeCoverage);
+	float skyVis = skyVisibility * horizon * horizon;
 
 	float sunShadow = 1.0;
 	if (DBG(enableShadows))
@@ -113,9 +151,10 @@ void main()
 			float rtShadow = 1.0;
 			if (rtWeight > 0.0)
 			{
-				vec4 shadowTranslucency = SIGMA_BackEnd_UnpackShadowTranslucency(
-					SampleTextureFetch(scene.renderTargetIDs.rtShadowDenoisedID, ivec2(fragCoord), 0));
-				rtShadow = mix(shadowTranslucency.y, 1.0, shadowTranslucency.x);
+				rtShadow = traceTransparentSunVisibility(
+					inWorldPos, geometricNormalWS, L,
+					sunShadowNoise(fragCoord, scene.temporal.x, pc.shadowSTBNID, false),
+					viewDepth);
 			}
 
 			float rasterShadow = 1.0;
@@ -195,7 +234,12 @@ void main()
 
 	vec3 ambientDiffuse;
 	vec3 ambientSpecular;
-	evaluateAmbient(ambientDiffuse, ambientSpecular, surf, irradiance, cachedGI, skyVis, vec4(0.0));
+	evaluateAmbient(ambientDiffuse, ambientSpecular, surf, vec3(0.0), giRadiance, skyVis, vec4(0.0));
+
+	// Where the sky is occluded the reflection takes the same incident light the opaque path uses for
+	// lobes RT reflections do not cover, instead of going black.
+	vec3 specularMaterial = (surf.F0 * surf.brdf.x + surf.brdf.y) * surf.multiScatter;
+	ambientSpecular += giRadiance * specularMaterial * (1.0 - skyVis);
 
 	diffuseLight  += ambientDiffuse;
 	specularLight += ambientSpecular;
@@ -205,9 +249,14 @@ void main()
 	// by the base color and the volume attenuation and reduced by the reflected Fresnel share.
 	// Reflection is never scaled by transmission: glass keeps its full specular on top.
 	// Background blur for rough transmission is not modelled (no refraction lookup in WBOIT).
-	float transmission = mat.shadingModel == SHADING_MODEL_TRANSMISSION
-		? saturate(mat.transmissionFactor)
-		: 0.0;
+	float transmission = 0.0;
+
+	if (mat.shadingModel == SHADING_MODEL_TRANSMISSION)
+	{
+		transmission = saturate(
+			mat.transmissionFactor *
+			SampleTextureBiasTAA(mat.transmissionID, inUV).r);
+	}
 
 	vec3 fresnel = F_SchlickRoughness(surf.F0, surf.NdotV, surf.rough);
 
@@ -215,9 +264,15 @@ void main()
 
 	if (transmission > 0.0 && mat.attenuationDistance > 0.0)
 	{
+		// KHR_materials_volume: thickness is in mesh space (G channel), so it scales with the instance.
+		float thicknessWS =
+			mat.thicknessFactor *
+			SampleTextureBiasTAA(mat.thicknessID, inUV).g *
+			inWorldScale;
+
 		throughTint *= pow(
 			max(mat.attenuationColor, vec3(1e-4)),
-			vec3(mat.thicknessFactor / mat.attenuationDistance));
+			vec3(thicknessWS / mat.attenuationDistance));
 	}
 
 	vec3 surfaceTransmittance = transmission * throughTint * (vec3(1.0) - fresnel);
@@ -242,7 +297,8 @@ void main()
 	float w = weightCoverage * clamp(0.03 / (1e-5 + pow(z / pc.oitDepthScale, 4.0)), 1e-2, 3e3);
 
 	outAccum  = vec4(premultiplied, coverage) * w;
-	outReveal = vec4(vec3(1.0) - transmittance, 0.0);
+	// rgb blends to the per-channel transmittance product, a to the scalar product of (1 - coverage).
+	outReveal = vec4(vec3(1.0) - transmittance, coverage);
 
 	vec2 currNdc = inCurrClip.xy / inCurrClip.w;
 	vec2 prevNdc = inPrevClip.xy / inPrevClip.w;

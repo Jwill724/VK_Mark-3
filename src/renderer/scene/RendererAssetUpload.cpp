@@ -463,6 +463,8 @@ void Renderer::BatchUploadMaterials(
 			mat.metalRoughnessID = resolve(desc.metalRoughTexIdx, RD::Renderer_Texture::White);
 			mat.normalID = resolve(desc.normalTexIdx, RD::Renderer_Texture::Normal);
 			mat.emissiveID = resolve(desc.emissiveTexIdx, RD::Renderer_Texture::White);
+			mat.transmissionID = resolve(desc.transmissionTexIdx, RD::Renderer_Texture::White);
+			mat.thicknessID = resolve(desc.thicknessTexIdx, RD::Renderer_Texture::White);
 			mat.colorFactor = desc.colorFactor;
 			mat.metalRoughFactors = desc.metalRoughFactors;
 			mat.emissiveColor = desc.emissiveColor;

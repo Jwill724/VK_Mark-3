@@ -65,16 +65,18 @@ void main()
 	else
 		current = imageLoad(hdrSceneComposite, coord);
 
-	float reveal = clamp(texelFetch(transparentRevealage, coord, 0).r, 0.0, 1.0);
+	// rgb: per-channel transmittance of every layer, a: scalar product of (1 - coverage) that WBOIT normalizes by.
+	// Using only .r for both untinted the background (grey) and mis-scaled the transparent layer.
+	vec4 reveal = clamp(texelFetch(transparentRevealage, coord, 0), vec4(0.0), vec4(1.0));
 
-	if (reveal < 0.9999)
+	if (reveal.a < 0.9999 || any(lessThan(reveal.rgb, vec3(0.9999))))
 	{
 		vec4 accum = texelFetch(transparentAccum, coord, 0);
 
 		vec3 transparentColor = accum.rgb / max(accum.a, 1e-5);
 
-		current.rgb = transparentColor * (1.0 - reveal) + current.rgb * reveal;
-		current.a *= reveal;
+		current.rgb = transparentColor * (1.0 - reveal.a) + current.rgb * reveal.rgb;
+		current.a *= reveal.a;
 	}
 
 	if (pc.fogEnabled != 0u)

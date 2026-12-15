@@ -362,14 +362,9 @@ bool ImportGltf(const std::filesystem::path& file, const ImportOptions& opts, So
 
 		desc.ior = mat.ior;
 
+		// specularTexture is not resolved: it used to overwrite the metal/rough slot.
 		if (mat.specular)
-		{
 			desc.specularFactor = mat.specular->specularFactor;
-
-			if (mat.specular->specularTexture.has_value())
-				resolve(*mat.specular->specularTexture,
-					desc.metalRoughTexIdx, desc.metalRoughSampIdx);
-		}
 
 		if (mat.volume)
 		{
@@ -378,6 +373,9 @@ bool ImportGltf(const std::filesystem::path& file, const ImportOptions& opts, So
 			desc.attenuationDistance = std::isfinite(mat.volume->attenuationDistance)
 				? mat.volume->attenuationDistance
 				: 0.0f;
+
+			if (mat.volume->thicknessTexture.has_value())
+				resolve(*mat.volume->thicknessTexture, desc.thicknessTexIdx, desc.thicknessSampIdx);
 		}
 
 		if (mat.clearcoat && mat.clearcoat->clearcoatFactor > 0.0f)
@@ -397,6 +395,9 @@ bool ImportGltf(const std::filesystem::path& file, const ImportOptions& opts, So
 			desc.shadingModel = SHADING_MODEL_TRANSMISSION;
 			desc.transmissionFactor = mat.transmission->transmissionFactor;
 			desc.flags |= MATERIAL_FLAG_TRANSMISSIVE;
+
+			if (mat.transmission->transmissionTexture.has_value())
+				resolve(*mat.transmission->transmissionTexture, desc.transmissionTexIdx, desc.transmissionSampIdx);
 
 			// Transmission needs the background, so it shades in the WBOIT pass whatever the
 			// alpha mode. Alpha-tested transmissive materials stay on the masked opaque path.

@@ -57,6 +57,11 @@ struct MaterialDesc
 	uint32_t emissiveTexIdx = UINT32_MAX;
 	uint32_t emissiveSampIdx = UINT32_MAX;
 
+	uint32_t transmissionTexIdx = UINT32_MAX;
+	uint32_t transmissionSampIdx = UINT32_MAX;
+	uint32_t thicknessTexIdx = UINT32_MAX;
+	uint32_t thicknessSampIdx = UINT32_MAX;
+
 	glm::vec4  colorFactor = { 1, 1, 1, 1 };
 	glm::vec2  metalRoughFactors = { 0, 1 };
 	glm::vec3  emissiveColor = { 0, 0, 0 };

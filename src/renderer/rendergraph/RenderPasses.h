@@ -91,6 +91,8 @@ void RegisterRTGISpatialPass(RenderGraph& graph);
 
 void RegisterRTGIHashGatherPass(RenderGraph& graph);
 
+void RegisterRTLightBuildPass(RenderGraph& graph);
+
 //void RegisterSSGIPass(RenderGraph& graph);
 
 void RegisterContactShadowsPass(RenderGraph& graph);

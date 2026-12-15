@@ -25,6 +25,9 @@ layout(push_constant) uniform BloomPush
 	uint  flags;
 	float bloomThreshold;
 	float bloomKnee;
+	float bloomAreaCeiling;
+	uint  bloomAreaStartMip;
+	uint  mipLevel;
 } pc;
 
 vec3 Sanitize(vec3 c)
@@ -68,6 +71,26 @@ float GeometryCoverage(vec2 uv, vec2 t)
 	return dot(hits, vec4(1.0)) * (1.0 / 16.0);
 }
 
+// Each mip texel is the mean bloom energy over a 2^mip footprint. Compact sources
+// (emissives, sun/moon disc) dilute by ~4x per level, broad over-exposed regions
+// (daylight through a door, skyline from an interior) stay saturated. A luminance
+// shoulder on deep mips therefore only bites on large bright areas.
+vec3 AreaLimit(vec3 color)
+{
+	float startMip = float(pc.bloomAreaStartMip);
+	float mipLevel = float(pc.mipLevel);
+
+	float strength = clamp((mipLevel - startMip + 1.0) * 0.5, 0.0, 1.0);
+	if (strength <= 0.0)
+		return color;
+
+	float ceiling = max(pc.bloomAreaCeiling, 1e-3);
+	float lum     = luminance(color);
+
+	vec3 limited = color * (ceiling / (ceiling + lum));
+	return mix(color, limited, strength);
+}
+
 void main()
 {
 	ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
@@ -80,8 +103,6 @@ void main()
 
 	bool first = (pc.flags & BLOOM_FIRST_DOWNSAMPLE_BIT) != 0u;
 
-	// Sky only blooms well above the geometry threshold (sun disc + aureole core).
-	// The sun is temporally stable, so sky texels get a looser firefly clamp.
 	vec2  jitterUV = vec2(scene.temporalJitter.x, -scene.temporalJitter.y) * 0.5;
 	float coverage = first ? GeometryCoverage(uv + jitterUV, t) : 1.0;
 
@@ -129,6 +150,8 @@ void main()
 		result += (b + d + f + h) * 0.0625;
 		result += (j + k + l + m) * 0.125;
 	}
+
+	result = AreaLimit(result);
 
 	imageStore(u_dst, coord, vec4(result, 1.0));
 }

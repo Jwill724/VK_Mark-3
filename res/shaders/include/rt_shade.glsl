@@ -6,18 +6,11 @@
 #include "lighting.glsl"
 #include "rt_params.glsl"
 #include "gi_shadow.glsl"
+#include "rt_light_eval.glsl"
 
 float rtMaxComp(vec3 v)
 {
 	return max(v.r, max(v.g, v.b));
-}
-
-float rtRandom(inout uint state)
-{
-	state = state * 747796405u + 2891336453u;
-	uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-	word = (word >> 22u) ^ word;
-	return float(word >> 8u) / 16777216.0;
 }
 
 vec3 rtCosineLocal(vec2 xi)
@@ -64,9 +57,10 @@ float rtVisibleGI(vec3 origin, vec3 direction, float tMin, float tMax)
 // === Local light RIS ===
 // =========================
 
-// Resampled importance sampling over the active light list with one shadow ray for the
-// selected light. Contributions below shadowSkipLuminance (exposed, after contributionScale)
-// skip the shadow ray and return unshadowed.
+// RIS over the RT light list with one shadow ray for the selected sample. Inside the world probe
+// clipmap candidates come from the ReGIR cell around a jittered hit position (source weight = the
+// cell reservoir's contribution weight); outside it they come from the power CDF (1 / pdf).
+// Contributions below shadowSkipLuminance (exposed, after contributionScale) skip the shadow ray.
 vec3 rtSampleLocalLights(
 	Surface hs,
 	uint candidateCount,
@@ -77,76 +71,102 @@ vec3 rtSampleLocalLights(
 	float shadowSkipLuminance,
 	inout uint rngState)
 {
-	SceneData    sd    = getSceneData();
-	DebugToggles debug = getDebugToggles();
-
-	uint lightCount = debug.activeLightCount;
-
-	if (lightCount == 0u || candidateCount == 0u)
+	if (candidateCount == 0u)
 		return vec3(0.0);
 
-	LightBuffer lightBuf = getLightBuffer();
+	RTLightBuffer lightBuffer = getRTLightBuffer();
+	RTLightHeader header      = lightBuffer.header;
 
-	vec3  selectedRadiance = vec3(0.0);
-	vec3  selectedPosition = vec3(0.0);
-	float selectedRadius   = 0.0;
-	float selectedTarget   = 0.0;
-	float weightSum        = 0.0;
+	uint lightCount = header.counts.z;
+
+	if (lightCount == 0u)
+		return vec3(0.0);
+
+	float totalPower = lightBuffer.powerCdf[lightCount - 1u];
+
+	if (!(totalPower > 0.0) || isinf(totalPower))
+		return vec3(0.0);
+
+	SceneData sd = getSceneData();
+
+	uint gridCascade = 0u;
+	bool useGrid     = rtGridCascade(header, hs.worldPos, gridCascade);
+
+	float gridSpacing = header.gridCascades[gridCascade].w;
+	uint  gridSlots   = max(header.grid.y, 1u);
+
+	vec3  selectedRadiance     = vec3(0.0);
+	vec3  selectedShadowTarget = vec3(0.0);
+	float selectedShadowStop   = 0.0;
+	float selectedTarget       = 0.0;
+	float weightSum            = 0.0;
 
 	for (uint candidate = 0u; candidate < candidateCount; ++candidate)
 	{
-		uint lightIndex = min(
-			uint(rtRandom(rngState) * float(lightCount)),
-			lightCount - 1u);
+		uint  lightIndex   = RT_LIGHT_INVALID;
+		float sourceWeight = 0.0;
 
-		LocalLight light = lightBuf.lights[lightIndex];
-
-		if ((light.flags & (LIGHT_FLAG_FLASHLIGHT_OFF | LIGHT_FLAG_MASK_ONLY)) != 0u) continue;
-
-		vec3 toLight = light.position - hs.worldPos;
-		if (dot(toLight, toLight) > light.radius * light.radius) continue;
-
-		LightSample ls = evaluateLocalLight(light, hs, sd.cameraPos.xyz);
-		if (ls.NdotL <= 0.0) continue;
-
-		vec3 candidateRadiance = includeSpecular
-			? ls.diffuse + ls.specular
-			: ls.diffuse;
-
-		float target = dot(candidateRadiance, vec3(0.2126, 0.7152, 0.0722));
-		if (target <= 0.0) continue;
-
-		weightSum += target;
-
-		if (rtRandom(rngState) * weightSum < target)
+		if (useGrid)
 		{
-			selectedRadiance = candidateRadiance;
-			selectedPosition = light.position;
-			selectedRadius   = light.sourceRadius;
-			selectedTarget   = target;
+			vec3 jitter = (vec3(rtRandom(rngState), rtRandom(rngState), rtRandom(rngState)) - 0.5) * gridSpacing;
+
+			uint cellBase = rtGridCellBase(header, gridCascade, hs.worldPos + jitter);
+			uint slot     = min(uint(rtRandom(rngState) * float(gridSlots)), gridSlots - 1u);
+
+			uvec4 entry = rtGridLoadSlot(lightBuffer, header, cellBase + slot);
+
+			lightIndex   = rtGridSlotLight(entry);
+			sourceWeight = rtGridSlotWeight(entry);
+		}
+		else
+		{
+			lightIndex = rtLightSampleCdf(lightBuffer, lightCount, rtRandom(rngState) * totalPower);
+
+			float power = lightBuffer.lights[lightIndex].power;
+			sourceWeight = power > 0.0 ? totalPower / power : 0.0;
+		}
+
+		if (lightIndex >= lightCount || sourceWeight <= 0.0)
+			continue;
+
+		RTLight     light = lightBuffer.lights[lightIndex];
+		RTLightEval eval  = rtEvaluateLight(light, hs, includeSpecular, sd.cameraPos.xyz, rngState);
+
+		float target = rtLuminance(eval.radiance);
+
+		if (target <= 0.0)
+			continue;
+
+		float risWeight = target * sourceWeight;
+		weightSum += risWeight;
+
+		if (rtRandom(rngState) * weightSum < risWeight)
+		{
+			selectedRadiance     = eval.radiance;
+			selectedShadowTarget = eval.shadowTarget;
+			selectedShadowStop   = eval.shadowStop;
+			selectedTarget       = target;
 		}
 	}
 
 	if (selectedTarget <= 0.0)
 		return vec3(0.0);
 
-	vec3 estimate = selectedRadiance *
-		(weightSum * float(lightCount) / (selectedTarget * float(candidateCount)));
+	vec3 estimate = selectedRadiance * (weightSum / (selectedTarget * float(candidateCount)));
 
-	float visibleLuminance =
-		dot(estimate, vec3(0.2126, 0.7152, 0.0722)) * contributionScale;
+	float visibleLuminance = rtLuminance(estimate) * contributionScale;
 
 	if (visibleLuminance < shadowSkipLuminance)
 		return estimate;
 
-	vec3  toSelected       = selectedPosition - shadowOrigin;
+	vec3  toSelected       = selectedShadowTarget - shadowOrigin;
 	float selectedDistance = length(toSelected);
 
 	float visibility = rtVisibleGI(
 		shadowOrigin,
 		toSelected / max(selectedDistance, 1e-6),
 		shadowTMin,
-		max(selectedDistance - max(selectedRadius, 0.01), shadowTMin));
+		max(selectedDistance - selectedShadowStop, shadowTMin));
 
 	return estimate * visibility;
 }

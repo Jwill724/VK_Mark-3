@@ -13,6 +13,7 @@
 #include "../include/denoised_signals.glsl"
 #include "../include/tonemap.glsl"
 #include "../include/debug_views.glsl"
+#include "../include/rt_light_eval.glsl"
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -34,6 +35,11 @@ layout(push_constant) uniform DebugViewPush
 	uint  restirAuxID;
 	float hitDistanceRange;
 	float motionFullScalePixels;
+
+	uint  brdfID;
+	uint  lightSamples;
+	uint  lightCandidates;
+	uint  pad0;
 } pc;
 
 const float REFLECT_HIT_INFINITE_NORM = 0.99;
@@ -161,6 +167,229 @@ vec3 giShadowTilesOverlay(
 	color = mix(color, vec3(1.0), borderMask * 0.85);
 
 	return sRGBToLinear(color);
+}
+
+// ===================
+// === RT lights ===
+// ===================
+
+bool rtLightsAvailable(DebugToggles debug)
+{
+	return debug.activeRTInstances > 0u;
+}
+
+vec3 debugShadeFacing(vec3 color, DebugSurface surface)
+{
+	return color * (0.35 + 0.65 * saturate(dot(surface.N, surface.V)));
+}
+
+// One colour per emitter, stable across frames: every triangle of an emissive instance shares its
+// instance's colour, analytic lights get their own.
+vec3 debugRTLightColor(RTLight light)
+{
+	uint key = light.type == RT_LIGHT_TYPE_TRIANGLE
+		? light.stableID * 7919u + 1u
+		: light.stableID * 31u + 0x80000000u;
+
+	return debugHashColor(key);
+}
+
+float debugReGIRBorder(RTLightHeader header, uint cascade, vec3 worldPos, float viewDepth)
+{
+	float spacing      = header.gridCascades[cascade].w;
+	vec3  gridPosition = (worldPos - header.gridCascades[cascade].xyz) / spacing + 0.5;
+	vec3  cellFraction = fract(gridPosition);
+	vec3  borderDist   = min(cellFraction, 1.0 - cellFraction) * spacing;
+
+	float lineWidth = max(spacing * 0.02, viewDepth * 0.0015);
+
+	return 1.0 - smoothstep(0.0, lineWidth, min(borderDist.x, min(borderDist.y, borderDist.z)));
+}
+
+// Unshadowed outgoing radiance at the primary surface from the RT light list, using the same
+// candidate sources and RIS estimator as GI, probe and reflection hits (averaged over lightSamples).
+// Triangles-only keeps the shared candidates and zeroes the target of every other light type,
+// which still estimates the triangle share without bias.
+vec3 debugRTLightsDirect(SceneData scene, DebugSurface surface, uint instanceID, ivec2 px, bool trianglesOnly)
+{
+	RTLightBuffer lightBuffer = getRTLightBuffer();
+	RTLightHeader header      = lightBuffer.header;
+
+	uint lightCount = header.counts.z;
+
+	if (lightCount == 0u)
+		return vec3(0.0);
+
+	float totalPower = lightBuffer.powerCdf[lightCount - 1u];
+
+	if (!(totalPower > 0.0) || isinf(totalPower))
+		return vec3(0.0);
+
+	InstanceInput instance = getInstanceInputBuffer().instanceInputs[instanceID];
+	Material      material = getMaterialBuffer().materials[instance.materialID];
+
+	Surface hs = makeSurface(
+		surface.worldPos, surface.N, scene.cameraPos.xyz,
+		surface.albedo, surface.metal, surface.rough, material, pc.brdfID);
+
+	uint rngState =
+		wpHash(uint(px.x) * 1973u + uint(px.y) * 9277u) ^
+		wpHash(scene.temporal.x * 26699u + 0x6A09E667u);
+
+	uint gridCascade = 0u;
+	bool useGrid     = rtGridCascade(header, hs.worldPos, gridCascade);
+
+	float gridSpacing = header.gridCascades[gridCascade].w;
+	uint  gridSlots   = max(header.grid.y, 1u);
+
+	uint sampleCount    = clamp(pc.lightSamples, 1u, 64u);
+	uint candidateCount = clamp(pc.lightCandidates, 1u, 64u);
+
+	vec3 radianceSum = vec3(0.0);
+
+	for (uint sampleIndex = 0u; sampleIndex < sampleCount; ++sampleIndex)
+	{
+		vec3  selectedRadiance = vec3(0.0);
+		float selectedTarget   = 0.0;
+		float weightSum        = 0.0;
+
+		for (uint candidate = 0u; candidate < candidateCount; ++candidate)
+		{
+			uint  lightIndex   = RT_LIGHT_INVALID;
+			float sourceWeight = 0.0;
+
+			if (useGrid)
+			{
+				vec3 jitter = (vec3(rtRandom(rngState), rtRandom(rngState), rtRandom(rngState)) - 0.5) * gridSpacing;
+
+				uint cellBase = rtGridCellBase(header, gridCascade, hs.worldPos + jitter);
+				uint slot     = min(uint(rtRandom(rngState) * float(gridSlots)), gridSlots - 1u);
+
+				uvec4 entry = rtGridLoadSlot(lightBuffer, header, cellBase + slot);
+
+				lightIndex   = rtGridSlotLight(entry);
+				sourceWeight = rtGridSlotWeight(entry);
+			}
+			else
+			{
+				lightIndex = rtLightSampleCdf(lightBuffer, lightCount, rtRandom(rngState) * totalPower);
+
+				float power = lightBuffer.lights[lightIndex].power;
+				sourceWeight = power > 0.0 ? totalPower / power : 0.0;
+			}
+
+			if (lightIndex >= lightCount || sourceWeight <= 0.0)
+				continue;
+
+			RTLight light = lightBuffer.lights[lightIndex];
+
+			if (trianglesOnly && light.type != RT_LIGHT_TYPE_TRIANGLE)
+				continue;
+
+			RTLightEval eval = rtEvaluateLight(light, hs, true, scene.cameraPos.xyz, rngState);
+
+			float target = rtLuminance(eval.radiance);
+
+			if (target <= 0.0)
+				continue;
+
+			float risWeight = target * sourceWeight;
+			weightSum += risWeight;
+
+			if (rtRandom(rngState) * weightSum < risWeight)
+			{
+				selectedRadiance = eval.radiance;
+				selectedTarget   = target;
+			}
+		}
+
+		if (selectedTarget > 0.0)
+			radianceSum += selectedRadiance * (weightSum / (selectedTarget * float(candidateCount)));
+	}
+
+	return radianceSum / float(sampleCount) * getPreExposure();
+}
+
+vec3 debugEmissiveLightStatus(DebugSurface surface, uint instanceID)
+{
+	InstanceInput instance = getInstanceInputBuffer().instanceInputs[instanceID];
+	Material      material = getMaterialBuffer().materials[instance.materialID];
+
+	bool emissive = rtLuminance(material.emissiveColor) * material.emissiveStrength > 0.0;
+
+	uint state = rtInstanceEmissiveState(getRTLightBuffer(), instanceID);
+
+	vec3 color = vec3(rtLuminance(surface.albedo) * 0.3);
+
+	if (state == RT_EMISSIVE_STATE_ACCEPTED)
+		color = vec3(0.1, 0.9, 0.2);
+	else if (state == RT_EMISSIVE_STATE_PARTIAL)
+		color = vec3(1.0, 0.8, 0.1);
+	else if (state == RT_EMISSIVE_STATE_REJECTED)
+		color = vec3(1.0, 0.15, 0.1);
+	else if (emissive)
+		color = vec3(0.8, 0.1, 0.9);
+
+	return sRGBToLinear(debugShadeFacing(color, surface));
+}
+
+vec3 debugReGIRCells(ivec2 px, DebugSurface surface)
+{
+	RTLightHeader header = getRTLightBuffer().header;
+
+	uint cascade = 0u;
+
+	if (!rtGridCascade(header, surface.worldPos, cascade))
+		return debugUnavailable(px) * 0.5;
+
+	uint cellIndex = rtGridCellBase(header, cascade, surface.worldPos) / max(header.grid.y, 1u);
+
+	vec3 cascadeColor = debugHueColor(float(cascade) / float(REGIR_MAX_CASCADES));
+	vec3 cellColor    = mix(cascadeColor, debugHashColor(cellIndex), 0.35);
+
+	float border = debugReGIRBorder(header, cascade, surface.worldPos, surface.viewDepth);
+
+	return sRGBToLinear(mix(debugShadeFacing(cellColor, surface), vec3(1.0), border * 0.8));
+}
+
+// Each emitter gets a stable hash colour; a cell shows the mix of its slots, dimmed by the share
+// of slots that hold a light.
+vec3 debugReGIRLightMix(ivec2 px, DebugSurface surface)
+{
+	RTLightBuffer lightBuffer = getRTLightBuffer();
+	RTLightHeader header      = lightBuffer.header;
+
+	uint cascade = 0u;
+
+	if (!rtGridCascade(header, surface.worldPos, cascade))
+		return debugUnavailable(px) * 0.5;
+
+	uint cellBase   = rtGridCellBase(header, cascade, surface.worldPos);
+	uint slotCount  = max(header.grid.y, 1u);
+	uint lightCount = header.counts.z;
+
+	vec3 colorSum   = vec3(0.0);
+	uint validSlots = 0u;
+
+	for (uint slot = 0u; slot < slotCount; ++slot)
+	{
+		uint slotLight = rtGridSlotLight(rtGridLoadSlot(lightBuffer, header, cellBase + slot));
+
+		if (slotLight >= lightCount)
+			continue;
+
+		colorSum += debugRTLightColor(lightBuffer.lights[slotLight]);
+		++validSlots;
+	}
+
+	float occupancy = float(validSlots) / float(slotCount);
+	vec3  cellColor = validSlots > 0u ? colorSum / float(validSlots) : vec3(0.0);
+
+	cellColor *= 0.2 + 0.8 * occupancy;
+
+	float border = debugReGIRBorder(header, cascade, surface.worldPos, surface.viewDepth);
+
+	return sRGBToLinear(mix(debugShadeFacing(cellColor, surface), vec3(1.0), border * 0.35));
 }
 
 void main()
@@ -373,6 +602,49 @@ void main()
 					normHitDist, surface.viewDepth, NRD_HIT_DIST_PARAMS, surface.rough);
 
 				result = debugHeatColor(hitDistance / max(pc.hitDistanceRange, 1e-3));
+				break;
+			}
+
+			// ------------------------------------------------------------ RT lights
+			case DBG_RT_LIGHTS_DIRECT:
+			case DBG_RT_LIGHTS_EMISSIVE:
+			{
+				if (!rtLightsAvailable(debug))
+				{
+					result = debugUnavailable(px);
+					break;
+				}
+
+				result = debugDisplayRadiance(debugRTLightsDirect(
+					scene, surface, visInstanceID(ids.x), px,
+					debug.debugView == DBG_RT_LIGHTS_EMISSIVE));
+				break;
+			}
+
+			case DBG_EMISSIVE_LIGHT_STATUS:
+			{
+				if (!rtLightsAvailable(debug))
+				{
+					result = debugUnavailable(px);
+					break;
+				}
+
+				result = debugEmissiveLightStatus(surface, visInstanceID(ids.x));
+				break;
+			}
+
+			case DBG_REGIR_CELLS:
+			case DBG_REGIR_LIGHT_MIX:
+			{
+				if (!rtLightsAvailable(debug) || getRTLightBuffer().header.grid.w == 0u)
+				{
+					result = debugUnavailable(px);
+					break;
+				}
+
+				result = debug.debugView == DBG_REGIR_CELLS
+					? debugReGIRCells(px, surface)
+					: debugReGIRLightMix(px, surface);
 				break;
 			}
 
