@@ -172,7 +172,7 @@ void PipelineTable::Build()
 		.Task("core/transparent_cull.spv")
 		.Mesh("core/transparent_draw.spv")
 		.Frag("core/transparent_forward.spv")
-		.Color(Fmt::RGBA16F, Fmt::RGBA16F, Fmt::RG16F)
+		.Color(Fmt::RGBA32F, Fmt::RGBA16F, Fmt::RG16F)
 		.Blend(Add(), InvSrc(Mask::RGBA), Add(Mask::RG))
 		.DepthRead(Fmt::D32, Cmp::Greater);
 
@@ -190,6 +190,8 @@ void PipelineTable::Build()
 	Compute(RP::VelocityResolve, "core/velocity_resolve.spv");
 	Compute(RP::OpaqueLighting, "core/opaque_lighting.spv");
 	Compute(RP::HDRSceneComposite, "core/hdr_scene_composite.spv");
+	Compute(RP::RefractionCapture, "core/refraction_capture.spv");
+	Compute(RP::RefractionDownsample, "core/refraction_downsample.spv");
 	Compute(RP::HiZGen, "core/hi_z_gen.spv");
 	Compute(RP::NRDPrepare, "core/nrd_prepare.spv");
 	Compute(RP::TlasInstances, "core/tlas_instances.spv");

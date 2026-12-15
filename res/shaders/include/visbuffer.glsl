@@ -152,8 +152,8 @@ vec4 SampleVisSurface(uint texID, VisSurface s)
 	return SampleTextureGradTAA(texID, s.uv, s.uvDdx, s.uvDdy);
 }
 
-vec3 EvalShadingNormal(
-	VisTriangle tri, Material mat, bool hasNormalMap,
+vec3 EvalMappedNormal(
+	VisTriangle tri, uint normalTexID, float normalScale, bool hasNormalMap,
 	vec3 lambda, vec2 uvGradX, vec2 uvGradY, float faceSign)
 {
 	vec3 nOS = lambda.x * tri.normalOS[0]  + lambda.y * tri.normalOS[1]  + lambda.z * tri.normalOS[2];
@@ -184,8 +184,8 @@ vec3 EvalShadingNormal(
 	float w = (tri.tangentHandedness < 0.0) ? -1.0 : 1.0;
 	vec3  B = cross(Ng, T) * w;
 
-	vec2 ntxy = SampleTextureGrad(mat.normalID, uv, uvGradX, uvGradY).rg * 2.0 - 1.0;
-	ntxy *= mat.normalScale;
+	vec2 ntxy = SampleTextureGrad(normalTexID, uv, uvGradX, uvGradY).rg * 2.0 - 1.0;
+	ntxy *= normalScale;
 
 //	float xy2 = dot(ntxy, ntxy);
 //	if (!(xy2 < 1e12)) return Ng;
@@ -206,6 +206,15 @@ vec3 EvalShadingNormal(
 	vec3  N    = mat3(T, B, Ng) * nt;
 	float len2 = dot(N, N);
 	return (len2 > 1e-12) ? N * inversesqrt(len2) : Ng;
+}
+
+vec3 EvalShadingNormal(
+	VisTriangle tri, Material mat, bool hasNormalMap,
+	vec3 lambda, vec2 uvGradX, vec2 uvGradY, float faceSign)
+{
+	return EvalMappedNormal(
+		tri, mat.normalID, mat.normalScale, hasNormalMap,
+		lambda, uvGradX, uvGradY, faceSign);
 }
 
 #endif

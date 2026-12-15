@@ -29,19 +29,6 @@ layout(location = 10) out vec4  outPrevClip[];
 layout(location = 11) flat out uint  outInstanceFlags[];
 layout(location = 12) flat out float outWorldScale[];
 
-// Not used here
-layout(push_constant) uniform ForwardPush
-{
-	vec2 halfTexel;
-	uint specularID;
-	uint brdfID;
-	float oitDepthScale;
-	float bounceFeedback;
-	float giIntensity;
-	uint flashlightShadowMapID;
-	uint flashlightCookieTexID;
-} pc;
-
 void main()
 {
 	uint meshletID = payload.meshletIndices[gl_WorkGroupID.x];

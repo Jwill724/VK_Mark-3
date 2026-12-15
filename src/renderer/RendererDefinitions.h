@@ -354,6 +354,7 @@ namespace RendererDefinitions
 	inline constexpr uint32_t MAX_SHADOW_CASCADES = 4u;
 	inline constexpr uint32_t VOL_CASCADE_COUNT = 1u;
 	inline constexpr uint32_t HI_Z_MIP_COUNT = 11u;
+	inline constexpr uint32_t REFRACTION_MIP_COUNT = 7u;
 	inline constexpr uint32_t HI_Z_MIN_MIP_COUNT = 5u;
 
 	inline constexpr uint32_t RADIANCE_MIP_COUNT = 4u;
@@ -544,6 +545,7 @@ namespace RendererDefinitions
 		RTGIHashGather,
 		NRDDenoise,
 		OpaqueLighting,
+		RefractionCapture,
 		TransparentForward,
 		VolumetricFog,
 		HDRSceneComposite,
@@ -596,6 +598,8 @@ namespace RendererDefinitions
 		RTShadowBase,
 		RTShadowTiles,
 		RTShadowRefine,
+		RefractionCapture,
+		RefractionDownsample,
 		InstanceCull,
 		DrawArgs,
 		DrawScatter,
@@ -821,6 +825,7 @@ namespace RendererDefinitions
 		FlashlightShadowMap,
 		VolumetricShadowMap,
 		VolumetricShadowHZB,
+		RefractionColor,
 		Count
 	};
 	inline constexpr size_t RENDER_TARGET_COUNT = static_cast<size_t>(Renderer_RenderTarget::Count);
@@ -917,6 +922,7 @@ namespace RendererDefinitions
 		uint32_t froxelReactiveID = UINT32_MAX;
 
 		uint32_t rtgiHashSlotID = UINT32_MAX;
+		uint32_t refractionColorID = UINT32_MAX;
 	};
 
 	enum class Renderer_Texture
@@ -1118,6 +1124,12 @@ namespace RendererDefinitions
 		// RT sun shadow raster far field: RT range end and the band where cascades fade in. 0 = RT everywhere.
 		float rtShadowNearDistance = 0.0f;
 		float rtShadowBlendBand = 0.0f;
+
+		// Transparency features. Each one off falls back to the cheaper path, never to nothing.
+		uint32_t transparentRefraction = 1u;     // screen-space refraction through glass (capture pass + lookup)
+		uint32_t transparentRTReflections = 1u;  // traced reflection on glass; off = probe/sky reflection
+		uint32_t transparentRTSunShadow = 1u;    // glass traces its own sun ray; off = unshadowed sun on glass
+		uint32_t translucentShadows = 1u;        // glass tints RT sun shadows and RT reflection rays
 	};
 
 	enum class ImageAccess
@@ -1440,6 +1452,7 @@ namespace RendererDefinitions
 		}
 
 		bool RTReflectionsEnabled() const noexcept { return m_renderToggles.enableRTReflections; }
+		bool TransparentRefractionEnabled() const noexcept { return m_renderToggles.transparentRefraction != 0u; }
 		bool RTGIEnabled() const noexcept {
 			return m_renderToggles.giMode == static_cast<uint32_t>(GIMethod::RTGI) && RTInstancesActive();
 		}

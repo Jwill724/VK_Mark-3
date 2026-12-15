@@ -465,6 +465,13 @@ void Renderer::BatchUploadMaterials(
 			mat.emissiveID = resolve(desc.emissiveTexIdx, RD::Renderer_Texture::White);
 			mat.transmissionID = resolve(desc.transmissionTexIdx, RD::Renderer_Texture::White);
 			mat.thicknessID = resolve(desc.thicknessTexIdx, RD::Renderer_Texture::White);
+			mat.clearcoatID = resolve(desc.clearcoatTexIdx, RD::Renderer_Texture::White);
+			mat.clearcoatRoughID = resolve(desc.clearcoatRoughTexIdx, RD::Renderer_Texture::White);
+			mat.clearcoatNormalID = resolve(desc.clearcoatNormalTexIdx, RD::Renderer_Texture::Normal);
+			mat.sheenColorID = resolve(desc.sheenColorTexIdx, RD::Renderer_Texture::White);
+			mat.sheenRoughID = resolve(desc.sheenRoughTexIdx, RD::Renderer_Texture::White);
+			mat.iridescenceID = resolve(desc.iridescenceTexIdx, RD::Renderer_Texture::White);
+			mat.iridescenceThicknessID = resolve(desc.iridescenceThicknessTexIdx, RD::Renderer_Texture::White);
 			mat.colorFactor = desc.colorFactor;
 			mat.metalRoughFactors = desc.metalRoughFactors;
 			mat.emissiveColor = desc.emissiveColor;
@@ -488,6 +495,12 @@ void Renderer::BatchUploadMaterials(
 			mat.thicknessFactor = desc.thicknessFactor;
 			mat.attenuationColor = desc.attenuationColor;
 			mat.attenuationDistance = desc.attenuationDistance;
+			mat.lobeFlags = desc.lobeFlags;
+			mat.iridescenceFactor = desc.iridescenceFactor;
+			mat.iridescenceIor = desc.iridescenceIor;
+			mat.iridescenceThicknessMin = desc.iridescenceThicknessMin;
+			mat.iridescenceThicknessMax = desc.iridescenceThicknessMax;
+			mat.dispersion = desc.dispersion;
 
 			const uint32_t globalID = static_cast<uint32_t>(m_materials.size());
 			desc.globalMaterialID = globalID;
@@ -572,7 +585,8 @@ std::vector<uint64_t> Renderer::BuildMeshBLAS(VkCommandBuffer cmd, AllocatedBuff
 		auto& g = geoms[i];
 		g = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR };
 		g.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-		g.flags = 0;
+		// Translucent shadow rays multiply every candidate, so each primitive must be reported once.
+		g.flags = VK_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT_KHR;
 
 		auto& tri = g.geometry.triangles;
 		tri.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;

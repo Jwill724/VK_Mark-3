@@ -91,6 +91,16 @@ const uint SHADING_MODEL_SHEEN         = 2u;
 const uint SHADING_MODEL_TRANSMISSION  = 3u;
 const uint SHADING_MODEL_DIFFUSE_TRANS = 4u;
 
+const uint MATERIAL_LOBE_CLEARCOAT        = 1u << 0;
+const uint MATERIAL_LOBE_SHEEN            = 1u << 1;
+const uint MATERIAL_LOBE_IRIDESCENCE      = 1u << 2;
+const uint MATERIAL_LOBE_DISPERSION       = 1u << 3;
+const uint MATERIAL_LOBE_CLEARCOAT_NORMAL = 1u << 4;
+
+// Lobes whose inputs come from textures, so deferred shading rebuilds the visibility surface for them.
+const uint MATERIAL_LOBE_TEXTURED =
+	MATERIAL_LOBE_CLEARCOAT | MATERIAL_LOBE_SHEEN | MATERIAL_LOBE_IRIDESCENCE;
+
 #define DBG(x) (debug.x != 0u)
 #define RET(rgb, a) { outFragColor = vec4((rgb), (a)); return; }
 
@@ -256,6 +266,23 @@ struct Material
 
 	uint transmissionID;
 	uint thicknessID;
+
+	uint  lobeFlags;
+	float iridescenceFactor;
+	float iridescenceIor;
+	float iridescenceThicknessMin;
+
+	float iridescenceThicknessMax;
+	float dispersion;
+	uint  clearcoatID;
+	uint  clearcoatRoughID;
+
+	uint clearcoatNormalID;
+	uint sheenColorID;
+	uint sheenRoughID;
+	uint iridescenceID;
+
+	uint iridescenceThicknessID;
 };
 
 struct Mesh
@@ -697,6 +724,11 @@ struct DebugToggles
 	uint giShadowRefresh;
 	float rtShadowNearDistance;
 	float rtShadowBlendBand;
+
+	uint transparentRefraction;
+	uint transparentRTReflections;
+	uint transparentRTSunShadow;
+	uint translucentShadows;
 };
 
 bool uintBool(uint x) { return x != 0u; }

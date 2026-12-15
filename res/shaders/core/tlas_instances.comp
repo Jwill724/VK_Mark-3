@@ -24,17 +24,19 @@ void main()
 	out_.row1 = vec4(m[0][1], m[1][1], m[2][1], m[3][1]);
 	out_.row2 = vec4(m[0][2], m[1][2], m[2][2], m[3][2]);
 
-	bool masked       = (inst.flags & ALPHA_TESTED) != 0u;
-	bool transmissive = (inst.flags & TRANSMISSIVE) != 0u;
+	bool masked      = (inst.flags & ALPHA_TESTED) != 0u;
+	bool translucent = (inst.flags & (TRANSMISSIVE | PASS_TRANSPARENT)) != 0u;
 
-	uint mask = transmissive
+	uint mask = translucent
 		? RT_MASK_TRANSMISSIVE
 		: (masked ? RT_MASK_ALPHA_TESTED : RT_MASK_OPAQUE);
 
 	uint rtFlags = 0u;
-	if (transmissive || (inst.flags & DOUBLE_SIDED) != 0u)
+	if (translucent || (inst.flags & DOUBLE_SIDED) != 0u)
 		rtFlags |= RT_INSTANCE_FLAG_TRIANGLE_FACING_CULL_DISABLE;
-	if (!masked)
+
+	// Translucent candidates must reach the shader so shadow rays can multiply their tint.
+	if (!masked && !translucent)
 		rtFlags |= RT_INSTANCE_FLAG_FORCE_OPAQUE;
 
 	out_.customIndexAndMask = (instanceID & 0x00FFFFFFu) | (mask << 24);

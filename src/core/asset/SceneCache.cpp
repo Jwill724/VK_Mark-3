@@ -6,7 +6,7 @@
 namespace
 {
 	constexpr uint32_t kMagic = 0x4E454353;
-	constexpr uint32_t kVersion = 4; // 4: transmission + thickness textures on MaterialDesc
+	constexpr uint32_t kVersion = 5; // 5: extended material lobes (clearcoat/sheen textures, iridescence, dispersion)
 	constexpr uint64_t kMaxElements = 1ull << 32;
 
 	inline static const std::string CacheDir = "res/cache/";

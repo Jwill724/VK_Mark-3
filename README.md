@@ -23,6 +23,7 @@ The project is under continuous research and development, and many of its render
 ### Lighting & Shading
 
 * Physically based rendering using Cook–Torrance GGX with Disney diffuse
+* Layered glTF material lobes: clearcoat with its own normal and textures, energy-conserving Charlie sheen, thin-film iridescence (Belcour–Barla), and dispersion
 * Physically based light units: lumens for local light output, lux for illuminance, and nits for emissive luminance
 * Dynamic atmospheric sky and sun lighting inspired by techniques described for id Tech 8, replacing static environment-map lighting
 * Atmospheric scattering with Rayleigh and Mie scattering, absorption, and transmittance LUTs
@@ -38,7 +39,7 @@ The project is under continuous research and development, and many of its render
 * Shared spatial lighting cache for transparent surfaces and volumetric fog
 * Clustered lighting for point, spot, and area lights
 * Ray-traced reflections with NRD REBLUR denoising
-* Ray-traced soft sun shadows with NRD SIGMA denoising
+* Ray-traced soft sun shadows with NRD SIGMA denoising, including coloured shadows through translucent surfaces
 * Cascaded sun shadow maps with alpha-tested casters and PCF/PCSS filtering
 * Screen-space contact shadows based on Bend Studio's technique
 * Shadow-mapped flashlight
@@ -49,8 +50,10 @@ The project is under continuous research and development, and many of its render
 * Meshoptimizer-based mesh processing
 * GPU Hi-Z depth pyramid generation
 * GPU-driven visibility and occlusion culling
-* Forward+ transparent rendering
-* Order-independent transparency (OIT)
+* Forward+ transparent rendering with full lighting parity with the opaque path
+* Weighted blended order-independent transparency (OIT) with per-channel transmittance
+* glTF transmission and volume: screen-space refraction through a roughness-filtered mip chain, with Beer–Lambert absorption
+* Inline ray-traced reflections and sun shadows on transparent surfaces, with per-feature quality toggles
 * Debug rendering for OBBs, wireframes, and other scene geometry
 
 ### Temporal & Post Processing

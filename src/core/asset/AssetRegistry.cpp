@@ -26,6 +26,9 @@ const std::unordered_map<ModelID, AssetEntry>& GetAssetRegistry()
 		//{ ModelID::Backrooms,          { "backrooms_vr.glb", {.importScale = 1.0f}}},
 		//{ ModelID::Market,             { "market.glb", {.importScale = 1.0f}}},
 		{ ModelID::Classroom,          { "classroom.glb", {.importScale = 1.0f}}},
+		//{ ModelID::ClearcoatTest,          { "CompareClearcoat.glb", {.importScale = 1.0f}}},
+		//{ ModelID::IridesceneSuzanne,      { "IridescenceSuzanne.glb",{ .importScale = 1.0f } } },
+		//{ ModelID::TransmissionRoughTest,      { "TransmissionRoughnessTest.glb",{ .importScale = 1.0f } } },
 		//{ ModelID::MountWario,          { "mk8_mount_wario.glb", {.importScale = 1.0f}}},
 		//{ ModelID::BangkokRush,        { "mk8_bangkok_rush.glb", {.importScale = 0.1f}}},
 		//{ ModelID::Mini,              { "mini.glb", {.importScale = 1.0f}}},
@@ -36,6 +39,9 @@ const std::unordered_map<ModelID, AssetEntry>& GetAssetRegistry()
 		//{ ModelID::DeNuke,            { "de_nuke_cs.glb", {.importScale = 1.0f}}},
 		//{ ModelID::SpaceShipHall,     { "space_ship.glb", {.importScale = 1.0f}}},
 		//{ ModelID::StarwarsHallway,   { "starwars_hallway.glb", {.importScale = 1.0f}}},
+
+		//{ ModelID::DragonDispersion,   { "DragonDispersion.glb", {.importScale = 1.0f}}},
+		//{ ModelID::CompareSheen,   { "CompareSheen.glb", {.importScale = 1.0f}}},
 
 	};
 	return registry;

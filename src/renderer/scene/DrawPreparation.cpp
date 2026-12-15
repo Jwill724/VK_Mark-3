@@ -17,7 +17,7 @@ namespace RD = RendererDefinitions;
 static constexpr bool IsDynamicMethod(const VirtualInstance& gi)
 {
 	return gi.instancingMethod == RD::InstancingMethod::DrawDynamic ||
-		   gi.instancingMethod == RD::InstancingMethod::DrawMultiDynamic;
+		gi.instancingMethod == RD::InstancingMethod::DrawMultiDynamic;
 }
 
 static constexpr bool IsMassInstanced(const VirtualInstance& gi)
@@ -207,7 +207,9 @@ static void BakeInstanceData(
 			else
 				flags |= InstanceFlags::DYNAMIC_OBJECT;
 
-			if ((flags & InstanceFlags::PASS_OPAQUE) || (flags & InstanceFlags::TRANSMISSIVE))
+			// Every transparent goes in the TLAS under RT_MASK_TRANSMISSIVE for tinted shadows; only shadow
+			// and translucency rays include that mask.
+			if ((flags & InstanceFlags::PASS_OPAQUE) || (flags & InstanceFlags::PASS_TRANSPARENT))
 				rowEligibility |= ELIGIBLE_RT;
 
 			flags |= InstanceFlags::INSTANCE_ACTIVE;
@@ -443,9 +445,9 @@ static uint32_t RegisterBin(BinTableBuild& table, uint32_t meshID, uint32_t mate
 		{
 			ASSERT(table.binCount < RD::MAX_DRAW_BINS, "Exceeded MAX_DRAW_BINS");
 
-			slot.meshID     = meshID;
+			slot.meshID = meshID;
 			slot.materialID = materialID;
-			slot.binID      = table.binCount;
+			slot.binID = table.binCount;
 
 			table.binKeys.denseKeys[table.binCount] = { meshID, materialID };
 			return table.binCount++;
@@ -553,25 +555,25 @@ bool DrawPreparation::SyncInstanceInputs(
 
 
 void DrawPreparation::UploadGPUBuffersForFrame(
-	FrameContext&                     frameCtx,
-	BindlessBDATable&                 globalBDATable,
-	const DrawBinKeys&                drawBinKeys,
-	Device&                           device,
-	Allocator&                        allocator,
+	FrameContext& frameCtx,
+	BindlessBDATable& globalBDATable,
+	const DrawBinKeys& drawBinKeys,
+	Device& device,
+	Allocator& allocator,
 	const std::vector<InstanceInput>& instanceInputs,
-	const std::vector<uint32_t>&      rtRows,
-	Scene&                            scene,
-	const std::vector<LocalLight>&    lights,
+	const std::vector<uint32_t>& rtRows,
+	Scene& scene,
+	const std::vector<LocalLight>& lights,
 	const glm::vec4                   defaultLuminance,
 	bool                              bMotionNeeded)
 {
-	auto& frameStaging  = allocator.FrameStaging;
+	auto& frameStaging = allocator.FrameStaging;
 	auto& globalStaging = allocator.GlobalStaging;
 	auto& frameAddrTable = frameCtx.GetBindlessBDATable();
 
 	const auto& dynamicTransforms = scene.GetDynamicTransforms();
-	const auto& motionMatrices    = scene.GetMotionMatrices();
-	const auto& staticTransforms  = scene.GetStaticTransforms();
+	const auto& motionMatrices = scene.GetMotionMatrices();
+	const auto& staticTransforms = scene.GetStaticTransforms();
 
 	const bool uploadInstances = frameCtx.IsInstanceInputsUploadNeeded();
 	const bool uploadLights = frameCtx.IsLightsUploadNeeded();
@@ -599,7 +601,7 @@ void DrawPreparation::UploadGPUBuffersForFrame(
 		bool        hasLuminance = false;
 
 		bool instanceUploadNeeded = false;
-		bool hasStaticTransforms  = false;
+		bool hasStaticTransforms = false;
 
 		StagedWrite dynamicTransforms{};
 		StagedWrite motionMatrices{};
@@ -608,9 +610,9 @@ void DrawPreparation::UploadGPUBuffersForFrame(
 		uint32_t    frameAddrVersion = UINT32_MAX;
 
 		bool hasDynamicTransforms = false;
-		bool hasMotionMatrices    = false;
-		bool hasLights            = false;
-		bool hasFrameAddrTable    = false;
+		bool hasMotionMatrices = false;
+		bool hasLights = false;
+		bool hasFrameAddrTable = false;
 	} plan;
 
 	// Global buffers for instance inputs and draw bin keys
@@ -619,10 +621,10 @@ void DrawPreparation::UploadGPUBuffersForFrame(
 		!drawBinKeys.hashTable.empty() &&
 		!drawBinKeys.denseKeys.empty())
 	{
-		const size_t instBytes     = instanceInputs.size()        * sizeof(InstanceInput);
-		const size_t hashBytes     = drawBinKeys.hashTable.size() * sizeof(BinKey);
-		const size_t denseBytes    = drawBinKeys.denseKeys.size() * sizeof(glm::uvec2);
-		const size_t rtRowBytes    = rtRows.size()                * sizeof(uint32_t);
+		const size_t instBytes = instanceInputs.size() * sizeof(InstanceInput);
+		const size_t hashBytes = drawBinKeys.hashTable.size() * sizeof(BinKey);
+		const size_t denseBytes = drawBinKeys.denseKeys.size() * sizeof(glm::uvec2);
+		const size_t rtRowBytes = rtRows.size() * sizeof(uint32_t);
 
 		VkBuffer binKeyBuf = globalBDATable.GetGPUBuffer(RD::Renderer_Buffer::DrawBinKeys).m_buffer;
 
@@ -681,7 +683,7 @@ void DrawPreparation::UploadGPUBuffersForFrame(
 	if (uploadStatic)
 	{
 		const DirtyRange range = scene.GetStaticDirtyRange();
-		const size_t bytes     = static_cast<size_t>(range.count) * sizeof(glm::mat4);
+		const size_t bytes = static_cast<size_t>(range.count) * sizeof(glm::mat4);
 		const size_t dstOffset = static_cast<size_t>(range.offset) * sizeof(glm::mat4);
 
 		if (!globalStaging.CanFit(bytes))
@@ -745,87 +747,87 @@ void DrawPreparation::UploadGPUBuffersForFrame(
 
 	// Record transfer command
 	device.RecordDeferredCommand([&](VkCommandBuffer cmd)
-	{
-		if (plan.instanceUploadNeeded)
 		{
-			frameStaging.CopyCommand(cmd, plan.instanceInputs);
-			frameStaging.CopyCommand(cmd, plan.rtRows);
-			frameStaging.CopyCommand(cmd, plan.drawBinKeys);
-			frameStaging.CopyCommand(cmd, plan.drawBinKeysDense);
-			frameStaging.CopyCommand(cmd, plan.globalAddrTable);
+			if (plan.instanceUploadNeeded)
+			{
+				frameStaging.CopyCommand(cmd, plan.instanceInputs);
+				frameStaging.CopyCommand(cmd, plan.rtRows);
+				frameStaging.CopyCommand(cmd, plan.drawBinKeys);
+				frameStaging.CopyCommand(cmd, plan.drawBinKeysDense);
+				frameStaging.CopyCommand(cmd, plan.globalAddrTable);
 
-			BufferBarriers::TransferReleaseOnGraphics(
-				cmd,
-				globalBDATable.GetGPUBuffer(RD::Renderer_Buffer::InstanceInputs),
-				device.GetContext());
-			BufferBarriers::TransferReleaseOnGraphics(
-				cmd,
-				globalBDATable.GetGPUBuffer(RD::Renderer_Buffer::RTRows),
-				device.GetContext());
-			BufferBarriers::TransferReleaseOnGraphics(
-				cmd,
-				globalBDATable.GetGPUBuffer(RD::Renderer_Buffer::DrawBinKeys),
-				device.GetContext());
-			BufferBarriers::TransferReleaseOnGraphics(
-				cmd,
-				globalBDATable.GetTableBuffer(),
-				device.GetContext());
-		}
+				BufferBarriers::TransferReleaseOnGraphics(
+					cmd,
+					globalBDATable.GetGPUBuffer(RD::Renderer_Buffer::InstanceInputs),
+					device.GetContext());
+				BufferBarriers::TransferReleaseOnGraphics(
+					cmd,
+					globalBDATable.GetGPUBuffer(RD::Renderer_Buffer::RTRows),
+					device.GetContext());
+				BufferBarriers::TransferReleaseOnGraphics(
+					cmd,
+					globalBDATable.GetGPUBuffer(RD::Renderer_Buffer::DrawBinKeys),
+					device.GetContext());
+				BufferBarriers::TransferReleaseOnGraphics(
+					cmd,
+					globalBDATable.GetTableBuffer(),
+					device.GetContext());
+			}
 
-		if (plan.hasDynamicTransforms)
-		{
-			frameStaging.CopyCommand(cmd, plan.dynamicTransforms);
-			BufferBarriers::TransferReleaseOnGraphics(
-				cmd, frameAddrTable.GetGPUBuffer(RD::Renderer_Buffer::DynamicTransforms),
-				device.GetContext());
-		}
+			if (plan.hasDynamicTransforms)
+			{
+				frameStaging.CopyCommand(cmd, plan.dynamicTransforms);
+				BufferBarriers::TransferReleaseOnGraphics(
+					cmd, frameAddrTable.GetGPUBuffer(RD::Renderer_Buffer::DynamicTransforms),
+					device.GetContext());
+			}
 
-		if (plan.hasMotionMatrices)
-		{
-			frameStaging.CopyCommand(cmd, plan.motionMatrices);
-			BufferBarriers::TransferReleaseOnGraphics(
-				cmd, frameAddrTable.GetGPUBuffer(RD::Renderer_Buffer::MotionMatrices),
-				device.GetContext());
-		}
+			if (plan.hasMotionMatrices)
+			{
+				frameStaging.CopyCommand(cmd, plan.motionMatrices);
+				BufferBarriers::TransferReleaseOnGraphics(
+					cmd, frameAddrTable.GetGPUBuffer(RD::Renderer_Buffer::MotionMatrices),
+					device.GetContext());
+			}
 
-		if (plan.hasStaticTransforms)
-		{
-			globalStaging.CopyCommand(cmd, plan.staticTransforms);
-			BufferBarriers::TransferReleaseOnGraphics(
-				cmd, globalBDATable.GetGPUBuffer(RD::Renderer_Buffer::StaticTransforms),
-				device.GetContext());
-		}
+			if (plan.hasStaticTransforms)
+			{
+				globalStaging.CopyCommand(cmd, plan.staticTransforms);
+				BufferBarriers::TransferReleaseOnGraphics(
+					cmd, globalBDATable.GetGPUBuffer(RD::Renderer_Buffer::StaticTransforms),
+					device.GetContext());
+			}
 
-		if (plan.hasLights)
-		{
-			frameStaging.CopyCommand(cmd, plan.lights);
-			BufferBarriers::TransferReleaseOnGraphics(
-				cmd,
-				frameAddrTable.GetGPUBuffer(RD::Renderer_Buffer::Lights),
-				device.GetContext());
-		}
+			if (plan.hasLights)
+			{
+				frameStaging.CopyCommand(cmd, plan.lights);
+				BufferBarriers::TransferReleaseOnGraphics(
+					cmd,
+					frameAddrTable.GetGPUBuffer(RD::Renderer_Buffer::Lights),
+					device.GetContext());
+			}
 
-		if (plan.hasFrameAddrTable)
-		{
-			frameStaging.CopyCommand(cmd, plan.frameAddrTable);
-			BufferBarriers::TransferReleaseOnGraphics(
-				cmd,
-				frameAddrTable.GetTableBuffer(),
-				device.GetContext());
+			if (plan.hasFrameAddrTable)
+			{
+				frameStaging.CopyCommand(cmd, plan.frameAddrTable);
+				BufferBarriers::TransferReleaseOnGraphics(
+					cmd,
+					frameAddrTable.GetTableBuffer(),
+					device.GetContext());
 
-			frameCtx.SetPendingAddrTableVersion(plan.frameAddrVersion);
-		}
+				frameCtx.SetPendingAddrTableVersion(plan.frameAddrVersion);
+			}
 
-		if (plan.hasLuminance)
-		{
-			frameStaging.CopyCommand(cmd, plan.luminance);
-			BufferBarriers::TransferReleaseOnGraphics(
-				cmd,
-				globalBDATable.GetGPUBuffer(RD::Renderer_Buffer::Luminance),
-				device.GetContext());
-		}
+			if (plan.hasLuminance)
+			{
+				frameStaging.CopyCommand(cmd, plan.luminance);
+				BufferBarriers::TransferReleaseOnGraphics(
+					cmd,
+					globalBDATable.GetGPUBuffer(RD::Renderer_Buffer::Luminance),
+					device.GetContext());
+			}
 
-	}, frameCtx.GetTransferPool(), QueueType::Transfer);
+		}, frameCtx.GetTransferPool(), QueueType::Transfer);
 
 	frameCtx.CollectTransferCmds(std::move(device.DeferredCmds.CollectTransfer()), QueueType::Transfer);
 

@@ -274,6 +274,9 @@
     <ClCompile Include="src\renderer\rendergraph\passes\compute\OpaqueLightingPass.cpp">
       <Filter>src\renderer\rendergraph\passes\compute</Filter>
     </ClCompile>
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\RefractionCapturePass.cpp">
+      <Filter>src\renderer\rendergraph\passes\compute</Filter>
+    </ClCompile>
     <ClCompile Include="src\renderer\rendergraph\passes\compute\RayTracedGlobaIlluminationPass.cpp">
       <Filter>src\renderer\rendergraph\passes\compute</Filter>
     </ClCompile>
@@ -1312,6 +1315,9 @@
       <Filter>res\shaders\world_probes</Filter>
     </None>
     <None Include="res\shaders\include\rt_sun_shadow.glsl">
+      <Filter>res\shaders\include</Filter>
+    </None>
+    <None Include="res\shaders\include\rt_translucency.glsl">
       <Filter>res\shaders\include</Filter>
     </None>
     <None Include="res\shaders\shadows\rt_shadow_tiles.comp">

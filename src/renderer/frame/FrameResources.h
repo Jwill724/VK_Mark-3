@@ -664,6 +664,45 @@ struct alignas(16) RTShadowParams
 	float normalBias = 0.0f;
 };
 
+// Transparent forward (task/mesh/frag). RTShadowParams first so its vec4s stay 16-aligned.
+struct alignas(16) TransparentForwardPush
+{
+	RTShadowParams shadow{};
+
+	uint32_t specularID = UINT32_MAX;
+	uint32_t brdfID = UINT32_MAX;
+	uint32_t skyboxID = UINT32_MAX;
+	uint32_t shadowSTBNID = UINT32_MAX;
+
+	uint32_t flashlightShadowMapID = UINT32_MAX;
+	uint32_t flashlightCookieTexID = UINT32_MAX;
+	uint32_t maxReflectLights = 0u;
+	uint32_t flags = 0u;
+
+	float    ambientScale = 1.0f;
+	float    shadowSkipThreshold = 0.0f;
+	float    oitDepthScale = 0.0f;
+	float    giIntensity = 0.0f;
+
+	float    refractionMaxLod = 0.0f;
+	float    pad0 = 0.0f;
+	float    pad1 = 0.0f;
+	float    pad2 = 0.0f;
+};
+static_assert(sizeof(TransparentForwardPush) == 144);
+static_assert(offsetof(TransparentForwardPush, specularID) == 80);
+static_assert(offsetof(TransparentForwardPush, ambientScale) == 112);
+static_assert(offsetof(TransparentForwardPush, refractionMaxLod) == 128);
+
+inline constexpr uint32_t TRANSPARENT_FLAG_RAY_TRACING = 1u << 0;
+
+struct alignas(16) RefractionPush
+{
+	glm::vec2  srcTexelSize{ 0.0f };
+	glm::uvec2 dstRes{ 0u };
+};
+static_assert(sizeof(RefractionPush) == 16);
+
 struct alignas(16) RTShadowPush
 {
 	glm::vec2 resolution{ 0.0f };

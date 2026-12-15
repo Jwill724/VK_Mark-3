@@ -171,7 +171,7 @@ namespace ImageSpecs
 		},
 		{
 			.slot = U(RT::TransparentAccumulation),
-			.format = Vulkan_Format::RGBA16F,
+			.format = Vulkan_Format::RGBA32F,   // refracted sky/sun through glass times the OIT weight exceeds fp16
 			.usage = Vulkan_ImageUsage::DrawColor,
 			.debugName = "TransparentAccumulation"
 		},
@@ -503,6 +503,15 @@ namespace ImageSpecs
 			.debugName = "BloomMipchain"
 		},
 		{
+			.slot = U(RT::RefractionColor),
+			.format = Vulkan_Format::BGRpacked,
+			.usage = Vulkan_ImageUsage::ComputeOnly,
+			.mipRule = MipRule::ClampToExtent,
+			.mipCount = RD::REFRACTION_MIP_COUNT,
+			.bPerMipStorage = true,
+			.debugName = "RefractionColor"
+		},
+		{
 			.slot = U(RT::GIShadowMap),
 			.format = Vulkan_Format::R32F,
 			.usage = Vulkan_ImageUsage::ComputeOnly,
@@ -553,12 +562,12 @@ namespace ImageSpecs
 			.debugName = "DiffuseRadianceB"
 		},
 
-		{.slot = U(RT::RestirGISampleA),   .format = Vulkan_Format::RGBA32F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGISampleA" },
-		{.slot = U(RT::RestirGISampleB),   .format = Vulkan_Format::RGBA32F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGISampleB" },
-		{.slot = U(RT::RestirGIRadianceA), .format = Vulkan_Format::RGBA16F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGIRadianceA" },
-		{.slot = U(RT::RestirGIRadianceB), .format = Vulkan_Format::RGBA16F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGIRadianceB" },
-		{.slot = U(RT::RestirGIAuxA),      .format = Vulkan_Format::RGBA16F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGIAuxA" },
-		{.slot = U(RT::RestirGIAuxB),      .format = Vulkan_Format::RGBA16F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGIAuxB" },
+		{ .slot = U(RT::RestirGISampleA),   .format = Vulkan_Format::RGBA32F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGISampleA" },
+		{ .slot = U(RT::RestirGISampleB),   .format = Vulkan_Format::RGBA32F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGISampleB" },
+		{ .slot = U(RT::RestirGIRadianceA), .format = Vulkan_Format::RGBA16F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGIRadianceA" },
+		{ .slot = U(RT::RestirGIRadianceB), .format = Vulkan_Format::RGBA16F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGIRadianceB" },
+		{ .slot = U(RT::RestirGIAuxA),      .format = Vulkan_Format::RGBA16F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGIAuxA" },
+		{ .slot = U(RT::RestirGIAuxB),      .format = Vulkan_Format::RGBA16F, .usage = Vulkan_ImageUsage::ComputeOnly, .scale = ImageScale::Half, .debugName = "RestirGIAuxB" },
 
 		// --- Quarter resolution ---
 		{
@@ -841,7 +850,7 @@ namespace ImageSpecs
 		},
 		{
 			.slot = U(Tex::Brdf),
-			.format = Vulkan_Format::RG16F,
+			.format = Vulkan_Format::RGBA16F,
 			.usage = Vulkan_ImageUsage::ComputeOnly,
 			.scale = ImageScale::Fixed,
 			.fixedExtent = { { RD::BRDF_EXTENT, RD::BRDF_EXTENT, 1u } },

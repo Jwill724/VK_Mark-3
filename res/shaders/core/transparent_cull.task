@@ -18,18 +18,8 @@ taskPayloadSharedEXT MeshletPayload payload;
 
 shared uint sPayloadCount;
 
-// Not used here
-layout(push_constant) uniform ForwardPush
-{
-	vec2 halfTexel;
-	uint specularID;
-	uint brdfID;
-	float oitDepthScale;
-	float bounceFeedback;
-	float giIntensity;
-	uint flashlightShadowMapID;
-	uint flashlightCookieTexID;
-} pc;
+// Full Hi-Z from the late prepass. READ_1..3 belong to the fragment stage.
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_4) uniform usampler2D inHiZ;
 
 
 void main()
@@ -53,6 +43,10 @@ void main()
 	get_frustum_side_planes(scene.viewProj, pl, pr, pb, pt);
 
 	float worldScale = max_world_scale(model);
+
+	// Glass fully behind opaque geometry is never visible; skip it before it reaches the fragment shader.
+	float maxMip   = float(textureQueryLevels(inHiZ) - 1);
+	bool  hiZValid = scene.temporal.z != 0u && !DBG(disableOcclusionCull);
 
 	uint local     = gl_WorkGroupID.x * TASK_GROUP_SIZE + gl_LocalInvocationIndex;
 	uint meshletID = td.meshletOffset + local;
@@ -85,6 +79,13 @@ void main()
 				radiusWS,
 				vec4(scene.cameraPos.xyz, 1.0),
 				1.0))
+		{
+			drawn = false;
+		}
+
+		if (drawn &&
+			hiZValid &&
+			!sphere_hiz_visible(inHiZ, centerWS, radiusWS, maxMip, scene.viewProj))
 		{
 			drawn = false;
 		}

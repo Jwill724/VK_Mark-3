@@ -9,6 +9,14 @@
 #include "../include/nrd_common.glsl"
 #include "../include/reflect_common.glsl"
 #include "../include/depth.glsl"
+#include "../include/rt_translucency.glsl"
+
+vec3 rtReflectGlassTint(vec3 origin, vec3 direction, float tMin, float tMax)
+{
+	return DBG(translucentShadows)
+		? rtTranslucentTransmittance(origin, direction, tMin, tMax)
+		: vec3(1.0);
+}
 
 layout(local_size_x = 64) in;
 
@@ -231,6 +239,10 @@ void main()
 
 		RTReflectHit hit = rtReflectTrace(rayOrigin, rayDir, rp.shadow.rayTMin, rangeMax);
 
+		// Glass on the segment tints whatever the ray reaches, so transparents show up in reflections.
+		throughput *= rtReflectGlassTint(
+			rayOrigin, rayDir, rp.shadow.rayTMin, hit.hit ? hit.distance : rangeMax);
+
 		if (!hit.hit && rangeMax < rp.shadow.rayTMax)
 		{
 			float cacheCoverage;
@@ -250,6 +262,9 @@ void main()
 			throughput *= 1.0 - cacheCoverage;
 
 			hit = rtReflectTraceSegment(rayOrigin, rayDir, rangeMax, rp.shadow.rayTMax, gl_RayFlagsNoneEXT);
+
+			throughput *= rtReflectGlassTint(
+				rayOrigin, rayDir, rangeMax, hit.hit ? hit.distance : rp.shadow.rayTMax);
 		}
 
 		if (!hit.hit)

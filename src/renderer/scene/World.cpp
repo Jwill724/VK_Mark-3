@@ -64,6 +64,13 @@ namespace World
 		{ ModelID::DeNuke,{} },
 		{ ModelID::SpaceShipHall,{} },
 		{ ModelID::StarwarsHallway,{} },
+
+		{ ModelID::ClearcoatTest,{} },
+		{ ModelID::IridesceneSuzanne,{} },
+		{ ModelID::TransmissionRoughTest,{} },
+
+		{ ModelID::DragonDispersion, {} },
+		{ ModelID::CompareSheen, {} },
 	};
 
 	//std::vector<AsteroidState> _asteroidStates;

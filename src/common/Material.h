@@ -4,18 +4,25 @@
 #include <glm/glm.hpp>
 
 // GPU material flags
-inline constexpr uint32_t MATERIAL_FLAG_ALPHA_MASKED   = 1u << 0;
-inline constexpr uint32_t MATERIAL_FLAG_CASTS_SHADOWS  = 1u << 1;
+inline constexpr uint32_t MATERIAL_FLAG_ALPHA_MASKED = 1u << 0;
+inline constexpr uint32_t MATERIAL_FLAG_CASTS_SHADOWS = 1u << 1;
 inline constexpr uint32_t MATERIAL_FLAG_HAS_NORMAL_MAP = 1u << 2;
-inline constexpr uint32_t MATERIAL_FLAG_IS_TREE        = 1u << 3;
-inline constexpr uint32_t MATERIAL_FLAG_DOUBLE_SIDED   = 1u << 4;
-inline constexpr uint32_t MATERIAL_FLAG_TRANSMISSIVE   = 1u << 5;
+inline constexpr uint32_t MATERIAL_FLAG_IS_TREE = 1u << 3;
+inline constexpr uint32_t MATERIAL_FLAG_DOUBLE_SIDED = 1u << 4;
+inline constexpr uint32_t MATERIAL_FLAG_TRANSMISSIVE = 1u << 5;
 
-inline constexpr uint32_t SHADING_MODEL_STANDARD       = 0u;
-inline constexpr uint32_t SHADING_MODEL_CLEARCOAT      = 1u;
-inline constexpr uint32_t SHADING_MODEL_SHEEN          = 2u;
-inline constexpr uint32_t SHADING_MODEL_TRANSMISSION   = 3u;
-inline constexpr uint32_t SHADING_MODEL_DIFFUSE_TRANS  = 4u;
+inline constexpr uint32_t SHADING_MODEL_STANDARD = 0u;
+inline constexpr uint32_t SHADING_MODEL_CLEARCOAT = 1u;
+inline constexpr uint32_t SHADING_MODEL_SHEEN = 2u;
+inline constexpr uint32_t SHADING_MODEL_TRANSMISSION = 3u;
+inline constexpr uint32_t SHADING_MODEL_DIFFUSE_TRANS = 4u;
+
+// Composable BRDF lobes on top of the shading model (glTF material extensions stack).
+inline constexpr uint32_t MATERIAL_LOBE_CLEARCOAT = 1u << 0;
+inline constexpr uint32_t MATERIAL_LOBE_SHEEN = 1u << 1;
+inline constexpr uint32_t MATERIAL_LOBE_IRIDESCENCE = 1u << 2;
+inline constexpr uint32_t MATERIAL_LOBE_DISPERSION = 1u << 3;
+inline constexpr uint32_t MATERIAL_LOBE_CLEARCOAT_NORMAL = 1u << 4;   // clearcoatNormalID is a real map
 
 // Every scene emits a default material at this slot in ProcessMaterials.
 inline constexpr uint32_t DEFAULT_MATERIAL_INDEX = 0u;
@@ -62,6 +69,24 @@ struct Material
 
 	uint32_t transmissionID = UINT32_MAX;
 	uint32_t thicknessID = UINT32_MAX;
+
+	// Extended lobes (MATERIAL_LOBE_*)
+	uint32_t lobeFlags = 0u;
+	float iridescenceFactor = 0.0f;
+	float iridescenceIor = 1.3f;
+	float iridescenceThicknessMin = 100.0f;   // nm
+
+	float iridescenceThicknessMax = 400.0f;   // nm
+	float dispersion = 0.0f;                      // 20 / Abbe number
+	uint32_t clearcoatID = UINT32_MAX;            // R
+	uint32_t clearcoatRoughID = UINT32_MAX;       // G
+
+	uint32_t clearcoatNormalID = UINT32_MAX;
+	uint32_t sheenColorID = UINT32_MAX;           // RGB
+	uint32_t sheenRoughID = UINT32_MAX;           // A
+	uint32_t iridescenceID = UINT32_MAX;          // R
+
+	uint32_t iridescenceThicknessID = UINT32_MAX; // G
 };
 
 enum class MaterialType

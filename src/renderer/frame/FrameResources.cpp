@@ -85,6 +85,11 @@ void Renderer::InitRenderSettings(
 	toggles.enableVolumetrics = enableVolumetrics ? 1u : 0u;
 	toggles.enableRTReflections = enableRTReflections ? 1u : 0u;
 
+	toggles.transparentRefraction = 1u;
+	toggles.transparentRTReflections = 1u;
+	toggles.transparentRTSunShadow = 1u;
+	toggles.translucentShadows = 1u;
+
 	toggles.bloomIntensity = 0.03f;
 
 	toggles.aaMode = static_cast<uint32_t>(aaMode);
@@ -180,7 +185,7 @@ void Renderer::ApplyPushConstantDefaults()
 
 	{
 		auto& p = m_profiler.taaSettings;
-		p.clampGamma = 6.0f;
+		p.clampGamma = 10.0f;
 		p.depthRejectScale = 5.0f;
 		p.motionSpeedScale = 0.0003f;
 		p.sigmaFloor = 0.02f;
@@ -239,7 +244,7 @@ void Renderer::ApplyPushConstantDefaults()
 		p.streakLength = 0.04f;
 		p.starburstRotation = -1.5f;
 
-		p.occlusionRadiusPixels = 5.0f;
+		p.occlusionRadiusPixels = 12.0f;
 		p.occlusionDepthBias = 0.0f;
 		p.occlusionFade = 200.0f;
 		p.sunJitterScale = 0.0f;
@@ -346,7 +351,7 @@ void Renderer::ApplyPushConstantDefaults()
 		p.maxReflectLights = 8u;
 		p.shadowSkipThreshold = 0.01f;
 
-		p.flags = REFLECT_FLAG_SCREEN_TRACE | REFLECT_FLAG_EMISSION_TAIL;
+		p.flags = /*REFLECT_FLAG_SCREEN_TRACE |*/ REFLECT_FLAG_EMISSION_TAIL;
 
 		p.screenMaxRoughness = 0.45f;
 		p.screenRoughnessFade = 0.15f;

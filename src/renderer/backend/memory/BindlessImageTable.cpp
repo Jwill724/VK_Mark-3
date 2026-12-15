@@ -1217,6 +1217,7 @@ VkSampler BindlessImageTable::ResolveRenderTargetSampler(RD::Renderer_RenderTarg
 		return GetSampler(RD::Renderer_Sampler::NearestClamp);
 
 	case RD::Renderer_RenderTarget::BloomMipchain:
+	case RD::Renderer_RenderTarget::RefractionColor:
 		return GetSampler(RD::Renderer_Sampler::LinearLodClamp);
 
 	default:
@@ -1341,6 +1342,7 @@ RD::RenderTargetIDs BindlessImageTable::GetRenderTargetIDs() const
 	ids.froxelIntegratedID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::FroxelIntegrated);
 	ids.froxelReactiveID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::FroxelReactive);
 	ids.rtgiHashSlotID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::RTGIHashSlot);
+	ids.refractionColorID = GetRenderTargetCombinedID(RD::Renderer_RenderTarget::RefractionColor);
 	return ids;
 }
 

@@ -100,6 +100,7 @@ void RenderGraph::Build(
 
 	// G2: consumers of completed graphics and compute work
 	RegisterOpaqueLightingPass(*this);
+	RegisterRefractionCapturePass(*this);
 	RegisterTransparentForwardPass(*this);
 	RegisterVolumetricFogPass(*this);
 	RegisterHDRSceneCompositePass(*this);

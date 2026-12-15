@@ -5,12 +5,13 @@
 
 #include "rt_shadow_common.glsl"
 #include "rt_shadow.glsl"
+#include "rt_translucency.glsl"
 
 // RT sun shadows: 1 base ray per pixel, extra rays for 8x8 tiles whose base rays
 // disagree (and their neighbours), alpha-tested casters contribute filtered coverage
 // instead of a binary cutoff. Output feeds SIGMA_SHADOW_TRANSLUCENCY:
 //   penumbra     : packed distance to the occluder (FP16_MAX = fully lit)
-//   translucency : x = fully lit flag, yzw = visible fraction
+//   translucency : x = fully lit flag, yzw = visible fraction per channel (translucent casters tint it)
 
 const uint RT_SHADOW_TILE = 8u;
 
@@ -55,8 +56,9 @@ struct RTShadowPixel
 
 struct RTShadowTransmission
 {
-	float visibility;
+	float visibility;   // mean of color; drives tile variation
 	float hitDistance;
+	vec3  color;        // per-channel sun transmission: opaque/alpha coverage times translucent tint
 };
 
 vec3 rtShadowSunDirection(vec2 disk)
@@ -176,7 +178,8 @@ float rtShadowAlphaCoverage(uint instanceID, uint primID, vec2 bary, vec3 rayDir
 }
 
 // One shadow ray. Opaque hits block fully; alpha-tested hits multiply the
-// transmission by (1 - coverage). Candidate order does not matter for the product.
+// transmission by (1 - coverage); translucent (transparent pass) hits multiply it by their
+// coloured surface transmittance. Candidate order does not matter for the product.
 // rayFlags adds to back-face culling. Refine rays pass TerminateOnFirstHit: their
 // visibility is exact, only their hit distance stops being the closest one.
 RTShadowTransmission rtShadowTransmission(vec3 origin, vec3 dir, float tMin, float tMax, float receiverFootprintWS, uint rayFlags)
@@ -184,9 +187,11 @@ RTShadowTransmission rtShadowTransmission(vec3 origin, vec3 dir, float tMin, flo
 	rayQueryEXT query;
 	rayQueryInitializeEXT(query, sceneTLAS,
 		gl_RayFlagsCullBackFacingTrianglesEXT | rayFlags,
-		RT_MASK_SHADOW_CASTERS, origin, tMin, dir, tMax);
+		RT_MASK_SHADOW_CASTERS | (DBG(translucentShadows) ? RT_MASK_TRANSMISSIVE : 0u),
+		origin, tMin, dir, tMax);
 
 	float transmission      = 1.0;
+	vec3  tint              = vec3(1.0);
 	float strongHitDistance = NRD_FP16_MAX;
 	float anyHitDistance    = NRD_FP16_MAX;
 
@@ -199,6 +204,28 @@ RTShadowTransmission rtShadowTransmission(vec3 origin, vec3 dir, float tMin, flo
 		uint  primID     = rayQueryGetIntersectionPrimitiveIndexEXT(query, false);
 		vec2  bary       = rayQueryGetIntersectionBarycentricsEXT(query, false);
 		float hitT       = rayQueryGetIntersectionTEXT(query, false);
+
+		if (rtIsTranslucentInstance(getInstanceInputBuffer().instanceInputs[instanceID]))
+		{
+			vec3  surfaceTint  = rtTranslucentSurfaceTransmittance(instanceID, primID, bary, dir);
+			float tintCoverage = 1.0 - dot(surfaceTint, vec3(1.0 / 3.0));
+
+			if (tintCoverage <= 0.0) continue;
+
+			anyHitDistance = min(anyHitDistance, hitT);
+			if (tintCoverage >= RT_SHADOW_HIT_COVERAGE)
+				strongHitDistance = min(strongHitDistance, hitT);
+
+			tint *= surfaceTint;
+
+			if (max(tint.r, max(tint.g, tint.b)) * transmission <= RT_SHADOW_MIN_TRANSMISSION)
+			{
+				rayQueryConfirmIntersectionEXT(query);
+				rayQueryTerminateEXT(query);
+			}
+
+			continue;
+		}
 
 		float coverage = rtShadowAlphaCoverage(instanceID, primID, bary, dir, hitT, receiverFootprintWS);
 		if (coverage <= 0.0) continue;
@@ -223,28 +250,36 @@ RTShadowTransmission rtShadowTransmission(vec3 origin, vec3 dir, float tMin, flo
 		float committedT = rayQueryGetIntersectionTEXT(query, true);
 		result.visibility = 0.0;
 		result.hitDistance = min(strongHitDistance, committedT);
+		result.color = vec3(0.0);
 		return result;
 	}
 
-	result.visibility = transmission;
+	result.color = transmission * tint;
+	result.visibility = dot(result.color, vec3(1.0 / 3.0));
 	result.hitDistance = (strongHitDistance < NRD_FP16_MAX) ? strongHitDistance : anyHitDistance;
 	return result;
 }
 
-float rtShadowPackPenumbra(float visibility, float hitDistance)
+bool rtShadowFullyLit(vec3 color, float hitDistance)
 {
-	if (visibility >= 1.0 - RT_SHADOW_VISIBILITY_EPS || hitDistance >= NRD_FP16_MAX)
+	return min(color.r, min(color.g, color.b)) >= 1.0 - RT_SHADOW_VISIBILITY_EPS
+		|| hitDistance >= NRD_FP16_MAX;
+}
+
+float rtShadowPackPenumbra(vec3 color, float hitDistance)
+{
+	if (rtShadowFullyLit(color, hitDistance))
 		return NRD_FP16_MAX;
 
 	return SIGMA_FrontEnd_PackPenumbra(hitDistance, TAN_SUN_ANGULAR_RADIUS);
 }
 
-vec4 rtShadowPackTranslucency(float visibility, float hitDistance)
+vec4 rtShadowPackTranslucency(vec3 color, float hitDistance)
 {
-	if (visibility >= 1.0 - RT_SHADOW_VISIBILITY_EPS || hitDistance >= NRD_FP16_MAX)
+	if (rtShadowFullyLit(color, hitDistance))
 		return SIGMA_FrontEnd_PackTranslucency(NRD_FP16_MAX, vec3(1.0));
 
-	return SIGMA_FrontEnd_PackTranslucency(hitDistance, vec3(visibility));
+	return SIGMA_FrontEnd_PackTranslucency(hitDistance, color);
 }
 
 uint rtShadowTileFlag(float visibility)

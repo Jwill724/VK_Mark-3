@@ -64,8 +64,8 @@ void main()
 			atomicMin(sTileMinRadiusBits, floatBitsToUint(radiusPx));
 		}
 
-		imageStore(uPenumbraOut, px, vec4(rtShadowPackPenumbra(result.visibility, result.hitDistance)));
-		imageStore(uTranslucencyOut, px, rtShadowPackTranslucency(result.visibility, result.hitDistance));
+		imageStore(uPenumbraOut, px, vec4(rtShadowPackPenumbra(result.color, result.hitDistance)));
+		imageStore(uTranslucencyOut, px, rtShadowPackTranslucency(result.color, result.hitDistance));
 	}
 	else if (pixel.state == RT_SHADOW_PIXEL_LIT)
 	{

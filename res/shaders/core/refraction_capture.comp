@@ -1,0 +1,34 @@
+#version 460
+
+#extension GL_ARB_separate_shader_objects : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "../include/common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_1) uniform sampler2D uOpaqueHDR;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_2) uniform sampler2D uAtmosphereHDR;
+layout(set = PUSH_SET, binding = PUSH_BINDING_READ_3) uniform sampler2D uSceneDepth;
+layout(set = PUSH_SET, binding = PUSH_BINDING_WRITE_1, r11f_g11f_b10f) writeonly uniform image2D uRefraction;
+
+layout(push_constant) uniform RefractionPush
+{
+	vec2  srcTexelSize;
+	uvec2 dstRes;
+} pc;
+
+void main()
+{
+	ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(uvec2(coord), pc.dstRes))) return;
+
+	float depth = texelFetch(uSceneDepth, coord, 0).r;
+
+	// HDRScene is only written where there is geometry; sky is composited later, so take it from the atmosphere.
+	vec3 color = (depth == 0.0)
+		? texelFetch(uAtmosphereHDR, coord, 0).rgb
+		: texelFetch(uOpaqueHDR, coord, 0).rgb;
+
+	imageStore(uRefraction, coord, vec4(sanitizeHDR(color, RESOLVE_TARGET_MAX), 0.0));
+}

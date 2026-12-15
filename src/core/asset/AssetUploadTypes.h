@@ -62,6 +62,21 @@ struct MaterialDesc
 	uint32_t thicknessTexIdx = UINT32_MAX;
 	uint32_t thicknessSampIdx = UINT32_MAX;
 
+	uint32_t clearcoatTexIdx = UINT32_MAX;
+	uint32_t clearcoatSampIdx = UINT32_MAX;
+	uint32_t clearcoatRoughTexIdx = UINT32_MAX;
+	uint32_t clearcoatRoughSampIdx = UINT32_MAX;
+	uint32_t clearcoatNormalTexIdx = UINT32_MAX;
+	uint32_t clearcoatNormalSampIdx = UINT32_MAX;
+	uint32_t sheenColorTexIdx = UINT32_MAX;
+	uint32_t sheenColorSampIdx = UINT32_MAX;
+	uint32_t sheenRoughTexIdx = UINT32_MAX;
+	uint32_t sheenRoughSampIdx = UINT32_MAX;
+	uint32_t iridescenceTexIdx = UINT32_MAX;
+	uint32_t iridescenceSampIdx = UINT32_MAX;
+	uint32_t iridescenceThicknessTexIdx = UINT32_MAX;
+	uint32_t iridescenceThicknessSampIdx = UINT32_MAX;
+
 	glm::vec4  colorFactor = { 1, 1, 1, 1 };
 	glm::vec2  metalRoughFactors = { 0, 1 };
 	glm::vec3  emissiveColor = { 0, 0, 0 };
@@ -79,6 +94,13 @@ struct MaterialDesc
 	float      thicknessFactor = 0.0f;
 	glm::vec3  attenuationColor = glm::vec3(1.0f);
 	float      attenuationDistance = 0.0f;
+
+	uint32_t   lobeFlags = 0u;
+	float      iridescenceFactor = 0.0f;
+	float      iridescenceIor = 1.3f;
+	float      iridescenceThicknessMin = 100.0f;
+	float      iridescenceThicknessMax = 400.0f;
+	float      dispersion = 0.0f;
 
 	uint32_t   shadingModel = UINT32_MAX;
 

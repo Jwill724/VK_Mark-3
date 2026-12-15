@@ -16,16 +16,30 @@ struct Surface
 	vec3  F0;
 	vec3  kD;
 	vec3  multiScatter;
+	vec3  specularAlbedo;      // directional albedo of the base specular: iridescence and multi-scatter included
 	vec2  brdf;
 	float rough;
 	float NdotV;
 
 	uint  shadingModel;
+	float diffuseTrans;
+
 	float clearcoat;
 	float clearcoatRough;
+	vec3  clearcoatN;
+	float clearcoatNdotV;
+	float clearcoatFresnel;    // coat reflectance at the view angle times coverage: what the coat takes from below
+	float clearcoatAlbedo;
+
 	vec3  sheenColor;
 	float sheenRough;
-	float diffuseTrans;
+	float sheenAlbedo;
+	float sheenScaling;        // energy the sheen layer leaves for the base
+
+	float iridescence;
+	float iridescenceIor;
+	float iridescenceThickness; // nm
+	vec3  iridescenceFresnel;
 };
 
 struct LightSample
@@ -36,7 +50,18 @@ struct LightSample
 	float transNdotL;
 };
 
-Surface makeSurface(
+const float CLEARCOAT_F0        = 0.04;
+const float CLEARCOAT_MIN_ROUGH = 0.03;
+const float SHEEN_MIN_ROUGH     = 0.07;
+
+float maxComponent3(vec3 value)
+{
+	return max(value.r, max(value.g, value.b));
+}
+
+// Factor-level surface. Callers with UVs add texture inputs with applyMaterialLobeTextures,
+// then finalizeSurfaceLobes. makeSurface does both for factor-only callers (RT hits, debug views).
+Surface makeSurfaceBase(
 	vec3 worldPos, vec3 N, vec3 cameraPosWS,
 	vec3 albedo, float metal, float rough, Material mat, uint brdfID)
 {
@@ -54,51 +79,148 @@ Surface makeSurface(
 	s.multiScatter  = MultiScatterEnergyComp(s.F0, s.brdf);
 	s.kD            = 1.0 - F_SchlickRoughness(s.F0, s.NdotV, rough);
 
-	s.shadingModel   = mat.shadingModel;
+	s.shadingModel  = mat.shadingModel;
+	s.diffuseTrans  = mat.diffuseTransFactor;
+
 	s.clearcoat      = mat.clearcoatFactor;
-	s.clearcoatRough = max(mat.clearcoatRough, 0.03);
-	s.sheenColor     = mat.sheenColor;
-	s.sheenRough     = max(mat.sheenRough, 0.07);
-	s.diffuseTrans   = mat.diffuseTransFactor;
+	s.clearcoatRough = max(mat.clearcoatRough, CLEARCOAT_MIN_ROUGH);
+	s.clearcoatN     = N;
+
+	s.sheenColor = mat.sheenColor;
+	s.sheenRough = max(mat.sheenRough, SHEEN_MIN_ROUGH);
+
+	s.iridescence          = mat.iridescenceFactor;
+	s.iridescenceIor       = mat.iridescenceIor;
+	s.iridescenceThickness = mat.iridescenceThicknessMax;
 	return s;
 }
 
-float V_Kelemen(float LdotH)
+// glTF channel conventions. The clearcoat normal is left to the caller: it needs the tangent frame.
+void applyMaterialLobeTextures(inout Surface s, Material mat, vec2 uv, vec2 uvDdx, vec2 uvDdy)
 {
-	return 0.25 / max(LdotH * LdotH, 1e-4);
+	if (s.clearcoat > 0.0)
+	{
+		s.clearcoat *= SampleTextureGradTAA(mat.clearcoatID, uv, uvDdx, uvDdy).r;
+
+		float coatRough = mat.clearcoatRough * SampleTextureGradTAA(mat.clearcoatRoughID, uv, uvDdx, uvDdy).g;
+		s.clearcoatRough = max(coatRough, CLEARCOAT_MIN_ROUGH);
+	}
+
+	if (maxComponent3(s.sheenColor) > 0.0)
+	{
+		s.sheenColor *= SampleTextureGradTAA(mat.sheenColorID, uv, uvDdx, uvDdy).rgb;
+
+		float sheenRough = mat.sheenRough * SampleTextureGradTAA(mat.sheenRoughID, uv, uvDdx, uvDdy).a;
+		s.sheenRough = max(sheenRough, SHEEN_MIN_ROUGH);
+	}
+
+	if (s.iridescence > 0.0)
+	{
+		s.iridescence *= SampleTextureGradTAA(mat.iridescenceID, uv, uvDdx, uvDdy).r;
+
+		// No thickness texture resolves to white, which lands on the maximum as the extension specifies.
+		float thicknessBlend = SampleTextureGradTAA(mat.iridescenceThicknessID, uv, uvDdx, uvDdy).g;
+		s.iridescenceThickness = mix(mat.iridescenceThicknessMin, mat.iridescenceThicknessMax, thicknessBlend);
+	}
 }
 
-float D_Charlie(float NdotH, float roughness)
+void finalizeSurfaceLobes(inout Surface s, uint brdfID)
 {
-	float invAlpha = 1.0 / max(roughness, 1e-3);
-	float cos2h    = NdotH * NdotH;
-	float sin2h    = max(1.0 - cos2h, 1e-4);
-	return (2.0 + invAlpha) * pow(sin2h, invAlpha * 0.5) / (2.0 * PI);
+	vec3 singleScatter = s.F0 * s.brdf.x + s.brdf.y;
+
+	s.iridescenceFresnel = s.F0;
+	if (s.iridescence > 0.0)
+	{
+		s.iridescenceFresnel = EvalIridescence(1.0, s.iridescenceIor, s.NdotV, s.iridescenceThickness, s.F0);
+
+		vec3 filmScatter = s.iridescenceFresnel * (s.brdf.x + s.brdf.y);
+		singleScatter    = mix(singleScatter, filmScatter, s.iridescence);
+
+		vec3 baseFresnel = F_SchlickRoughness(s.F0, s.NdotV, s.rough);
+		s.kD = 1.0 - mix(baseFresnel, vec3(maxComponent3(s.iridescenceFresnel)), s.iridescence);
+	}
+	s.specularAlbedo = singleScatter * s.multiScatter;
+
+	s.clearcoatNdotV   = max(dot(s.clearcoatN, s.V), 1e-4);
+	s.clearcoatFresnel = 0.0;
+	s.clearcoatAlbedo  = 0.0;
+	if (s.clearcoat > 0.0)
+	{
+		vec2 coatBrdf = SampleTexture(brdfID, vec2(s.clearcoatNdotV, s.clearcoatRough)).rg;
+
+		s.clearcoatFresnel = SchlickFresnel(CLEARCOAT_F0, s.clearcoatNdotV) * s.clearcoat;
+		s.clearcoatAlbedo  = (CLEARCOAT_F0 * coatBrdf.x + coatBrdf.y) * s.clearcoat;
+	}
+
+	s.sheenAlbedo  = 0.0;
+	s.sheenScaling = 1.0;
+	float sheenMax = maxComponent3(s.sheenColor);
+	if (sheenMax > 0.0)
+	{
+		s.sheenAlbedo  = SampleTexture(brdfID, vec2(s.NdotV, s.sheenRough)).b;
+		s.sheenScaling = max(1.0 - sheenMax * s.sheenAlbedo, 0.0);
+	}
 }
 
-float V_Ashikhmin(float NdotV, float NdotL)
+Surface makeSurface(
+	vec3 worldPos, vec3 N, vec3 cameraPosWS,
+	vec3 albedo, float metal, float rough, Material mat, uint brdfID)
 {
-	return clamp(1.0 / (4.0 * (NdotL + NdotV - NdotL * NdotV)), 0.0, 1.0);
+	Surface s = makeSurfaceBase(worldPos, N, cameraPosWS, albedo, metal, rough, mat, brdfID);
+	finalizeSurfaceLobes(s, brdfID);
+	return s;
 }
 
-vec3 BRDF_Clearcoat(float NdotL, vec3 N, vec3 V, vec3 H, vec3 L,
-					float ccStrength, float ccRough, out float attenuation)
+// Base GGX lobe times cosine, film Fresnel blended in where iridescent.
+vec3 specularLobe(Surface s, vec3 H, float NdotL, float rough)
 {
-	float NdotH = saturate(dot(N, H));
-	float LdotH = saturate(dot(L, H));
+	float D   = D_GGX(s.N, H, rough);
+	float Vis = V_SmithGGXCorrelated(s.NdotV, NdotL, rough);
 
-	float D  = D_GGX(N, H, ccRough);
-	float Vv = V_Kelemen(LdotH);
-	float F  = (0.04 + 0.96 * pow(1.0 - LdotH, 5.0)) * ccStrength;
+	vec3 F = F_SCHLICK(s.V, H, s.F0);
+	if (s.iridescence > 0.0)
+		F = mix(F, s.iridescenceFresnel, s.iridescence);
 
-	attenuation = 1.0 - F;
-	return vec3(D * Vv * F);
+	return (D * Vis) * F * s.multiScatter * NdotL;
 }
 
-vec3 BRDF_Sheen(float NdotV, float NdotL, vec3 N, vec3 H, vec3 sheenColor, float sheenRough)
+float sheenLobe(Surface s, vec3 L)
 {
-	float NdotH = saturate(dot(N, H));
-	return sheenColor * (D_Charlie(NdotH, sheenRough) * V_Ashikhmin(NdotV, NdotL));
+	if (s.sheenAlbedo <= 0.0) return 0.0;
+
+	float NdotL = max(dot(s.N, L), 0.0);
+	if (NdotL <= 0.0) return 0.0;
+
+	vec3 H = normalize(s.V + L);
+	return D_Charlie(saturate(dot(s.N, H)), s.sheenRough) * V_Sheen(max(s.NdotV, 1e-4), NdotL, s.sheenRough) * NdotL;
+}
+
+float clearcoatLobe(Surface s, vec3 L, float coatRough)
+{
+	if (s.clearcoat <= 0.0) return 0.0;
+
+	float coatNdotL = max(dot(s.clearcoatN, L), 0.0);
+	if (coatNdotL <= 0.0) return 0.0;
+
+	vec3  H     = normalize(s.V + L);
+	float D     = D_GGX(s.clearcoatN, H, coatRough);
+	float Vis   = V_SmithGGXCorrelated(s.clearcoatNdotV, coatNdotL, coatRough);
+	float F     = SchlickFresnel(CLEARCOAT_F0, dot(s.V, H));
+	return D * Vis * F * s.clearcoat * coatNdotL;
+}
+
+// glTF layering: sheen over the base, coat over everything. Sheen lands in the diffuse term because it is a
+// broad fabric lobe the RT reflection never carries, so it has to survive the specular hand-off.
+void applyLayeredLobes(inout LightSample r, Surface s, float sheenCos, float coatCos, vec3 radiance)
+{
+	float coatTransmit = 1.0 - s.clearcoatFresnel;
+	float baseScale    = s.sheenScaling * coatTransmit;
+
+	r.diffuse  *= baseScale;
+	r.specular *= baseScale;
+
+	r.diffuse  += s.sheenColor * (sheenCos * coatTransmit) * radiance;
+	r.specular += vec3(coatCos) * radiance;
 }
 
 LightSample evaluateDirectional(Surface s, vec3 L, vec3 radiance)
@@ -122,26 +244,13 @@ LightSample evaluateDirectional(Surface s, vec3 L, vec3 radiance)
 		}
 	}
 
-	if (r.NdotL <= 0.0) return r;
-
-	vec3 e = radiance * r.NdotL;
-
-	r.diffuse  += DisneyDiffuse(s.diffuseAlbedo, s.rough, s.NdotV, r.NdotL, LdotH) * e;
-	r.specular  = BRDF_Specular(s.NdotV, r.NdotL, s.N, s.V, H, s.F0, s.rough) * s.multiScatter * e;
-
-	if (s.shadingModel == SHADING_MODEL_CLEARCOAT && s.clearcoat > 0.0)
+	if (r.NdotL > 0.0)
 	{
-		float ccAtten;
-		vec3 cc = BRDF_Clearcoat(r.NdotL, s.N, s.V, H, L, s.clearcoat, s.clearcoatRough, ccAtten);
-		r.diffuse  *= ccAtten;
-		r.specular *= ccAtten;
-		r.specular += cc * e;
-	}
-	else if (s.shadingModel == SHADING_MODEL_SHEEN)
-	{
-		r.specular += BRDF_Sheen(s.NdotV, r.NdotL, s.N, H, s.sheenColor, s.sheenRough) * e;
+		r.diffuse  += DisneyDiffuse(s.diffuseAlbedo, s.rough, s.NdotV, r.NdotL, LdotH) * radiance * r.NdotL;
+		r.specular  = specularLobe(s, H, r.NdotL, s.rough) * radiance;
 	}
 
+	applyLayeredLobes(r, s, sheenLobe(s, L), clearcoatLobe(s, L, s.clearcoatRough), radiance);
 	return r;
 }
 
@@ -286,6 +395,22 @@ vec3 probeBounceLighting(WPLighting wp)
 	return max(wp.bounce, vec3(0.0)) * probeCoverage(wp);
 }
 
+// Incident radiance for a specular lobe: the traced reflection where RT covers it, the prefiltered sky where the
+// sky is visible, and the diffuse GI field for the rest (rough lobes, occluded sky).
+vec3 ambientSpecularRadiance(
+	vec3 reflectDir, float rough, vec3 giRadiance, float skyVisibility,
+	vec3 tracedRadiance, float rtWeight)
+{
+	if (rtWeight >= 1.0)
+		return tracedRadiance;
+
+	vec3 fallback = giRadiance * (1.0 - skyVisibility);
+	if (skyVisibility > 0.0)
+		fallback += atmospherePrefilteredRadiance(reflectDir, rough) * skyVisibility;
+
+	return mix(fallback, tracedRadiance, rtWeight);
+}
+
 // irradiance: sky E (zero when the caller's GI already carries sky).
 // giRadiance: E / pi. skyVisibility only scales the prefiltered-atmosphere fallback where RT does not cover.
 void evaluateAmbient(
@@ -297,39 +422,32 @@ void evaluateAmbient(
 	float skyVisibility,
 	vec4 rtSpec)
 {
-	ambientDiffuse =
-		s.kD * s.diffuseAlbedo * (irradiance * (1.0 / PI) + giRadiance);
+	float visibility     = saturate(skyVisibility);
+	float rtWeight       = saturate(rtSpec.a);
+	vec3  tracedRadiance = max(rtSpec.rgb, vec3(0.0));
+	vec3  diffuseIncident = irradiance * (1.0 / PI) + giRadiance;
 
-	vec3 materialFactor =
-		(s.F0 * s.brdf.x + s.brdf.y) * s.multiScatter;
+	float coatTransmit = 1.0 - s.clearcoatFresnel;
+	float baseScale    = s.sheenScaling * coatTransmit;
 
-	float rtWeight = clamp(rtSpec.a, 0.0, 1.0);
+	vec3 baseRadiance = ambientSpecularRadiance(
+		reflect(-s.V, s.N), s.rough, giRadiance, visibility, tracedRadiance, rtWeight);
 
-	vec3 tracedSpec =
-		max(rtSpec.rgb, vec3(0.0)) * materialFactor;
+	ambientDiffuse  = s.kD * s.diffuseAlbedo * diffuseIncident * baseScale;
+	ambientSpecular = s.specularAlbedo * baseRadiance * baseScale;
 
-	// Avoid atmosphere filtering when RT fully supplies the reflection.
-	if (rtWeight >= 1.0)
+	// Sheen is broad enough that the diffuse incident field stands in for its prefiltered radiance.
+	if (s.sheenAlbedo > 0.0)
+		ambientDiffuse += s.sheenColor * (s.sheenAlbedo * coatTransmit) * diffuseIncident;
+
+	// The traced reflection follows the base lobe, so a glossy coat over a rough base reads blurrier than it is.
+	if (s.clearcoat > 0.0)
 	{
-		ambientSpecular = tracedSpec;
-		return;
+		vec3 coatRadiance = ambientSpecularRadiance(
+			reflect(-s.V, s.clearcoatN), s.clearcoatRough, giRadiance, visibility, tracedRadiance, rtWeight);
+
+		ambientSpecular += s.clearcoatAlbedo * coatRadiance;
 	}
-
-	float visibility = clamp(skyVisibility, 0.0, 1.0);
-
-	vec3 fallbackSpec = vec3(0.0);
-
-	if (visibility > 0.0)
-	{
-		vec3 R = reflect(-s.V, s.N);
-
-		fallbackSpec =
-			atmospherePrefilteredRadiance(R, s.rough) *
-			materialFactor *
-			visibility;
-	}
-
-	ambientSpecular = mix(fallbackSpec, tracedSpec, rtWeight);
 }
 
 // =============================================
@@ -392,9 +510,10 @@ LightSample evaluateAreaLight(
 	float sourceRadius, float sourceLength, vec3 radiance)
 {
 	LightSample r;
-	r.diffuse  = vec3(0.0);
-	r.specular = vec3(0.0);
-	r.NdotL    = 0.0;
+	r.diffuse    = vec3(0.0);
+	r.specular   = vec3(0.0);
+	r.NdotL      = 0.0;
+	r.transNdotL = 0.0;
 
 	vec3 p0 = lightPosWS;
 	vec3 p1 = lightPosWS;
@@ -448,10 +567,23 @@ LightSample evaluateAreaLight(
 	if (NdotLs > 0.0)
 	{
 		vec3 H = normalize(s.V + Ls);
-		r.specular = BRDF_Specular(s.NdotV, NdotLs, s.N, s.V, H, s.F0, sqrt(alphaPrime))
-				   * s.multiScatter * energy * radiance * NdotLs;
+		r.specular = specularLobe(s, H, NdotLs, sqrt(alphaPrime)) * energy * radiance;
 	}
 
+	// Coat gets the same representative-point widening as the base, from its own roughness.
+	float coatCos = 0.0;
+	if (s.clearcoat > 0.0)
+	{
+		float coatAlpha      = LinearRough(s.clearcoatRough);
+		float coatAlphaPrime = saturate(coatAlpha + sourceRadius / (2.0 * distS));
+
+		float coatEnergy = coatAlpha / max(coatAlphaPrime, 1e-6);
+		coatEnergy *= coatEnergy;
+
+		coatCos = clearcoatLobe(s, Ls, sqrt(coatAlphaPrime)) * coatEnergy;
+	}
+
+	applyLayeredLobes(r, s, sheenLobe(s, Ld), coatCos, radiance);
 	return r;
 }
 

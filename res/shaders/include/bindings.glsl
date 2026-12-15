@@ -212,9 +212,7 @@ struct RenderTargetIDs
 	uint froxelReactiveID;
 
 	uint rtgiHashSlotID;
-
-	int pad0;
-	uint pad1;
+	uint refractionColorID;
 };
 
 // =============================

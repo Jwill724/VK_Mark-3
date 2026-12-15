@@ -53,8 +53,20 @@ void RegisterTransparentForwardPass(RenderGraph& graph)
 					RD::ImageAccess::DepthRead)
 
 				.ReadResource(
-					RD::Renderer_RenderTarget::RTShadowDenoised,
+					RD::Renderer_RenderTarget::RefractionColor,
+					RD::ImageAccess::Read,
+					0,
+					VK_REMAINING_MIP_LEVELS)
+
+				.ReadResource(
+					RD::Renderer_RenderTarget::Velocity,
 					RD::ImageAccess::Read)
+
+				.ReadResource(
+					RD::Renderer_RenderTarget::HiZ,
+					RD::ImageAccess::MeshShaderRead,
+					0,
+					VK_REMAINING_MIP_LEVELS)
 
 				.WriteResource(
 					RD::Renderer_RenderTarget::TransparentAccumulation,
@@ -98,6 +110,11 @@ void RegisterTransparentForwardPass(RenderGraph& graph)
 						const auto& probeCache = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::WorldProbeSpatialCache);
 						const auto nearestClampSampler = ctx.imageTable->GetSampler(RD::Renderer_Sampler::NearestClamp);
 						const auto linearClampSampler = ctx.imageTable->GetSampler(RD::Renderer_Sampler::LinearClamp);
+						const auto linearLodClampSampler = ctx.imageTable->GetSampler(RD::Renderer_Sampler::LinearLodClamp);
+						const auto& refractionColor = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::RefractionColor);
+						const auto& velocity = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::Velocity);
+						const auto& hiZ = ctx.imageTable->GetRenderTarget(RD::Renderer_RenderTarget::HiZ);
+						const auto hiZSampler = ctx.imageTable->GetSampler(RD::Renderer_Sampler::HiZ);
 
 						AttachmentDesc tAccumAttach{};
 						tAccumAttach.imageView = transparentAccum.m_imageView;
@@ -124,9 +141,56 @@ void RegisterTransparentForwardPass(RenderGraph& graph)
 						pso.UpdateRenderInfo({ depthResolved.Width(), depthResolved.Height() }, // All images are the same size as renderer drawExtent
 							{ tAccumAttach, tRevealAttach, tVelocityAccumAttach, depthAttach });
 
-						pso.SetPush(ctx.profiler->forwardPush);
+						const auto& forward = ctx.profiler->forwardPush;
+						const auto& reflect = ctx.profiler->reflectPush;
+
+						TransparentForwardPush push{};
+						push.shadow = ctx.profiler->rtShadowPush.shadow;
+						push.specularID = forward.specularID;
+						push.brdfID = forward.brdfID;
+						push.skyboxID = reflect.skyboxID;
+						push.shadowSTBNID = forward.shadowSTBNID;
+						push.flashlightShadowMapID = forward.flashlightShadowMapID;
+						push.flashlightCookieTexID = forward.flashlightCookieTexID;
+						push.maxReflectLights = reflect.maxReflectLights;
+						push.flags = ctx.frameState->RTInstancesActive() ? TRANSPARENT_FLAG_RAY_TRACING : 0u;
+						push.ambientScale = reflect.ambientScale;
+						push.shadowSkipThreshold = reflect.shadowSkipThreshold;
+						push.oitDepthScale = forward.oitDepthScale;
+						push.giIntensity = forward.giIntensity;
+						push.refractionMaxLod = float(refractionColor.m_mipLevels - 1u);
+
+						pso.SetPush(push);
 
 						pso.BeginRendering(cmd);
+
+						pso.BindReadImage(
+							pass.pushWriter,
+							RD::PUSH_BINDING_READ_1,
+							depthResolved,
+							nearestClampSampler,
+							UINT32_MAX,
+							RD::ImageAccess::DepthRead);
+
+						pso.BindReadImage(
+							pass.pushWriter,
+							RD::PUSH_BINDING_READ_2,
+							refractionColor,
+							linearLodClampSampler);
+
+						pso.BindReadImage(
+							pass.pushWriter,
+							RD::PUSH_BINDING_READ_3,
+							velocity,
+							nearestClampSampler);
+
+						pso.BindReadImage(
+							pass.pushWriter,
+							RD::PUSH_BINDING_READ_4,
+							hiZ,
+							hiZSampler,
+							VK_REMAINING_MIP_LEVELS,
+							RD::ImageAccess::MeshShaderRead);
 
 						pso.BindReadImage(
 							pass.pushWriter,

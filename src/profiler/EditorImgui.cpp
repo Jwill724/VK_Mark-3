@@ -552,7 +552,27 @@ namespace
 	static void groupTransparency(UIContext& ui)
 	{
 		Profiler& profiler = *ui.profiler;
+		RD::RenderToggles& dbg = *ui.dbg;
+
 		ImGui::SliderFloat("OIT Z Scale", &profiler.forwardPush.oitDepthScale, 50.0f, 2000.0f, "%.0f");
+
+		UI::separatorText("Glass");
+
+		UIWidgets::toggleU32("Refraction##transp", &dbg.transparentRefraction);
+		ImGui::SetItemTooltip("Captures opaque + sky into a blurred mip chain and bends it through glass by IOR and thickness.\n"
+			"Off: glass tints the background straight through, no capture pass.");
+
+		UIWidgets::toggleU32("RT Reflections##transp", &dbg.transparentRTReflections);
+		ImGui::SetItemTooltip("One traced reflection ray per glass pixel, shaded like opaque RT reflection hits.\n"
+			"Off: atmosphere + world probe reflection.");
+
+		UIWidgets::toggleU32("RT Sun Shadow on Glass##transp", &dbg.transparentRTSunShadow);
+		ImGui::SetItemTooltip("Glass traces its own sun visibility, skipped wherever the sun adds nothing to the pixel.\n"
+			"Only used with the RT sun shadow filter. Off: sun on glass is unshadowed.");
+
+		UIWidgets::toggleU32("Translucent Shadows##transp", &dbg.translucentShadows);
+		ImGui::SetItemTooltip("Glass tints RT sun shadows (coloured shadows) and RT reflection rays passing through it.\n"
+			"Off: glass casts no shadow and is invisible to reflection rays.");
 	}
 
 	static void groupSun(UIContext& ui)
@@ -2446,7 +2466,7 @@ namespace
 	static const ControlGroup RENDER_GROUPS[] = {
 		{ "Panels",                    &groupPanels,         false },
 		{ "Execution / Async Compute", &groupAsyncCompute, false },
-		{ "Anti-Aliasing & Sharpness", &groupAntiAliasing,  true  },
+		{ "Anti-Aliasing & Sharpness", &groupAntiAliasing,  false },
 		{ "Transparency",              &groupTransparency,   false },
 	};
 
@@ -2455,7 +2475,7 @@ namespace
 	};
 
 	static const ControlGroup SKY_WEATHER_GROUPS[] = {
-		{ "Sun & Moon",             &groupCelestial,       true  },
+		{ "Sun & Moon",             &groupCelestial,       true },
 		{ "Shadows",                &groupShadows,         false },
 		{ "Volumetric Fog",         &groupVolumetrics,     false },
 		{ "Sky Scattering",         &groupAtmosphereSky,   false },
@@ -2463,8 +2483,8 @@ namespace
 	};
 
 	static const ControlGroup LIGHTING_GROUPS[] = {
-		{ "Ray-Traced GI", &groupRTGI,        true  },
-		{ "World Probes",  &groupWorldProbes, true  },
+		{ "Ray-Traced GI", &groupRTGI,        true },
+		{ "World Probes",  &groupWorldProbes, true },
 		{ "Reflections",   &groupReflections, false },
 		{ "Local Lights",  &groupLocalLights, false },
 		{ "Flashlight",    &groupFlashlight,  false },
@@ -2472,14 +2492,14 @@ namespace
 
 	static const ControlGroup POSTFX_GROUPS[] = {
 		{ "Camera",                 &groupCamera,              false },
-		{ "Exposure",               &groupToneMapping,         true  },
+		{ "Exposure",               &groupToneMapping,         true },
 		{ "Bloom",                  &groupBloom,               false },
 		{ "Lens Flare",             &groupLensFlare,           false },
 		{ "Chromatic Aberration",   &groupChromaticAberration, false },
 	};
 
 	static const ControlGroup DEBUG_GROUPS[] = {
-		{ "Culling",             &groupCullingDebug, true  },
+		{ "Culling",             &groupCullingDebug, true },
 		//{ "Global Illumination", &groupGIDebug,      false },
 		//{ "GI Shadow Map", &groupGIShadowState, false },
 		{ "Debug Draw",          &groupDebugDraw,    false },
@@ -2616,7 +2636,7 @@ namespace
 			struct FpsPreset { const char* label; float value; };
 
 			static const FpsPreset presets[] = {
-				{ "60",  RD::TARGET_FPS_60  },
+				{ "60",  RD::TARGET_FPS_60 },
 				{ "120", RD::TARGET_FPS_120 },
 				{ "144", RD::TARGET_FPS_144 },
 				{ "240", RD::TARGET_FPS_240 },
@@ -3019,11 +3039,11 @@ namespace
 	}
 
 	static const ControlGroup PROFILER_SECTIONS[] = {
-		{ "Frame",        &sectionFrame,        true  },
-		{ "GPU",          &sectionGpu,          true  },
+		{ "Frame",        &sectionFrame,        true },
+		{ "GPU",          &sectionGpu,          true },
 		{ "Visibility",   &sectionVisibility,   false },
 		{ "Culling",      &sectionMeshlets,     false },
-		{ "Pass Timings", &sectionPassTimings,  true  },
+		{ "Pass Timings", &sectionPassTimings,  true },
 		{ "Asset Data",   &sectionAssets,       false },
 	};
 

@@ -25,7 +25,8 @@ enum class ModelID // TODO: This goes somewhere else, not here
 	MRSpheres,
 	Duck,
 	DamagedHelmet,
-	DragonAttenuation,
+	DragonAttenuation, // Transmission
+	DragonDispersion,
 	City,
 	Structure,
 	WrathDragon,
@@ -46,6 +47,12 @@ enum class ModelID // TODO: This goes somewhere else, not here
 	SpaceShipHall,
 	Warehouse,
 	StarwarsHallway,
+
+	ClearcoatTest,
+	IridesceneSuzanne,
+	TransmissionRoughTest,
+
+	CompareSheen,
 
 	Count
 };

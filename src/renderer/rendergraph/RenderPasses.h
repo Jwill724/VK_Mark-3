@@ -19,6 +19,7 @@ void RegisterShadowBoundsPass(RenderGraph& graph);
 void RegisterMaterialResolvePass(RenderGraph& graph);
 
 void RegisterOpaqueLightingPass(RenderGraph& graph);
+void RegisterRefractionCapturePass(RenderGraph& graph);
 
 void RegisterRTShadowsPass(RenderGraph& graph);
 

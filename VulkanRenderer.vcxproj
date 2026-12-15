@@ -173,6 +173,7 @@
     <ClCompile Include="src\renderer\rendergraph\passes\compute\NRDPreparePass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\OpacityMicromapBuildPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\OpaqueLightingPass.cpp" />
+    <ClCompile Include="src\renderer\rendergraph\passes\compute\RefractionCapturePass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\RayTracedGlobaIlluminationPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\RayTracedReflectionsPass.cpp" />
     <ClCompile Include="src\renderer\rendergraph\passes\compute\RayTracedShadowsPass.cpp" />
@@ -550,6 +551,7 @@
     <None Include="res\shaders\include\rtgi_common.glsl" />
     <None Include="res\shaders\include\rtgi_ray_sort.glsl" />
     <None Include="res\shaders\include\rt_sun_shadow.glsl" />
+    <None Include="res\shaders\include\rt_translucency.glsl" />
     <None Include="res\shaders\include\shadow.glsl" />
     <None Include="res\shaders\include\textures.glsl" />
     <None Include="res\shaders\include\tonemap.glsl" />

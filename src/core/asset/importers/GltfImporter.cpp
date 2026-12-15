@@ -21,7 +21,9 @@ namespace
 		fastgltf::Extensions::KHR_materials_clearcoat |
 		fastgltf::Extensions::KHR_materials_sheen |
 		fastgltf::Extensions::KHR_materials_transmission |
-		fastgltf::Extensions::KHR_materials_volume;
+		fastgltf::Extensions::KHR_materials_volume |
+		fastgltf::Extensions::KHR_materials_iridescence |
+		fastgltf::Extensions::KHR_materials_dispersion;
 	//fastgltf::Extensions::KHR_texture_basisu;
 
 	constexpr auto kOptions =
@@ -226,13 +228,19 @@ bool ImportGltf(const std::filesystem::path& file, const ImportOptions& opts, So
 		{
 			if (mat.pbrData.baseColorTexture.has_value()) markSRGB(*mat.pbrData.baseColorTexture);
 			if (mat.emissiveTexture.has_value())          markSRGB(*mat.emissiveTexture);
+			if (mat.sheen && mat.sheen->sheenColorTexture.has_value()) markSRGB(*mat.sheen->sheenColorTexture);
 
-			if (mat.normalTexture.has_value())
-			{
-				const auto& tex = gltf.textures[mat.normalTexture->textureIndex];
-				if (tex.imageIndex.has_value() && *tex.imageIndex < normalImage.size())
-					normalImage[*tex.imageIndex] = 1;
-			}
+			auto markNormal = [&](const fastgltf::TextureInfo& info)
+				{
+					if (info.textureIndex >= gltf.textures.size()) return;
+					const auto& tex = gltf.textures[info.textureIndex];
+					if (tex.imageIndex.has_value() && *tex.imageIndex < normalImage.size())
+						normalImage[*tex.imageIndex] = 1;
+				};
+
+			if (mat.normalTexture.has_value()) markNormal(*mat.normalTexture);
+			if (mat.clearcoat && mat.clearcoat->clearcoatNormalTexture.has_value())
+				markNormal(*mat.clearcoat->clearcoatNormalTexture);
 		}
 	}
 
@@ -378,19 +386,58 @@ bool ImportGltf(const std::filesystem::path& file, const ImportOptions& opts, So
 				resolve(*mat.volume->thicknessTexture, desc.thicknessTexIdx, desc.thicknessSampIdx);
 		}
 
+		desc.dispersion = mat.dispersion;
+		if (mat.dispersion > 0.0f)
+			desc.lobeFlags |= MATERIAL_LOBE_DISPERSION;
+
 		if (mat.clearcoat && mat.clearcoat->clearcoatFactor > 0.0f)
 		{
-			desc.shadingModel = SHADING_MODEL_CLEARCOAT;
+			desc.lobeFlags |= MATERIAL_LOBE_CLEARCOAT;
 			desc.clearcoatFactor = mat.clearcoat->clearcoatFactor;
 			desc.clearcoatRough = mat.clearcoat->clearcoatRoughnessFactor;
+
+			if (mat.clearcoat->clearcoatTexture.has_value())
+				resolve(*mat.clearcoat->clearcoatTexture, desc.clearcoatTexIdx, desc.clearcoatSampIdx);
+			if (mat.clearcoat->clearcoatRoughnessTexture.has_value())
+				resolve(*mat.clearcoat->clearcoatRoughnessTexture, desc.clearcoatRoughTexIdx, desc.clearcoatRoughSampIdx);
+			if (mat.clearcoat->clearcoatNormalTexture.has_value())
+			{
+				resolve(*mat.clearcoat->clearcoatNormalTexture, desc.clearcoatNormalTexIdx, desc.clearcoatNormalSampIdx);
+				desc.lobeFlags |= MATERIAL_LOBE_CLEARCOAT_NORMAL;
+			}
 		}
-		else if (mat.sheen)
+
+		if (mat.sheen)
 		{
-			desc.shadingModel = SHADING_MODEL_SHEEN;
 			desc.sheenColor = glm::make_vec3(mat.sheen->sheenColorFactor.data());
 			desc.sheenRough = mat.sheen->sheenRoughnessFactor;
+
+			if (mat.sheen->sheenColorTexture.has_value())
+				resolve(*mat.sheen->sheenColorTexture, desc.sheenColorTexIdx, desc.sheenColorSampIdx);
+			if (mat.sheen->sheenRoughnessTexture.has_value())
+				resolve(*mat.sheen->sheenRoughnessTexture, desc.sheenRoughTexIdx, desc.sheenRoughSampIdx);
+
+			if (glm::dot(desc.sheenColor, desc.sheenColor) > 0.0f)
+				desc.lobeFlags |= MATERIAL_LOBE_SHEEN;
 		}
-		else if (mat.transmission && mat.transmission->transmissionFactor > 0.0f)
+
+		if (mat.iridescence && mat.iridescence->iridescenceFactor > 0.0f)
+		{
+			desc.lobeFlags |= MATERIAL_LOBE_IRIDESCENCE;
+			desc.iridescenceFactor = mat.iridescence->iridescenceFactor;
+			desc.iridescenceIor = mat.iridescence->iridescenceIor;
+			desc.iridescenceThicknessMin = mat.iridescence->iridescenceThicknessMinimum;
+			desc.iridescenceThicknessMax = mat.iridescence->iridescenceThicknessMaximum;
+
+			if (mat.iridescence->iridescenceTexture.has_value())
+				resolve(*mat.iridescence->iridescenceTexture, desc.iridescenceTexIdx, desc.iridescenceSampIdx);
+			if (mat.iridescence->iridescenceThicknessTexture.has_value())
+				resolve(*mat.iridescence->iridescenceThicknessTexture,
+					desc.iridescenceThicknessTexIdx, desc.iridescenceThicknessSampIdx);
+		}
+
+		// Lobes stack; shadingModel only routes transmission to the WBOIT pass and tags the G-buffer.
+		if (mat.transmission && mat.transmission->transmissionFactor > 0.0f)
 		{
 			desc.shadingModel = SHADING_MODEL_TRANSMISSION;
 			desc.transmissionFactor = mat.transmission->transmissionFactor;
@@ -406,6 +453,14 @@ bool ImportGltf(const std::filesystem::path& file, const ImportOptions& opts, So
 				desc.passType = static_cast<uint32_t>(MaterialPass::Transparent);
 				desc.flags &= ~MATERIAL_FLAG_CASTS_SHADOWS;
 			}
+		}
+		else if (desc.lobeFlags & MATERIAL_LOBE_CLEARCOAT)
+		{
+			desc.shadingModel = SHADING_MODEL_CLEARCOAT;
+		}
+		else if (desc.lobeFlags & MATERIAL_LOBE_SHEEN)
+		{
+			desc.shadingModel = SHADING_MODEL_SHEEN;
 		}
 
 		out.materials.push_back(desc);
@@ -461,8 +516,10 @@ bool ImportGltf(const std::filesystem::path& file, const ImportOptions& opts, So
 			if (prim.materialIndex.has_value())
 				sp.materialIdx = static_cast<uint32_t>(*prim.materialIndex) + 1;
 
+			const MaterialDesc& primMaterial = out.materials[sp.materialIdx];
 			const bool wantsTangents =
-				(out.materials[sp.materialIdx].flags & MATERIAL_FLAG_HAS_NORMAL_MAP) != 0;
+				(primMaterial.flags & MATERIAL_FLAG_HAS_NORMAL_MAP) != 0 ||
+				(primMaterial.lobeFlags & MATERIAL_LOBE_CLEARCOAT_NORMAL) != 0;
 
 			SourceAttribs attribs{};
 			if (wantsTangents)
